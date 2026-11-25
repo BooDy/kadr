@@ -24,6 +24,9 @@ export const MetadataSettingsPanel: React.FC<MetadataSettingsPanelProps> = ({
   onSettingsChange,
 }) => {
   const [settings, setSettings] = useState<MetadataSettings | null>(initialSettings ?? null);
+  const [publicAutoEnrich, setPublicAutoEnrich] = useState<boolean>(
+    initialSettings?.public_auto_enrich ?? true
+  );
   const [enabled, setEnabled] = useState<boolean>(initialSettings?.enabled ?? false);
   const [autoFetchOnScan, setAutoFetchOnScan] = useState<boolean>(
     initialSettings?.auto_fetch_on_scan ?? false
@@ -42,6 +45,7 @@ export const MetadataSettingsPanel: React.FC<MetadataSettingsPanelProps> = ({
       .then((res) => {
         if (!mounted) return;
         setSettings(res);
+        setPublicAutoEnrich(res.public_auto_enrich ?? true);
         setEnabled(res.enabled);
         setAutoFetchOnScan(res.auto_fetch_on_scan);
         setLanguage(res.language || 'en-US');
@@ -68,6 +72,7 @@ export const MetadataSettingsPanel: React.FC<MetadataSettingsPanelProps> = ({
     setBanner(null);
     try {
       const payload: UpdateMetadataSettingsPayload = {
+        public_auto_enrich: publicAutoEnrich,
         enabled,
         auto_fetch_on_scan: autoFetchOnScan,
         language: language.trim() || 'en-US',
@@ -77,6 +82,7 @@ export const MetadataSettingsPanel: React.FC<MetadataSettingsPanelProps> = ({
       }
       const updated = await api.updateMetadataSettings(payload);
       setSettings(updated);
+      setPublicAutoEnrich(updated.public_auto_enrich ?? publicAutoEnrich);
       setEnabled(updated.enabled);
       setAutoFetchOnScan(updated.auto_fetch_on_scan);
       setLanguage(updated.language);
@@ -149,24 +155,48 @@ export const MetadataSettingsPanel: React.FC<MetadataSettingsPanelProps> = ({
         onSubmit={handleSave}
         className="bg-panel border border-border-subtle rounded-xl p-6 space-y-6 shadow-sm"
       >
-        {/* Enable Toggle */}
-        <label className="flex items-start justify-between gap-4 cursor-pointer">
+        {/* Automatic Public Metadata & Posters Toggle */}
+        <label className="min-h-11 flex items-start justify-between gap-4 cursor-pointer">
           <div>
             <span className="text-sm font-semibold text-text-main block">
-              Enable TMDb Integration
+              Automatic Public Metadata & Posters
             </span>
             <span className="text-xs text-muted block mt-0.5">
-              Allows manual Identify matching and library metadata enrichment via TMDb API.
+              Automatically fetch synopses and official posters for Movies, TV Shows, and Anime from
+              public sources (IMDb, TVMaze, Wikidata, Wikipedia) with zero API keys required.
             </span>
           </div>
           <input
             type="checkbox"
-            aria-label="Enable TMDb Integration"
-            checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
-            className="mt-1 h-4 w-4 rounded border-border-subtle text-accent focus:ring-accent"
+            name="public_auto_enrich"
+            aria-label="Automatic Public Metadata & Posters"
+            checked={publicAutoEnrich}
+            onChange={(e) => setPublicAutoEnrich(e.target.checked)}
+            className="mt-1 h-4 w-4 rounded border-border-subtle accent-accent text-accent focus-visible:ring-3 focus-visible:ring-highlight"
           />
         </label>
+
+        {/* Enable Toggle */}
+        <div className="pt-4 border-t border-border-subtle">
+          <label className="min-h-11 flex items-start justify-between gap-4 cursor-pointer">
+            <div>
+              <span className="text-sm font-semibold text-text-main block">
+                Enable TMDb Integration
+              </span>
+              <span className="text-xs text-muted block mt-0.5">
+                Allows manual Identify matching and library metadata enrichment via TMDb API.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              name="enabled"
+              aria-label="Enable TMDb Integration"
+              checked={enabled}
+              onChange={(e) => setEnabled(e.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-border-subtle accent-accent text-accent focus-visible:ring-3 focus-visible:ring-highlight"
+            />
+          </label>
+        </div>
 
         {/* API Key / v4 Read Access Token */}
         <div className="space-y-2 pt-4 border-t border-border-subtle">

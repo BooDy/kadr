@@ -1,7 +1,11 @@
 import { useState, useEffect, useCallback, useRef, type FC } from 'react';
 import { Loader2, AlertCircle, RotateCcw, Folder, LayoutGrid } from 'lucide-react';
 import type { ScreenLayout, CardViewModel, WidgetNode, TargetDevice } from '../../types';
-import { api } from '../../api/client';
+import {
+  api,
+  collectCardsNeedingEnrich,
+  subscribeToMetadataUpdates,
+} from '../../api/client';
 import { SpotlightWidget } from './SpotlightWidget';
 import { CarouselWidget } from './CarouselWidget';
 import { GridWidget } from './GridWidget';
@@ -149,6 +153,51 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
   useEffect(() => {
     fetchScreen();
   }, [fetchScreen]);
+
+  useEffect(() => {
+    if (!layout?.widgets) return;
+    const cards: CardViewModel[] = [];
+    for (const widget of layout.widgets) {
+      if ('data' in widget && widget.data) {
+        cards.push(widget.data);
+      }
+      if ('items' in widget && Array.isArray(widget.items)) {
+        cards.push(...widget.items);
+      }
+      if ('details' in widget && widget.details?.card) {
+        cards.push(widget.details.card);
+      }
+    }
+    const ids = collectCardsNeedingEnrich(cards);
+    if (ids.length > 0 && typeof api.autoEnrichBatch === 'function') {
+      void Promise.resolve(api.autoEnrichBatch(ids)).catch(() => {});
+    }
+  }, [layout]);
+
+  useEffect(() => {
+    if (screenId !== 'home' && viewMode === 'folders') return;
+    return subscribeToMetadataUpdates((updatedLibId) => {
+      if (screenId !== 'home' && updatedLibId && updatedLibId !== screenId) {
+        return;
+      }
+      if (typeof api.getScreen !== 'function' || isFetchingRef.current) {
+        return;
+      }
+      const seq = ++refreshSeqRef.current;
+      Promise.resolve(
+        api.getScreen(screenId, false, {
+          targetDevice: detectClientTargetDevice(),
+          localTime: formatLocalTimeHHMM(),
+        })
+      )
+        .then((data) => {
+          if (mountedRef.current && seq === refreshSeqRef.current && data) {
+            setLayout(data);
+          }
+        })
+        .catch(() => {});
+    });
+  }, [screenId, viewMode]);
 
   useEffect(() => {
     if (screenId !== 'home') return;

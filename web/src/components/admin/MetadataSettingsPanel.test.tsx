@@ -45,6 +45,7 @@ describe('MetadataSettingsPanel & AdminDashboard TMDb Integration', () => {
 
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith({
+        public_auto_enrich: true,
         enabled: true,
         auto_fetch_on_scan: true,
         language: 'ar-EG',
@@ -52,6 +53,47 @@ describe('MetadataSettingsPanel & AdminDashboard TMDb Integration', () => {
       });
       expect(screen.getByText(/Configured \(••••cdef\)/i)).toBeInTheDocument();
       expect(onSettingsChange).toHaveBeenCalled();
+    });
+  });
+
+  it('renders Automatic Public Metadata & Posters checkbox checked when public_auto_enrich is true and sends public_auto_enrich in updateMetadataSettings', async () => {
+    vi.spyOn(api, 'getMetadataSettings').mockResolvedValue({
+      public_auto_enrich: true,
+      enabled: false,
+      auto_fetch_on_scan: false,
+      language: 'en-US',
+      api_key_configured: false,
+      api_key_hint: null,
+    });
+
+    const updateSpy = vi.spyOn(api, 'updateMetadataSettings').mockResolvedValue({
+      public_auto_enrich: false,
+      enabled: false,
+      auto_fetch_on_scan: false,
+      language: 'en-US',
+      api_key_configured: false,
+      api_key_hint: null,
+    });
+
+    render(<MetadataSettingsPanel />);
+
+    const publicCheckbox = await screen.findByLabelText(
+      'Automatic Public Metadata & Posters'
+    );
+    expect(publicCheckbox).toBeChecked();
+
+    fireEvent.click(publicCheckbox);
+    expect(publicCheckbox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Metadata Settings/i }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        public_auto_enrich: false,
+        enabled: false,
+        auto_fetch_on_scan: false,
+        language: 'en-US',
+      });
     });
   });
 

@@ -1,4 +1,4 @@
-import { useState, type FC } from 'react';
+import { useState, useEffect, type FC } from 'react';
 import { Play, Info, Clapperboard, Sparkles, ListPlus } from 'lucide-react';
 import type { CardViewModel } from '../../types';
 import { api } from '../../api/client';
@@ -22,6 +22,10 @@ export const SpotlightWidget: FC<SpotlightWidgetProps> = ({
 
   const backdropUrl =
     item.backdrop_url || item.poster_url || api.getArtworkUrl(item.id, 'backdrop');
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [backdropUrl]);
 
   // Determine badges
   const hasProgress =

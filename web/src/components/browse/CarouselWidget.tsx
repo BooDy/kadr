@@ -35,6 +35,10 @@ const MediaCard: FC<MediaCardProps> = ({ item, onClick }) => {
   const posterUrl =
     item.poster_url || (item.id ? api.getArtworkUrl(item.id, 'poster') : undefined);
 
+  useEffect(() => {
+    setImageFailed(false);
+  }, [posterUrl]);
+
   const watched = isCardWatched(item);
   const hasProgress =
     typeof item.playback_progress === 'number' && item.playback_progress > 0;

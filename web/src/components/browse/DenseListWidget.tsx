@@ -43,6 +43,10 @@ const DenseListRow: FC<DenseListRowProps> = ({ item, onSelect, onPlay }) => {
     item.poster_url ||
     (item.id ? api.getArtworkUrl(item.id, 'backdrop') : undefined);
 
+  useEffect(() => {
+    setImageFailed(false);
+  }, [artworkUrl]);
+
   const watched = isCardWatched(item);
   const hasProgress =
     typeof item.playback_progress === 'number' && item.playback_progress > 0;

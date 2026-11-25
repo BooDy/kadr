@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FolderBrowser } from './FolderBrowser';
 import { api } from '../../api/client';
 import type { LibraryFolderResponse } from '../../types';
@@ -505,6 +505,67 @@ describe('FolderBrowser Component', () => {
     await waitFor(() => {
       expect(getPlaylistsSpy).toHaveBeenCalledWith(undefined);
       expect(screen.getByRole('dialog', { name: /Add Sci-Fi to playlist/i })).toBeInTheDocument();
+    });
+  });
+
+  it('queues autoEnrichBatch on folder load and silently refreshes folder items on kadr:metadata-updated, resetting failed poster images on ?v= updates', async () => {
+    const initialFolder: LibraryFolderResponse = {
+      library_id: mockLibraryId,
+      library_name: 'Movies Library',
+      current_path: '',
+      parent_path: null,
+      breadcrumbs: [{ name: 'Root', path: '' }],
+      directories: [],
+      items: [
+        {
+          id: 501,
+          title: 'Arrival',
+          media_type: 'movie',
+          poster_url: '/api/v1/artwork/501/poster',
+          poster_is_placeholder: true,
+        },
+      ],
+    };
+
+    const getFoldersSpy = vi
+      .spyOn(api, 'getLibraryFolders')
+      .mockResolvedValueOnce(initialFolder)
+      .mockResolvedValueOnce({
+        ...initialFolder,
+        items: [
+          {
+            id: 501,
+            title: 'Arrival',
+            media_type: 'movie',
+            poster_url: '/api/v1/artwork/501/poster?v=1700000888',
+            poster_is_placeholder: false,
+          },
+        ],
+      });
+
+    const batchSpy = vi.spyOn(api, 'autoEnrichBatch').mockResolvedValue({ queued: 1 });
+
+    render(<FolderBrowser libraryId={mockLibraryId} onPlayItem={mockOnPlayItem} />);
+
+    const img = await screen.findByRole('img', { name: 'Arrival' });
+    expect(batchSpy).toHaveBeenCalledWith([501]);
+
+    // Simulate initial broken image -> fallback icon
+    fireEvent.error(img);
+    expect(screen.queryByRole('img', { name: 'Arrival' })).not.toBeInTheDocument();
+
+    // Dispatch kadr:metadata-updated -> silent refresh updates poster URL and resets imageFailed
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kadr:metadata-updated'));
+    });
+
+    await waitFor(() => {
+      expect(getFoldersSpy).toHaveBeenCalledTimes(2);
+      const refreshedImg = screen.getByRole('img', { name: 'Arrival' });
+      expect(refreshedImg).toHaveAttribute(
+        'src',
+        '/api/v1/artwork/501/poster?v=1700000888'
+      );
     });
   });
 });

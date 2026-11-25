@@ -619,6 +619,215 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
       ).toHaveAttribute('aria-pressed', 'true');
     });
   });
+
+  it('automatically calls api.autoEnrichItem(itemId, false) when opening a movie missing overview or real poster, updates synopsis & poster, and cancels cleanly on item switch', async () => {
+    let resolveAutoEnrich!: (val: {
+      status: 'updated' | 'unchanged' | 'skipped';
+      details: ItemDetailsPayload;
+    }) => void;
+
+    const autoEnrichSpy = vi
+      .spyOn(api as unknown as { autoEnrichItem: typeof api.autoEnrichItem }, 'autoEnrichItem')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAutoEnrich = resolve;
+          })
+      );
+
+    const metadataUpdatedEvents: Event[] = [];
+    const onMetadataUpdated = (e: Event) => metadataUpdatedEvents.push(e);
+    window.addEventListener('kadr:metadata-updated', onMetadataUpdated);
+
+    const unenrichedMovie: ItemDetailsPayload = {
+      card: {
+        id: 77,
+        title: 'Arrival',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/77/poster',
+        poster_is_placeholder: true,
+      },
+      overview: undefined,
+      genres: [],
+      stream_url: '/api/v1/stream/77',
+    };
+
+    try {
+      const { rerender } = render(
+        <ItemDetailsModal
+          itemId={77}
+          initialDetails={unenrichedMovie}
+          onClose={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(autoEnrichSpy).toHaveBeenCalledWith(77, false);
+        expect(screen.getByText('Fetching description & poster…')).toBeInTheDocument();
+      });
+
+      const enrichedDetails: ItemDetailsPayload = {
+        card: {
+          id: 77,
+          title: 'Arrival',
+          media_type: 'movie',
+          poster_url: '/api/v1/artwork/77/poster?v=1700000123',
+          poster_is_placeholder: false,
+          release_year: 2016,
+        },
+        overview: 'A linguist works with the military to communicate with alien lifeforms.',
+        genres: ['Sci-Fi', 'Drama'],
+        director: 'Denis Villeneuve',
+        stream_url: '/api/v1/stream/77',
+      };
+
+      resolveAutoEnrich({ status: 'updated', details: enrichedDetails });
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(
+            'A linguist works with the military to communicate with alien lifeforms.'
+          )
+        ).toBeInTheDocument();
+      });
+
+      const posterImgs = screen
+        .getAllByRole('img', { name: 'Arrival' })
+        .filter((img) => img.getAttribute('src')?.includes('/poster'));
+      expect(posterImgs.length).toBeGreaterThan(0);
+      expect(posterImgs[0].getAttribute('src')).toContain('1700000123');
+      expect(metadataUpdatedEvents.length).toBe(1);
+
+      // Switching away while an autoEnrichItem request is in-flight must not leak "Fetching description & poster…" onto an ineligible item
+      let resolveStale!: (val: {
+        status: 'updated' | 'unchanged' | 'skipped';
+        details: ItemDetailsPayload;
+      }) => void;
+      autoEnrichSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          })
+      );
+
+      rerender(
+        <ItemDetailsModal
+          itemId={78}
+          initialDetails={{
+            card: {
+              id: 78,
+              title: 'Sicario',
+              media_type: 'movie',
+              poster_is_placeholder: true,
+            },
+            overview: undefined,
+            genres: [],
+            stream_url: '/api/v1/stream/78',
+          }}
+          onClose={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Fetching description & poster…')).toBeInTheDocument();
+      });
+
+      // Switch immediately to an ineligible live_channel item with no overview
+      rerender(
+        <ItemDetailsModal
+          itemId={79}
+          initialDetails={{
+            card: { id: 79, title: 'Live Channel One', media_type: 'live_channel' },
+            overview: undefined,
+            genres: [],
+            stream_url: '/api/v1/stream/79',
+          }}
+          onClose={vi.fn()}
+        />
+      );
+
+      expect(screen.queryByText('Fetching description & poster…')).not.toBeInTheDocument();
+      expect(screen.getByText('No overview available for this title.')).toBeInTheDocument();
+
+      // Resolving the stale item 78 response must not overwrite item 79
+      resolveStale({
+        status: 'updated',
+        details: {
+          card: { id: 78, title: 'Sicario', media_type: 'movie' },
+          overview: 'Stale Sicario synopsis',
+          genres: ['Thriller'],
+          stream_url: '/api/v1/stream/78',
+        },
+      });
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: 'Live Channel One' })).toBeInTheDocument();
+        expect(screen.queryByText('Stale Sicario synopsis')).not.toBeInTheDocument();
+      });
+    } finally {
+      window.removeEventListener('kadr:metadata-updated', onMetadataUpdated);
+    }
+  });
+
+  it('clicking Fetch Info calls api.autoEnrichItem(itemId, true) even for a non-admin standard user', async () => {
+    const initialMissingPoster: ItemDetailsPayload = {
+      card: {
+        id: 88,
+        title: 'Prisoners',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/88/poster',
+        poster_is_placeholder: true,
+      },
+      overview: undefined,
+      genres: [],
+      stream_url: '/api/v1/stream/88',
+    };
+
+    const autoEnrichSpy = vi
+      .spyOn(api as unknown as { autoEnrichItem: typeof api.autoEnrichItem }, 'autoEnrichItem')
+      .mockResolvedValueOnce({
+        status: 'skipped',
+        details: initialMissingPoster,
+      })
+      .mockResolvedValueOnce({
+        status: 'updated',
+        details: {
+          ...initialMissingPoster,
+          card: {
+            ...initialMissingPoster.card,
+            poster_url: '/api/v1/artwork/88/poster?v=1700000999',
+            poster_is_placeholder: false,
+          },
+          overview: 'Keller Dover faces every parent’s worst nightmare.',
+        },
+      });
+
+    render(
+      <ItemDetailsModal
+        itemId={88}
+        initialDetails={initialMissingPoster}
+        currentUser={{ id: 'std-1', username: 'viewer', role: 'standard' }}
+        onClose={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(autoEnrichSpy).toHaveBeenCalledWith(88, false);
+    });
+
+    // Standard user should NOT see Edit Metadata / Identify, MUST see Fetch Info
+    expect(screen.queryByRole('button', { name: /Edit Metadata/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Identify/i })).not.toBeInTheDocument();
+
+    const fetchInfoBtn = await screen.findByRole('button', { name: /Fetch Info/i });
+    fireEvent.click(fetchInfoBtn);
+
+    await waitFor(() => {
+      expect(autoEnrichSpy).toHaveBeenCalledWith(88, true);
+      expect(
+        screen.getByText('Keller Dover faces every parent’s worst nightmare.')
+      ).toBeInTheDocument();
+    });
+  });
 });
 
 

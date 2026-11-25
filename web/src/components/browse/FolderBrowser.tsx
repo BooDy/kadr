@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type FC } from 'react';
+import { useState, useEffect, useCallback, useRef, type FC } from 'react';
 import {
   Folder,
   FolderOpen,
@@ -11,7 +11,11 @@ import {
   ListPlus,
 } from 'lucide-react';
 import type { CardViewModel, LibraryFolderResponse } from '../../types';
-import { api } from '../../api/client';
+import {
+  api,
+  collectCardsNeedingEnrich,
+  subscribeToMetadataUpdates,
+} from '../../api/client';
 import { ItemDetailsModal } from './ItemDetailsModal';
 import { ImageViewerModal } from '../player/ImageViewerModal';
 import { AddToPlaylistModal } from '../playlists/AddToPlaylistModal';
@@ -33,6 +37,9 @@ const MediaCard: FC<MediaCardProps> = ({ item, onSelect, onPlay }) => {
   const [imageFailed, setImageFailed] = useState(false);
   const posterUrl =
     item.poster_url || (item.id ? api.getArtworkUrl(item.id, 'poster') : undefined);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [posterUrl]);
   const hasProgress =
     typeof item.playback_progress === 'number' && item.playback_progress > 0;
   const progressPercent = hasProgress
@@ -137,20 +144,48 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   const [selectedImageIndex, setSelectedImageIndex] = useState<number | null>(null);
   const [isSlideshowAutoPlay, setIsSlideshowAutoPlay] = useState<boolean>(false);
   const [isAddFolderOpen, setIsAddFolderOpen] = useState<boolean>(false);
+  const currentPathRef = useRef<string>(initialPath ?? '');
+  const isNavigatingRef = useRef<boolean>(false);
+  const navSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    currentPathRef.current = currentPath;
+  }, [currentPath]);
 
   const navigateTo = useCallback(
     async (path: string) => {
+      const seq = ++navSeqRef.current;
+      isNavigatingRef.current = true;
       setLoading(true);
       setError(null);
       setCurrentPath(path);
+      currentPathRef.current = path;
       try {
         const res = await api.getLibraryFolders(libraryId, path);
-        setData(res);
-        setCurrentPath(res.current_path);
+        if (mountedRef.current && seq === navSeqRef.current) {
+          setData(res);
+          setCurrentPath(res.current_path);
+          currentPathRef.current = res.current_path;
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load folder contents');
+        if (mountedRef.current && seq === navSeqRef.current) {
+          setError(err instanceof Error ? err.message : 'Failed to load folder contents');
+        }
       } finally {
-        setLoading(false);
+        if (seq === navSeqRef.current) {
+          isNavigatingRef.current = false;
+          if (mountedRef.current) {
+            setLoading(false);
+          }
+        }
       }
     },
     [libraryId]
@@ -161,6 +196,30 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
     setCurrentPath(target);
     navigateTo(target);
   }, [libraryId, initialPath, navigateTo]);
+
+  useEffect(() => {
+    if (!data?.items || data.items.length === 0) return;
+    const ids = collectCardsNeedingEnrich(data.items);
+    if (ids.length > 0 && typeof api.autoEnrichBatch === 'function') {
+      void Promise.resolve(api.autoEnrichBatch(ids)).catch(() => {});
+    }
+  }, [data]);
+
+  useEffect(() => {
+    return subscribeToMetadataUpdates((updatedLibId) => {
+      if (updatedLibId && updatedLibId !== libraryId) return;
+      if (typeof api.getLibraryFolders !== 'function' || isNavigatingRef.current) return;
+      const seq = ++navSeqRef.current;
+      const targetPath = currentPathRef.current;
+      Promise.resolve(api.getLibraryFolders(libraryId, targetPath))
+        .then((res) => {
+          if (mountedRef.current && seq === navSeqRef.current && res) {
+            setData(res);
+          }
+        })
+        .catch(() => {});
+    });
+  }, [libraryId]);
 
   const handleItemFolderNavigate = (libId: string, fPath: string) => {
     if (libId === libraryId) {

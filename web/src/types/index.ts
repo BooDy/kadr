@@ -69,6 +69,7 @@ export interface CardViewModel {
   title: string;
   subtitle?: string;
   poster_url?: string;
+  poster_is_placeholder?: boolean;
   backdrop_url?: string;
   media_type: string;
   playback_progress?: number;
@@ -228,6 +229,7 @@ export interface UpdateItemMetadataPayload {
 }
 
 export interface MetadataSettings {
+  public_auto_enrich?: boolean;
   enabled: boolean;
   auto_fetch_on_scan: boolean;
   language: string;
@@ -236,10 +238,16 @@ export interface MetadataSettings {
 }
 
 export interface UpdateMetadataSettingsPayload {
+  public_auto_enrich?: boolean;
   enabled?: boolean;
   auto_fetch_on_scan?: boolean;
   language?: string;
   api_key?: string;
+}
+
+export interface AutoEnrichItemResponse {
+  status: 'updated' | 'unchanged' | 'skipped';
+  details: ItemDetailsPayload;
 }
 
 export interface TmdbSearchMatch {

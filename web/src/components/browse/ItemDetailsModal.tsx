@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, type FC } from 'react';
+import { useState, useEffect, useMemo, useRef, type FC } from 'react';
 import {
   X,
   Play,
@@ -12,6 +12,7 @@ import {
   ListPlus,
   Pencil,
   Sparkles,
+  RefreshCw,
   Lock,
 } from 'lucide-react';
 import type {
@@ -260,12 +261,29 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [artworkRev, setArtworkRev] = useState(0);
+  const [autoEnriching, setAutoEnriching] = useState(false);
+  const autoCheckedIdRef = useRef<number | null>(null);
+  const autoEnrichSeqRef = useRef(0);
   const [playlistTarget, setPlaylistTarget] = useState<PlaylistAddTarget | null>(null);
   const [isMetadataEditorOpen, setIsMetadataEditorOpen] = useState(false);
   const [isIdentifyOpen, setIsIdentifyOpen] = useState(false);
 
   const effectiveUser = currentUser !== undefined ? currentUser : api.getUser();
   const isAdmin = effectiveUser?.role === 'admin';
+
+  useEffect(() => {
+    return () => {
+      autoEnrichSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    autoEnrichSeqRef.current += 1;
+    setAutoEnriching(false);
+    if (!isOpen || itemId === null) {
+      autoCheckedIdRef.current = null;
+    }
+  }, [isOpen, itemId]);
 
   useEffect(() => {
     if (!isOpen || itemId === null) {
@@ -338,6 +356,46 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
       isMounted = false;
     };
   }, [isOpen, itemId, initialDetails]);
+
+  useEffect(() => {
+    if (!isOpen || itemId === null || !details) return;
+    if (details.card?.id !== undefined && details.card.id !== itemId) return;
+
+    const mediaType = (details.card?.media_type || '').toLowerCase();
+    const isEligible =
+      mediaType === 'movie' || mediaType === 'show' || mediaType === 'anime';
+    const missingOverview = !details.overview?.trim();
+    const missingPoster =
+      !details.card?.poster_url || Boolean(details.card?.poster_is_placeholder);
+
+    if (!isEligible || (!missingOverview && !missingPoster)) return;
+    if (typeof api.autoEnrichItem !== 'function') return;
+    if (autoCheckedIdRef.current === itemId) return;
+
+    autoCheckedIdRef.current = itemId;
+    const seq = ++autoEnrichSeqRef.current;
+    setAutoEnriching(true);
+
+    Promise.resolve(api.autoEnrichItem(itemId, false))
+      .then((res) => {
+        if (autoEnrichSeqRef.current !== seq) return;
+        if (res?.status === 'updated' && res.details) {
+          setDetails(res.details);
+          setPosterFailed(false);
+          setBackdropFailed(false);
+          setArtworkRev((r) => r + 1);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('kadr:metadata-updated'));
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (autoEnrichSeqRef.current === seq) {
+          setAutoEnriching(false);
+        }
+      });
+  }, [isOpen, itemId, details]);
 
   useEffect(() => {
     if (!isOpen || itemId === null) return;
@@ -587,11 +645,11 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
   const basePosterUrl = card?.poster_url || api.getArtworkUrl(itemId, 'poster');
   const backdropUrl =
     artworkRev > 0
-      ? `${baseBackdropUrl}${baseBackdropUrl.includes('?') ? '&' : '?'}v=${artworkRev}`
+      ? `${baseBackdropUrl}${baseBackdropUrl.includes('?') ? '&rev=' : '?v='}${artworkRev}`
       : baseBackdropUrl;
   const posterUrl =
     artworkRev > 0
-      ? `${basePosterUrl}${basePosterUrl.includes('?') ? '&' : '?'}v=${artworkRev}`
+      ? `${basePosterUrl}${basePosterUrl.includes('?') ? '&rev=' : '?v='}${artworkRev}`
       : basePosterUrl;
 
   const handleMetadataUpdated = (updated: ItemDetailsPayload) => {
@@ -599,6 +657,41 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     setPosterFailed(false);
     setBackdropFailed(false);
     setArtworkRev((r) => r + 1);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kadr:metadata-updated'));
+    }
+  };
+
+  const cardMediaType = (card?.media_type || '').toLowerCase();
+  const isAutoEnrichEligible =
+    cardMediaType === 'movie' ||
+    cardMediaType === 'show' ||
+    cardMediaType === 'anime';
+  const needsAutoEnrich =
+    isAutoEnrichEligible &&
+    (!details?.overview?.trim() ||
+      !card?.poster_url ||
+      Boolean(card?.poster_is_placeholder));
+
+  const handleManualFetchInfo = async () => {
+    if (itemId === null || typeof api.autoEnrichItem !== 'function' || autoEnriching) {
+      return;
+    }
+    const seq = ++autoEnrichSeqRef.current;
+    setAutoEnriching(true);
+    try {
+      const res = await api.autoEnrichItem(itemId, true);
+      if (autoEnrichSeqRef.current !== seq) return;
+      if (res?.status === 'updated' && res.details) {
+        handleMetadataUpdated(res.details);
+      }
+    } catch {
+      // Ignore fetch errors silently in modal
+    } finally {
+      if (autoEnrichSeqRef.current === seq) {
+        setAutoEnriching(false);
+      }
+    }
   };
 
   return (
@@ -713,6 +806,21 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
 
                 {/* Quick Play & Actions */}
                 <div className="self-center sm:self-end flex flex-wrap items-center gap-3">
+                  {needsAutoEnrich && typeof api.autoEnrichItem === 'function' && (
+                    <button
+                      type="button"
+                      disabled={autoEnriching}
+                      onClick={handleManualFetchInfo}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-panel hover:bg-panel-hover text-text-main border border-border-subtle transition-colors disabled:opacity-50 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                    >
+                      {autoEnriching ? (
+                        <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin text-accent" />
+                      ) : (
+                        <RefreshCw aria-hidden="true" className="w-4 h-4 text-accent" />
+                      )}
+                      <span>Fetch Info</span>
+                    </button>
+                  )}
                   {isAdmin && (
                     <>
                       <button
@@ -871,7 +979,10 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                       Synopsis
                     </h3>
                     <p className="text-sm sm:text-base text-text-main leading-relaxed">
-                      {details.overview || card?.subtitle || 'No overview available for this title.'}
+                      {details.overview ||
+                        (autoEnriching
+                          ? 'Fetching description & poster…'
+                          : card?.subtitle || 'No overview available for this title.')}
                     </p>
                   </div>
 

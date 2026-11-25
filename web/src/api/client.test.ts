@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { ApiClient, ApiError, describeApiError } from './client';
+import {
+  ApiClient,
+  ApiError,
+  collectCardsNeedingEnrich,
+  describeApiError,
+} from './client';
 import type { User, DownloadSubtitleRequest } from '../types';
 
 describe('ApiClient', () => {
@@ -1354,6 +1359,94 @@ describe('Scoped Screens, Widget Data & Layout Scope Helpers', () => {
     expect(items).toHaveLength(1);
     expect(fetchMock.mock.calls[2][0]).toBe(
       '/api/v1/widgets/night_list/data?offset=10&limit=10&sort=title%3Aasc&screen_id=home&target_device=mobile'
+    );
+  });
+});
+
+describe('Public Auto-Enrich API & Helpers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('collectCardsNeedingEnrich selects deduplicated movie/show/anime cards lacking real posters', () => {
+    const client = new ApiClient('');
+    const cards = [
+      { id: 1, title: 'Dune', media_type: 'movie', poster_url: '/p/1', poster_is_placeholder: true },
+      { id: 2, title: 'Blade Runner', media_type: 'movie', poster_url: '/p/2?v=9', poster_is_placeholder: false },
+      { id: 3, title: 'Severance', media_type: 'show' },
+      { id: 4, title: 'Spirited Away', media_type: 'anime', poster_url: '   ' },
+      { id: 1, title: 'Dune Duplicate', media_type: 'movie' },
+      { id: 5, title: 'Clip', media_type: 'home_videos' },
+      { id: 6, title: 'News', media_type: 'live_channel' },
+    ];
+    expect(collectCardsNeedingEnrich(cards)).toEqual([1, 3, 4]);
+    expect(client.collectCardsNeedingEnrich(cards)).toEqual([1, 3, 4]);
+  });
+
+  it('calls autoEnrichItem, chunks & session-dedupes autoEnrichBatch while swallowing background errors, and calls autoEnrichLibrary', async () => {
+    const client = new ApiClient('http://localhost:8492');
+    const fetchMock = vi
+      .fn()
+      // autoEnrichItem(42, true)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'updated',
+            details: {
+              card: { id: 42, title: 'Arrival', media_type: 'movie' },
+              overview: 'Alien linguistics',
+              genres: ['Sci-Fi'],
+              stream_url: '/api/v1/stream/42',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      // autoEnrichBatch chunk 1 (24 items) -> 202
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ queued: 24 }), {
+          status: 202,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      // autoEnrichBatch chunk 2 (6 items) -> network error swallowed
+      .mockRejectedValueOnce(new Error('network blip'))
+      // autoEnrichLibrary
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scanned: 10, matched: 7, skipped: 3, errors: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const itemRes = await client.autoEnrichItem(42, true);
+    expect(itemRes.status).toBe('updated');
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://localhost:8492/api/v1/items/42/auto-enrich'
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({
+      force: true,
+    });
+
+    const thirtyIds = Array.from({ length: 30 }, (_, idx) => idx + 100);
+    const batchRes1 = await client.autoEnrichBatch(thirtyIds);
+    expect(batchRes1).toEqual({ queued: 24 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string).item_ids).toHaveLength(24);
+    expect(JSON.parse(fetchMock.mock.calls[2][1]?.body as string).item_ids).toHaveLength(6);
+
+    // Session deduplication skips IDs already checked
+    const batchRes2 = await client.autoEnrichBatch(thirtyIds);
+    expect(batchRes2).toEqual({ queued: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const libRes = await client.autoEnrichLibrary('lib movies');
+    expect(libRes.matched).toBe(7);
+    expect(fetchMock.mock.calls[3][0]).toBe(
+      'http://localhost:8492/api/v1/admin/libraries/lib%20movies/auto-enrich'
     );
   });
 });

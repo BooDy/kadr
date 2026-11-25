@@ -4,6 +4,7 @@ import type {
   ApplyTmdbPayload,
   ApprovePluginResponse,
   AudioStreamInfo,
+  AutoEnrichItemResponse,
   BatchWatchStateResponse,
   CardViewModel,
   CatalogFacets,
@@ -80,8 +81,32 @@ export const TOKEN_STORAGE_KEY = 'kadr_token';
 export const USER_STORAGE_KEY = 'kadr_user';
 export const UNLOCKED_LIBRARIES_STORAGE_KEY = 'kadr_unlocked_libraries';
 
+const AUTO_ENRICH_MEDIA_TYPES = new Set(['movie', 'show', 'anime']);
+const AUTO_ENRICH_BATCH_CHUNK_SIZE = 24;
+
+export function collectCardsNeedingEnrich(cards: CardViewModel[]): number[] {
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const card of cards) {
+    if (!card || !Number.isInteger(card.id) || card.id <= 0) continue;
+    if (seen.has(card.id)) continue;
+    const mt = (card.media_type || '').toLowerCase();
+    if (!AUTO_ENRICH_MEDIA_TYPES.has(mt)) continue;
+    const needsPoster =
+      !card.poster_url ||
+      card.poster_url.trim() === '' ||
+      Boolean(card.poster_is_placeholder);
+    if (needsPoster) {
+      seen.add(card.id);
+      ids.push(card.id);
+    }
+  }
+  return ids;
+}
+
 export class ApiClient {
   private baseUrl: string;
+  private autoEnrichCheckedIds = new Set<number>();
 
   constructor(baseUrl: string = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -192,6 +217,7 @@ export class ApiClient {
     this.setToken(null);
     this.setUser(null);
     this.clearUnlockedTokens();
+    this.autoEnrichCheckedIds.clear();
   }
 
   // HTTP Request Helper
@@ -620,6 +646,74 @@ export class ApiClient {
   ): Promise<EnrichLibraryResponse> {
     return this.request<EnrichLibraryResponse>(
       `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/tmdb/enrich`,
+      {
+        method: 'POST',
+      }
+    );
+  }
+
+  public collectCardsNeedingEnrich(cards: CardViewModel[]): number[] {
+    return collectCardsNeedingEnrich(cards);
+  }
+
+  public async autoEnrichItem(
+    itemId: number,
+    force = false
+  ): Promise<AutoEnrichItemResponse> {
+    return this.request<AutoEnrichItemResponse>(
+      `/api/v1/items/${itemId}/auto-enrich`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      }
+    );
+  }
+
+  public async autoEnrichBatch(
+    itemIds: number[]
+  ): Promise<{ queued: number }> {
+    const pending: number[] = [];
+    for (const id of itemIds) {
+      if (
+        Number.isInteger(id) &&
+        id > 0 &&
+        !this.autoEnrichCheckedIds.has(id)
+      ) {
+        this.autoEnrichCheckedIds.add(id);
+        pending.push(id);
+      }
+    }
+    if (pending.length === 0) {
+      return { queued: 0 };
+    }
+    let totalQueued = 0;
+    for (
+      let offset = 0;
+      offset < pending.length;
+      offset += AUTO_ENRICH_BATCH_CHUNK_SIZE
+    ) {
+      const chunk = pending.slice(offset, offset + AUTO_ENRICH_BATCH_CHUNK_SIZE);
+      try {
+        const res = await this.request<{ queued: number }>(
+          '/api/v1/items/auto-enrich-batch',
+          {
+            method: 'POST',
+            body: JSON.stringify({ item_ids: chunk }),
+          }
+        );
+        totalQueued += res?.queued ?? 0;
+      } catch {
+        // Swallow background auto-enrichment errors
+      }
+    }
+    return { queued: totalQueued };
+  }
+
+  public async autoEnrichLibrary(
+    libraryId: string
+  ): Promise<EnrichLibraryResponse> {
+    return this.request<EnrichLibraryResponse>(
+      `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/auto-enrich`,
       {
         method: 'POST',
       }
@@ -1125,3 +1219,77 @@ export {
 } from '../utils/layoutScope';
 
 export const api = new ApiClient();
+
+export function subscribeToMetadataUpdates(
+  onRefresh: (libraryId?: string) => void
+): () => void {
+  const handleWindowEvent = () => {
+    onRefresh(undefined);
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kadr:metadata-updated', handleWindowEvent);
+  }
+
+  let es: EventSource | null = null;
+  const handleLibraryUpdated = (e: MessageEvent) => {
+    let libId: string | undefined;
+    try {
+      if (typeof e.data === 'string' && e.data) {
+        const parsed = JSON.parse(e.data);
+        if (parsed && typeof parsed === 'object') {
+          if (
+            'payload' in parsed &&
+            parsed.payload &&
+            typeof parsed.payload === 'object' &&
+            typeof (parsed.payload as { library_id?: unknown }).library_id === 'string'
+          ) {
+            libId = (parsed.payload as { library_id: string }).library_id;
+          } else if (
+            'library_id' in parsed &&
+            typeof (parsed as { library_id?: unknown }).library_id === 'string'
+          ) {
+            libId = (parsed as { library_id: string }).library_id;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed payload and still trigger refresh
+    }
+    onRefresh(libId);
+  };
+
+  if (typeof EventSource !== 'undefined') {
+    try {
+      const token = typeof api.getToken === 'function' ? api.getToken() : null;
+      const url = token
+        ? `/api/v1/events?token=${encodeURIComponent(token)}`
+        : '/api/v1/events';
+      es = new EventSource(url);
+      if (typeof es.addEventListener === 'function') {
+        es.addEventListener(
+          'library:updated',
+          handleLibraryUpdated as EventListener
+        );
+      }
+    } catch {
+      es = null;
+    }
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kadr:metadata-updated', handleWindowEvent);
+    }
+    if (es) {
+      if (typeof es.removeEventListener === 'function') {
+        es.removeEventListener(
+          'library:updated',
+          handleLibraryUpdated as EventListener
+        );
+      }
+      if (typeof es.close === 'function') {
+        es.close();
+      }
+    }
+  };
+}

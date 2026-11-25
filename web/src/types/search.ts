@@ -27,6 +27,7 @@ export interface SearchResultItem {
   release_year?: number | null;
   overview?: string | null;
   poster_url: string;
+  poster_is_placeholder?: boolean;
   backdrop_url?: string | null;
   badge?: string | null;
   rating?: number | null;

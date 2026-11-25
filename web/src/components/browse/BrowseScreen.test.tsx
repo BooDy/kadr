@@ -1027,5 +1027,154 @@ describe('BrowseScreen & Declarative Widgets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play Arrival' }));
     expect(onPlayItem).toHaveBeenCalledWith(301);
   });
+
+  it('queues autoEnrichBatch for placeholder/posterless cards and silently refreshes shelves on SSE library:updated and kadr:metadata-updated without skeleton flicker, resetting failed card images on new ?v= poster URLs', async () => {
+    class MockSseSource {
+      static instances: MockSseSource[] = [];
+      public url: string;
+      public closed = false;
+      private listeners = new Map<string, Set<(e: MessageEvent) => void>>();
+
+      constructor(url: string) {
+        this.url = url;
+        MockSseSource.instances.push(this);
+      }
+
+      addEventListener(type: string, cb: (e: MessageEvent) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(cb);
+      }
+
+      removeEventListener(type: string, cb: (e: MessageEvent) => void) {
+        this.listeners.get(type)?.delete(cb);
+      }
+
+      emit(type: string, data: unknown) {
+        const msg = { type, data: JSON.stringify(data) } as MessageEvent;
+        this.listeners.get(type)?.forEach((cb) => cb(msg));
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const prevEventSource = globalThis.EventSource;
+    (globalThis as unknown as { EventSource: unknown }).EventSource = MockSseSource;
+    vi.spyOn(api, 'getToken').mockReturnValue('jwt-secret-token');
+
+    const initialCarouselItems = [
+      {
+        id: 401,
+        title: 'Dune',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/401/poster',
+        poster_is_placeholder: true,
+      },
+      {
+        id: 402,
+        title: 'Blade Runner 2049',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/402/poster?v=10',
+        poster_is_placeholder: false,
+      },
+      {
+        id: 403,
+        title: 'Live Channel',
+        media_type: 'live_channel',
+      },
+    ];
+
+    const placeholderLayout: ScreenLayout = {
+      id: 'movies',
+      title: 'Movies',
+      widgets: [
+        {
+          type: 'carousel',
+          id: 'recent_movies',
+          title: 'Recently Added',
+          binding: { macro_type: 'recently_added', limit: 10 },
+          items: initialCarouselItems,
+        },
+      ],
+    };
+
+    let resolveSilentRefresh!: (val: ScreenLayout) => void;
+    const getScreenSpy = vi
+      .spyOn(api, 'getScreen')
+      .mockResolvedValueOnce(placeholderLayout)
+      .mockImplementationOnce(
+        () =>
+          new Promise<ScreenLayout>((resolve) => {
+            resolveSilentRefresh = resolve;
+          })
+      );
+
+    const batchSpy = vi
+      .spyOn(api as unknown as { autoEnrichBatch: typeof api.autoEnrichBatch }, 'autoEnrichBatch')
+      .mockResolvedValue({ queued: 1 });
+
+    try {
+      const { container, unmount } = render(
+        <BrowseScreen screenId="movies" onPlayItem={onPlayItem} />
+      );
+
+      const duneImg = await screen.findByRole('img', { name: 'Dune' });
+      expect(batchSpy).toHaveBeenCalledWith([401]);
+
+      // Simulate initial 404 on Dune poster -> falls back to Film placeholder
+      fireEvent.error(duneImg);
+      expect(screen.queryByRole('img', { name: 'Dune' })).toBeNull();
+
+      // Verify SSE connected with encoded token
+      expect(MockSseSource.instances.length).toBeGreaterThan(0);
+      expect(MockSseSource.instances[0].url).toBe('/api/v1/events?token=jwt-secret-token');
+
+      // Emit SSE library:updated -> triggers silent re-fetch WITHOUT skeleton (.animate-pulse)
+      act(() => {
+        MockSseSource.instances[0].emit('library:updated', {
+          type: 'library:updated',
+          payload: { library_id: 'movies', item_count: 2, timestamp: 1700000500 },
+        });
+      });
+
+      expect(getScreenSpy).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('.animate-pulse')).toBeNull();
+      expect(screen.getByText('Recently Added')).toBeInTheDocument();
+
+      // Resolve silent refresh with cache-busted ?v= poster URL
+      resolveSilentRefresh({
+        ...placeholderLayout,
+        widgets: [
+          {
+            ...placeholderLayout.widgets[0],
+            items: [
+              {
+                id: 401,
+                title: 'Dune',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/401/poster?v=1700000500',
+                poster_is_placeholder: false,
+              },
+              initialCarouselItems[1],
+              initialCarouselItems[2],
+            ],
+          } as ScreenLayout['widgets'][number],
+        ],
+      });
+
+      // MediaCard resets imageFailed when posterUrl changes so the new ?v= poster renders!
+      const refreshedDuneImg = await screen.findByRole('img', { name: 'Dune' });
+      expect(refreshedDuneImg).toHaveAttribute(
+        'src',
+        '/api/v1/artwork/401/poster?v=1700000500'
+      );
+
+      unmount();
+      expect(MockSseSource.instances[0].closed).toBe(true);
+    } finally {
+      (globalThis as unknown as { EventSource: unknown }).EventSource = prevEventSource;
+    }
+  });
 });
 
