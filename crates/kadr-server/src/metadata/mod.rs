@@ -1,4 +1,5 @@
 pub mod artwork;
+pub mod public;
 pub mod settings;
 pub mod tmdb;
 
@@ -17,6 +18,10 @@ use crate::config::AppConfig;
 use crate::events::EventBus;
 
 pub use artwork::{ArtworkDownloader, ArtworkError, ArtworkSlot, MAX_ARTWORK_BYTES};
+pub use public::{
+    clean_lookup_title, strip_html_tags, PublicMetadataResolver, PublicProviderUrls,
+    PublicResolvedMetadata,
+};
 pub use settings::{
     load_metadata_settings, update_metadata_settings, MetadataSettingsResponse,
     MetadataSettingsUpdate, StoredMetadataSettings, TmdbAuthMode,
