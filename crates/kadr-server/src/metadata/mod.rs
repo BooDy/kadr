@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use futures::future::join_all;
+use futures::StreamExt;
 use kadr_core::events::SystemEvent;
 use kadr_core::models::{has_real_poster, AutoEnrichmentPatch, MediaItem, MediaType};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository, SettingsRepository};
@@ -60,23 +60,40 @@ pub enum MetadataServiceError {
     Storage(String),
 }
 
-type InFlightMap = Arc<StdMutex<HashMap<i64, watch::Receiver<bool>>>>;
+type InFlightMap = Arc<StdMutex<HashMap<i64, watch::Receiver<Option<AutoEnrichStatus>>>>>;
 
 struct InFlightGuard {
     item_id: i64,
     in_flight: InFlightMap,
-    tx: watch::Sender<bool>,
+    tx: watch::Sender<Option<AutoEnrichStatus>>,
+    completed: bool,
 }
 
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
+impl InFlightGuard {
+    fn complete(mut self, status: AutoEnrichStatus) -> AutoEnrichStatus {
+        self.remove_from_map();
+        let _ = self.tx.send(Some(status));
+        self.completed = true;
+        status
+    }
+
+    fn remove_from_map(&self) {
         let mut map = self
             .in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         map.remove(&self.item_id);
-        drop(map);
-        let _ = self.tx.send(true);
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.remove_from_map();
+            if self.tx.borrow().is_none() {
+                let _ = self.tx.send(Some(AutoEnrichStatus::Unchanged));
+            }
+        }
     }
 }
 
@@ -407,25 +424,47 @@ impl MetadataService {
             if let Some(rx) = map.get(&item_id) {
                 Err(rx.clone())
             } else {
-                let (tx, rx) = watch::channel(false);
+                let (tx, rx) = watch::channel(None);
                 map.insert(item_id, rx);
                 Ok(InFlightGuard {
                     item_id,
                     in_flight: Arc::clone(&self.in_flight),
                     tx,
+                    completed: false,
                 })
             }
         };
 
-        let _in_flight_guard = match existing_waiter {
+        let in_flight_guard = match existing_waiter {
             Ok(guard) => guard,
             Err(mut rx) => {
-                let _ = rx.wait_for(|&done| done).await;
-                return Ok(AutoEnrichStatus::Unchanged);
+                let waited = rx.wait_for(|opt| opt.is_some()).await.ok().and_then(|v| *v);
+                let status =
+                    waited.unwrap_or_else(|| (*rx.borrow()).unwrap_or(AutoEnrichStatus::Unchanged));
+                return Ok(status);
             }
         };
 
         let _permit = self.enrich_semaphore.acquire().await.ok();
+
+        let Some(item) = self
+            .media_repo
+            .get_by_id(item_id)
+            .await
+            .map_err(|e| MetadataServiceError::Storage(e.to_string()))?
+        else {
+            return Ok(in_flight_guard.complete(AutoEnrichStatus::Skipped));
+        };
+
+        let (needs_overview, needs_poster) = needs_public_enrichment(&item);
+        if !needs_overview && !needs_poster {
+            return Ok(in_flight_guard.complete(AutoEnrichStatus::Skipped));
+        }
+
+        let now_after_permit = unix_now_secs().max(now);
+        if !force && is_on_cooldown(&item, now_after_permit) {
+            return Ok(in_flight_guard.complete(AutoEnrichStatus::Skipped));
+        }
 
         let resolved = self
             .public_resolver
@@ -437,13 +476,17 @@ impl MetadataService {
             )
             .await;
 
-        let attempted_at = unix_now_secs().max(now).max(1);
+        let attempted_at = unix_now_secs().max(now_after_permit).max(1);
         let patch = match resolved {
             Some(res) => {
                 let mut downloaded_poster_path = None;
                 let mut poster_rev = None;
 
-                if needs_poster {
+                let latest_item = self.media_repo.get_by_id(item_id).await.ok().flatten();
+                let current_item = latest_item.as_ref().unwrap_or(&item);
+                let still_needs_poster = needs_poster && needs_public_enrichment(current_item).1;
+
+                if still_needs_poster {
                     if let Some(ref poster_url) = res.poster_url {
                         match self
                             .download_artwork(item_id, ArtworkSlot::Poster, poster_url)
@@ -452,7 +495,7 @@ impl MetadataService {
                             Ok(saved) => {
                                 downloaded_poster_path =
                                     Some(saved.to_string_lossy().into_owned());
-                                let prev_rev = prev_poster_rev_i64(&item);
+                                let prev_rev = prev_poster_rev_i64(current_item);
                                 poster_rev = Some(attempted_at.max(prev_rev.saturating_add(1)));
                             }
                             Err(err) => {
@@ -490,16 +533,17 @@ impl MetadataService {
             },
         };
 
-        match self
+        let status = match self
             .media_repo
             .apply_auto_enrichment(item_id, &patch)
             .await
             .map_err(|e| MetadataServiceError::Storage(e.to_string()))?
         {
-            Some((_updated, true)) => Ok(AutoEnrichStatus::Updated),
-            Some((_updated, false)) => Ok(AutoEnrichStatus::Unchanged),
-            None => Ok(AutoEnrichStatus::Skipped),
-        }
+            Some((_updated, true)) => AutoEnrichStatus::Updated,
+            Some((_updated, false)) => AutoEnrichStatus::Unchanged,
+            None => AutoEnrichStatus::Skipped,
+        };
+        Ok(in_flight_guard.complete(status))
     }
 
     /// Queues up to 24 eligible, non-private, non-cooldown items for background auto-enrichment.
@@ -574,25 +618,30 @@ impl MetadataService {
 
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            let futs = to_process.into_iter().map(|(item_id, library_id)| {
-                let svc_ref = Arc::clone(&svc);
-                async move {
-                    match svc_ref.auto_enrich_item(item_id, false).await {
-                        Ok(AutoEnrichStatus::Updated) => Some(library_id),
-                        Ok(_) => None,
-                        Err(err) => {
-                            tracing::warn!(
-                                item_id,
-                                error = %err,
-                                "Background batch auto-enrichment failed"
-                            );
-                            None
+            let updated_libs: HashSet<String> = futures::stream::iter(to_process)
+                .map(|(item_id, library_id)| {
+                    let svc_ref = Arc::clone(&svc);
+                    async move {
+                        match svc_ref.auto_enrich_item(item_id, false).await {
+                            Ok(AutoEnrichStatus::Updated) => Some(library_id),
+                            Ok(_) => None,
+                            Err(err) => {
+                                tracing::warn!(
+                                    item_id,
+                                    error = %err,
+                                    "Background batch auto-enrichment failed"
+                                );
+                                None
+                            }
                         }
                     }
-                }
-            });
-
-            let updated_libs: HashSet<String> = join_all(futs).await.into_iter().flatten().collect();
+                })
+                .buffer_unordered(2)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
             if !updated_libs.is_empty() {
                 let ts = unix_now_secs();
                 for lib_id in updated_libs {
@@ -975,8 +1024,7 @@ mod auto_enrich_unit_tests {
             svc_b.auto_enrich_item(item_id, false)
         );
         let statuses = [r1.unwrap(), r2.unwrap()];
-        assert!(statuses.contains(&AutoEnrichStatus::Updated));
-        assert!(statuses.contains(&AutoEnrichStatus::Unchanged));
+        assert_eq!(statuses, [AutoEnrichStatus::Updated, AutoEnrichStatus::Updated]);
         assert_eq!(hits.load(Ordering::SeqCst), 1, "concurrent calls must coalesce into 1 IMDb hit");
 
         let updated = media_repo.get_by_id(item_id).await.unwrap().unwrap();

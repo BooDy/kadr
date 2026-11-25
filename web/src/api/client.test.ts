@@ -1384,7 +1384,7 @@ describe('Public Auto-Enrich API & Helpers', () => {
     expect(client.collectCardsNeedingEnrich(cards)).toEqual([1, 3, 4]);
   });
 
-  it('calls autoEnrichItem, chunks & session-dedupes autoEnrichBatch while swallowing background errors, and calls autoEnrichLibrary', async () => {
+  it('calls autoEnrichItem, caps autoEnrichBatch to 24 newly unseen IDs per pass while leaving remaining IDs unmarked, swallows errors, and calls autoEnrichLibrary', async () => {
     const client = new ApiClient('http://localhost:8492');
     const fetchMock = vi
       .fn()
@@ -1403,14 +1403,14 @@ describe('Public Auto-Enrich API & Helpers', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       )
-      // autoEnrichBatch chunk 1 (24 items) -> 202
+      // autoEnrichBatch pass 1 (first 24 of 30 items) -> 202
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ queued: 24 }), {
           status: 202,
           headers: { 'Content-Type': 'application/json' },
         })
       )
-      // autoEnrichBatch chunk 2 (6 items) -> network error swallowed
+      // autoEnrichBatch pass 2 (remaining 6 of 30 items) -> network error swallowed
       .mockRejectedValueOnce(new Error('network blip'))
       // autoEnrichLibrary
       .mockResolvedValueOnce(
@@ -1432,15 +1432,30 @@ describe('Public Auto-Enrich API & Helpers', () => {
     });
 
     const thirtyIds = Array.from({ length: 30 }, (_, idx) => idx + 100);
+    // Pass 1: caps to at most 24 IDs in a single request; IDs 124..129 remain unmarked
     const batchRes1 = await client.autoEnrichBatch(thirtyIds);
     expect(batchRes1).toEqual({ queued: 24 });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string).item_ids).toHaveLength(24);
-    expect(JSON.parse(fetchMock.mock.calls[2][1]?.body as string).item_ids).toHaveLength(6);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string).item_ids).toEqual(
+      thirtyIds.slice(0, 24)
+    );
 
-    // Session deduplication skips IDs already checked
+    // Re-passing only the first 24 IDs is a no-op
+    const repeatFirst24 = await client.autoEnrichBatch(thirtyIds.slice(0, 24));
+    expect(repeatFirst24).toEqual({ queued: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Pass 2: picks up the remaining 6 previously unmarked IDs (and swallows network blip)
     const batchRes2 = await client.autoEnrichBatch(thirtyIds);
     expect(batchRes2).toEqual({ queued: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[2][1]?.body as string).item_ids).toEqual(
+      thirtyIds.slice(24, 30)
+    );
+
+    // Pass 3: all 30 IDs are now marked checked
+    const batchRes3 = await client.autoEnrichBatch(thirtyIds);
+    expect(batchRes3).toEqual({ queued: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
     const libRes = await client.autoEnrichLibrary('lib movies');

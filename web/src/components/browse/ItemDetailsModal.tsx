@@ -56,6 +56,30 @@ function formatAudioStreamBadge(track: AudioStreamInfo): string {
   return track.is_commentary ? `${base} (Commentary)` : base;
 }
 
+function hasUpgradedDetails(
+  current: ItemDetailsPayload | null,
+  incoming: ItemDetailsPayload | null | undefined
+): incoming is ItemDetailsPayload {
+  if (!incoming) return false;
+  const currentHasOverview = Boolean(current?.overview?.trim());
+  const incomingHasOverview = Boolean(incoming.overview?.trim());
+  if (!currentHasOverview && incomingHasOverview) {
+    return true;
+  }
+  const currentPosterUrl = current?.card?.poster_url?.trim() || '';
+  const currentIsPlaceholder = Boolean(current?.card?.poster_is_placeholder);
+  const incomingPosterUrl = incoming.card?.poster_url?.trim() || '';
+  const incomingIsPlaceholder = Boolean(incoming.card?.poster_is_placeholder);
+  if (
+    incomingPosterUrl.length > 0 &&
+    !incomingIsPlaceholder &&
+    (!currentPosterUrl || currentIsPlaceholder || incomingPosterUrl !== currentPosterUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export interface ItemDetailsModalProps {
   itemId: number | null;
   isOpen?: boolean;
@@ -379,7 +403,10 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     Promise.resolve(api.autoEnrichItem(itemId, false))
       .then((res) => {
         if (autoEnrichSeqRef.current !== seq) return;
-        if (res?.status === 'updated' && res.details) {
+        if (
+          res?.details &&
+          (res.status === 'updated' || hasUpgradedDetails(details, res.details))
+        ) {
           setDetails(res.details);
           setPosterFailed(false);
           setBackdropFailed(false);
@@ -682,7 +709,10 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     try {
       const res = await api.autoEnrichItem(itemId, true);
       if (autoEnrichSeqRef.current !== seq) return;
-      if (res?.status === 'updated' && res.details) {
+      if (
+        res?.details &&
+        (res.status === 'updated' || hasUpgradedDetails(details, res.details))
+      ) {
         handleMetadataUpdated(res.details);
       }
     } catch {

@@ -967,3 +967,291 @@ async fn auto_enrich_batch_returns_202_enriches_in_background_and_admin_library_
     assert_eq!(admin_body["skipped"], 3);
     assert_eq!(admin_body["errors"], 0);
 }
+
+#[tokio::test]
+async fn coalesced_concurrent_callers_both_receive_updated_and_post_semaphore_recheck_skips_locked_poster(
+) {
+    let imdb_hits = Arc::new(AtomicUsize::new(0));
+    let poster_hits = Arc::new(AtomicUsize::new(0));
+    let gate_notify = Arc::new(tokio::sync::Notify::new());
+    let slow_arrived = Arc::new(tokio::sync::Notify::new());
+    let base_holder = Arc::new(std::sync::OnceLock::<String>::new());
+
+    let imdb_hits_route = Arc::clone(&imdb_hits);
+    let gate_route = Arc::clone(&gate_notify);
+    let arrived_route = Arc::clone(&slow_arrived);
+    let base_route = Arc::clone(&base_holder);
+    let poster_hits_route = Arc::clone(&poster_hits);
+
+    let router = Router::new()
+        .route(
+            "/imdb/x/{*rest}",
+            get(move |uri: Uri| {
+                let hits = Arc::clone(&imdb_hits_route);
+                let gate = Arc::clone(&gate_route);
+                let arrived = Arc::clone(&arrived_route);
+                let base = Arc::clone(&base_route);
+                async move {
+                    let path = uri.path().to_string();
+                    let url_base = base.get().cloned().unwrap_or_default();
+                    if path.contains("slowblocker") {
+                        arrived.notify_one();
+                        gate.notified().await;
+                        Json(json!({ "d": [] })).into_response()
+                    } else if path.contains("inception") {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        Json(json!({
+                            "d": [{
+                                "id": "tt1375666",
+                                "l": "Inception",
+                                "qid": "movie",
+                                "y": 2010,
+                                "i": { "imageUrl": format!("{url_base}/poster.jpg") }
+                            }]
+                        }))
+                        .into_response()
+                    } else if path.contains("interstellar") {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "d": [{
+                                "id": "tt0816692",
+                                "l": "Interstellar",
+                                "qid": "movie",
+                                "y": 2014,
+                                "i": { "imageUrl": format!("{url_base}/poster.jpg") }
+                            }]
+                        }))
+                        .into_response()
+                    } else {
+                        Json(json!({ "d": [] })).into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/wikidata/w/api.php",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                match params.get("action").map(String::as_str) {
+                    Some("query")
+                        if params.get("srsearch").map(String::as_str)
+                            == Some("haswbstatement:P345=tt0816692") =>
+                    {
+                        Json(json!({ "query": { "search": [{ "title": "Q13417189" }] } }))
+                    }
+                    Some("wbgetentities")
+                        if params.get("ids").map(String::as_str) == Some("Q13417189") =>
+                    {
+                        Json(json!({
+                            "entities": {
+                                "Q13417189": {
+                                    "sitelinks": { "enwiki": { "title": "Interstellar_(film)" } }
+                                }
+                            }
+                        }))
+                    }
+                    _ => Json(json!({ "query": { "search": [] } })),
+                }
+            }),
+        )
+        .route(
+            "/wiki/w/api.php",
+            get(|| async move { Json(json!({ "query": { "search": [] } })) }),
+        )
+        .route(
+            "/wiki/api/rest_v1/page/summary/{title}",
+            get(|Path(title): Path<String>| async move {
+                Json(json!({
+                    "type": "standard",
+                    "title": title,
+                    "description": "2014 epic science fiction film",
+                    "extract": "Enriched synopsis resolved after semaphore wait."
+                }))
+            }),
+        )
+        .route(
+            "/poster.jpg",
+            get(move || {
+                let ph = Arc::clone(&poster_hits_route);
+                async move {
+                    ph.fetch_add(1, Ordering::SeqCst);
+                    ([(header::CONTENT_TYPE, "image/jpeg")], FAKE_POSTER_JPEG).into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let _ = base_holder.set(base.clone());
+    let _srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let temp = TempDir::new().unwrap();
+    let artwork_dir = temp.path().join("artwork");
+    std::fs::create_dir_all(&artwork_dir).unwrap();
+    let pool = create_pool(temp.path().join("race_test.db"), 4).unwrap();
+    initialize_database(&pool).await.unwrap();
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool);
+
+    lib_repo
+        .insert(&Library {
+            id: "lib-1".to_string(),
+            name: "Movies".to_string(),
+            path: temp.path().join("movies"),
+            media_type: MediaType::Movie,
+            is_private: false,
+            created_at: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let p_inception = temp.path().join("movies/Inception.mkv");
+    let p_slow1 = temp.path().join("movies/SlowBlockerOne.mkv");
+    let p_slow2 = temp.path().join("movies/SlowBlockerTwo.mkv");
+    let p_interstellar = temp.path().join("movies/Interstellar.mkv");
+
+    media_repo
+        .upsert_batch(&[
+            MediaItem {
+                library_id: "lib-1".to_string(),
+                item_type: MediaType::Movie,
+                title: "Inception".to_string(),
+                release_year: Some(2010),
+                file_path: p_inception.clone(),
+                file_name: "Inception.mkv".to_string(),
+                ..Default::default()
+            },
+            MediaItem {
+                library_id: "lib-1".to_string(),
+                item_type: MediaType::Movie,
+                title: "SlowBlockerOne".to_string(),
+                release_year: Some(2020),
+                file_path: p_slow1.clone(),
+                file_name: "SlowBlockerOne.mkv".to_string(),
+                ..Default::default()
+            },
+            MediaItem {
+                library_id: "lib-1".to_string(),
+                item_type: MediaType::Movie,
+                title: "SlowBlockerTwo".to_string(),
+                release_year: Some(2021),
+                file_path: p_slow2.clone(),
+                file_name: "SlowBlockerTwo.mkv".to_string(),
+                ..Default::default()
+            },
+            MediaItem {
+                library_id: "lib-1".to_string(),
+                item_type: MediaType::Movie,
+                title: "Interstellar".to_string(),
+                release_year: Some(2014),
+                file_path: p_interstellar.clone(),
+                file_name: "Interstellar.mkv".to_string(),
+                ..Default::default()
+            },
+        ])
+        .await
+        .unwrap();
+
+    let inception_id = media_repo.find_by_path(&p_inception).await.unwrap().unwrap().id.unwrap();
+    let slow1_id = media_repo.find_by_path(&p_slow1).await.unwrap().unwrap().id.unwrap();
+    let slow2_id = media_repo.find_by_path(&p_slow2).await.unwrap().unwrap().id.unwrap();
+    let interstellar_id = media_repo
+        .find_by_path(&p_interstellar)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .unwrap();
+
+    let cfg = Arc::new(RwLock::new(AppConfig::default()));
+    let svc = Arc::new(
+        MetadataService::new(media_repo.clone(), cfg)
+            .with_public_resolver(PublicMetadataResolver::with_urls(PublicProviderUrls {
+                imdb_suggestion_base: format!("{base}/imdb"),
+                tvmaze_base: format!("{base}/tvmaze"),
+                wikidata_api_url: format!("{base}/wikidata/w/api.php"),
+                wikipedia_base_template: format!("{base}/wiki"),
+            }))
+            .with_artwork_downloader(ArtworkDownloader::new(artwork_dir.clone(), true)),
+    );
+
+    // Part A: Coalesced concurrent callers BOTH receive AutoEnrichStatus::Updated with 1 IMDb + 1 poster hit
+    let svc_a = Arc::clone(&svc);
+    let svc_b = Arc::clone(&svc);
+    let (res_a, res_b) = tokio::join!(
+        svc_a.auto_enrich_item(inception_id, false),
+        svc_b.auto_enrich_item(inception_id, false)
+    );
+    assert_eq!(
+        res_a.unwrap(),
+        kadr_server::metadata::AutoEnrichStatus::Updated
+    );
+    assert_eq!(
+        res_b.unwrap(),
+        kadr_server::metadata::AutoEnrichStatus::Updated
+    );
+    assert_eq!(imdb_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(poster_hits.load(Ordering::SeqCst), 1);
+
+    // Part B: Post-semaphore TOCTOU re-check skips download_artwork when poster_path was locked while waiting on semaphore
+    imdb_hits.store(0, Ordering::SeqCst);
+    poster_hits.store(0, Ordering::SeqCst);
+
+    let s1 = Arc::clone(&svc);
+    let s2 = Arc::clone(&svc);
+    let blocker1 = tokio::spawn(async move { s1.auto_enrich_item(slow1_id, false).await });
+    slow_arrived.notified().await;
+    let blocker2 = tokio::spawn(async move { s2.auto_enrich_item(slow2_id, false).await });
+    slow_arrived.notified().await;
+
+    // Both semaphore permits are now held; spawn Interstellar auto_enrich_item so it passes pre-check and waits on semaphore
+    let s_target = Arc::clone(&svc);
+    let target_fut =
+        tokio::spawn(async move { s_target.auto_enrich_item(interstellar_id, false).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // While target_fut waits on the semaphore, write manual poster bytes to disk and lock poster_path via update_metadata
+    let manual_poster_file = artwork_dir.join(format!("item_{interstellar_id}_poster.jpg"));
+    let manual_bytes = b"CURATED_MANUAL_POSTER_DO_NOT_OVERWRITE";
+    std::fs::write(&manual_poster_file, manual_bytes).unwrap();
+    media_repo
+        .update_metadata(
+            interstellar_id,
+            &kadr_core::models::MetadataUpdate {
+                poster_path: Some(Some(manual_poster_file.to_string_lossy().into_owned())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Release semaphore blockers
+    gate_notify.notify_waiters();
+    let _ = tokio::join!(blocker1, blocker2);
+
+    let target_status = target_fut.await.unwrap().unwrap();
+    assert_eq!(
+        target_status,
+        kadr_server::metadata::AutoEnrichStatus::Updated,
+        "overview was still missing so overview should enrich"
+    );
+    assert_eq!(
+        poster_hits.load(Ordering::SeqCst),
+        0,
+        "download_artwork must NOT run when poster_path was locked while waiting on semaphore"
+    );
+    assert_eq!(
+        std::fs::read(&manual_poster_file).unwrap(),
+        manual_bytes,
+        "curated manual poster file on disk must not be overwritten"
+    );
+    let final_item = media_repo.get_by_id(interstellar_id).await.unwrap().unwrap();
+    assert_eq!(
+        final_item.metadata.overview.as_deref(),
+        Some("Enriched synopsis resolved after semaphore wait.")
+    );
+}

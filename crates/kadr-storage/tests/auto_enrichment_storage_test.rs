@@ -503,3 +503,162 @@ async fn apply_auto_enrichment_handles_missing_item_unmatched_bookkeeping_opport
         "expected bumped poster_rev > 1700000200, got {bumped_rev}"
     );
 }
+
+#[tokio::test]
+async fn update_metadata_poster_override_advances_poster_rev_and_sets_manual_source() {
+    let dir = tempdir().unwrap();
+    let pool = create_pool(dir.path().join("test_manual_poster_rev.db"), 2).unwrap();
+    initialize_database(&pool).await.unwrap();
+
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let search_repo = SearchRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool);
+
+    let lib = Library {
+        id: "lib-manual-rev".to_string(),
+        name: "Movies".to_string(),
+        path: PathBuf::from("/media/movies"),
+        paths: vec![PathBuf::from("/media/movies")],
+        media_type: MediaType::Movie,
+        is_private: false,
+        pin_hash: None,
+        created_at: 1000,
+    };
+    lib_repo.insert(&lib).await.unwrap();
+
+    let movie = MediaItem {
+        id: None,
+        library_id: lib.id.clone(),
+        item_type: MediaType::Movie,
+        title: "Arrival".to_string(),
+        original_title: None,
+        release_year: Some(2016),
+        added_at: 1000,
+        file_path: PathBuf::from("/media/movies/Arrival.2016.mkv"),
+        file_name: "Arrival.2016.mkv".to_string(),
+        file_size: 2048,
+        technical: TechnicalInfo::default(),
+        metadata: MediaMetadata::default(),
+        locked_fields: Vec::new(),
+    };
+    media_repo
+        .upsert_batch(std::slice::from_ref(&movie))
+        .await
+        .unwrap();
+    let item_id = media_repo
+        .find_by_path(std::path::Path::new("/media/movies/Arrival.2016.mkv"))
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .unwrap();
+
+    // Auto-enrich with a poster_rev slightly ahead of wall clock to verify monotonic max(now, prev + 1)
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let initial_rev = now_secs + 500;
+    let auto_patch = AutoEnrichmentPatch {
+        overview: Some("Auto overview".into()),
+        poster_path: Some("/data/artwork/item_1_poster.jpg".into()),
+        poster_rev: Some(initial_rev),
+        attempted_at: now_secs,
+        matched: true,
+        ..Default::default()
+    };
+    let (auto_item, changed) = media_repo
+        .apply_auto_enrichment(item_id, &auto_patch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(changed);
+    assert_eq!(
+        auto_item
+            .metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
+        Some("downloaded")
+    );
+    assert_eq!(
+        auto_item
+            .metadata
+            .extra
+            .get("poster_rev")
+            .and_then(|v| v.as_i64()),
+        Some(initial_rev)
+    );
+
+    // Override poster via update_metadata (used by both Edit Metadata and TMDb Identify)
+    let updated = media_repo
+        .update_metadata(
+            item_id,
+            &MetadataUpdate {
+                poster_path: Some(Some("/data/artwork/item_1_poster.jpg".into())),
+                tmdb_id: Some(Some(329865)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(updated.locked_fields.iter().any(|f| f == "poster_path"));
+    assert_eq!(
+        updated
+            .metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
+        Some("manual")
+    );
+    let next_rev = updated
+        .metadata
+        .extra
+        .get("poster_rev")
+        .and_then(|v| v.as_i64())
+        .expect("poster_rev must be set after update_metadata poster override");
+    assert_eq!(
+        next_rev,
+        initial_rev + 1,
+        "poster_rev must monotonically advance past previous auto-enriched poster_rev"
+    );
+
+    // Search card poster_url immediately reflects the bumped cache-buster
+    let search_hits = search_repo
+        .search(&SearchQuery::new("Arrival"), "u1", &[])
+        .await
+        .unwrap();
+    assert_eq!(search_hits.total, 1);
+    assert!(
+        search_hits.items[0]
+            .poster_url
+            .ends_with(&format!("?v={next_rev}")),
+        "expected ?v={next_rev}, got {}",
+        search_hits.items[0].poster_url
+    );
+
+    // Subsequent rescan preserves locked manual poster and bumped poster_rev
+    media_repo
+        .upsert_batch(std::slice::from_ref(&movie))
+        .await
+        .unwrap();
+    let after_rescan = media_repo.get_by_id(item_id).await.unwrap().unwrap();
+    assert_eq!(
+        after_rescan
+            .metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
+        Some("manual")
+    );
+    assert_eq!(
+        after_rescan
+            .metadata
+            .extra
+            .get("poster_rev")
+            .and_then(|v| v.as_i64()),
+        Some(next_rev)
+    );
+}

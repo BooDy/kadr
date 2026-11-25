@@ -828,6 +828,71 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('adopts fresher overview and real poster from res.details even when autoEnrichItem returns status === "skipped"', async () => {
+    const staleModalDetails: ItemDetailsPayload = {
+      card: {
+        id: 91,
+        title: 'Dune',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/91/poster',
+        poster_is_placeholder: true,
+      },
+      overview: undefined,
+      genres: [],
+      stream_url: '/api/v1/stream/91',
+    };
+
+    const alreadyEnrichedOnServer: ItemDetailsPayload = {
+      card: {
+        id: 91,
+        title: 'Dune',
+        media_type: 'movie',
+        poster_url: '/api/v1/artwork/91/poster?v=1700004321',
+        poster_is_placeholder: false,
+      },
+      overview: 'Paul Atreides unites with Chani and the Fremen on Arrakis.',
+      genres: ['Sci-Fi'],
+      stream_url: '/api/v1/stream/91',
+    };
+
+    const autoEnrichSpy = vi
+      .spyOn(api as unknown as { autoEnrichItem: typeof api.autoEnrichItem }, 'autoEnrichItem')
+      .mockResolvedValueOnce({
+        status: 'skipped',
+        details: alreadyEnrichedOnServer,
+      });
+
+    const metadataEvents: Event[] = [];
+    const onMetaUpdated = (e: Event) => metadataEvents.push(e);
+    window.addEventListener('kadr:metadata-updated', onMetaUpdated);
+
+    try {
+      render(
+        <ItemDetailsModal
+          itemId={91}
+          initialDetails={staleModalDetails}
+          onClose={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(autoEnrichSpy).toHaveBeenCalledWith(91, false);
+        expect(
+          screen.getByText('Paul Atreides unites with Chani and the Fremen on Arrakis.')
+        ).toBeInTheDocument();
+      });
+
+      const posterImgs = screen
+        .getAllByRole('img', { name: 'Dune' })
+        .filter((img) => img.getAttribute('src')?.includes('/poster'));
+      expect(posterImgs[0].getAttribute('src')).toContain('1700004321');
+      expect(screen.queryByRole('button', { name: /Fetch Info/i })).not.toBeInTheDocument();
+      expect(metadataEvents.length).toBe(1);
+    } finally {
+      window.removeEventListener('kadr:metadata-updated', onMetaUpdated);
+    }
+  });
 });
 
 

@@ -439,17 +439,26 @@ impl MediaItemRepository {
             if let Some(ref v) = patch.poster_path {
                 let cleaned = norm_opt_str(v);
                 if cleaned.is_some() {
-                    if item
+                    item.metadata
+                        .extra
+                        .insert("poster_source".to_string(), serde_json::json!("manual"));
+                    let now_ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(1);
+                    let prev_rev = item
                         .metadata
                         .extra
-                        .get("poster_source")
-                        .and_then(|s| s.as_str())
-                        == Some("thumbnail")
-                    {
-                        item.metadata
-                            .extra
-                            .insert("poster_source".to_string(), serde_json::json!("manual"));
-                    }
+                        .get("poster_rev")
+                        .and_then(|val| {
+                            val.as_i64()
+                                .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                        })
+                        .unwrap_or(0);
+                    let next_rev = now_ts.max(prev_rev.saturating_add(1));
+                    item.metadata
+                        .extra
+                        .insert("poster_rev".to_string(), serde_json::json!(next_rev));
                 } else {
                     item.metadata.extra.remove("poster_source");
                     item.metadata.extra.remove("poster_rev");

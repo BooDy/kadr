@@ -672,41 +672,39 @@ export class ApiClient {
   public async autoEnrichBatch(
     itemIds: number[]
   ): Promise<{ queued: number }> {
-    const pending: number[] = [];
+    const unseen: number[] = [];
+    const seenInPass = new Set<number>();
     for (const id of itemIds) {
       if (
         Number.isInteger(id) &&
         id > 0 &&
-        !this.autoEnrichCheckedIds.has(id)
+        !this.autoEnrichCheckedIds.has(id) &&
+        !seenInPass.has(id)
       ) {
-        this.autoEnrichCheckedIds.add(id);
-        pending.push(id);
+        seenInPass.add(id);
+        unseen.push(id);
       }
     }
-    if (pending.length === 0) {
+    const batch = unseen.slice(0, AUTO_ENRICH_BATCH_CHUNK_SIZE);
+    if (batch.length === 0) {
       return { queued: 0 };
     }
-    let totalQueued = 0;
-    for (
-      let offset = 0;
-      offset < pending.length;
-      offset += AUTO_ENRICH_BATCH_CHUNK_SIZE
-    ) {
-      const chunk = pending.slice(offset, offset + AUTO_ENRICH_BATCH_CHUNK_SIZE);
-      try {
-        const res = await this.request<{ queued: number }>(
-          '/api/v1/items/auto-enrich-batch',
-          {
-            method: 'POST',
-            body: JSON.stringify({ item_ids: chunk }),
-          }
-        );
-        totalQueued += res?.queued ?? 0;
-      } catch {
-        // Swallow background auto-enrichment errors
-      }
+    for (const id of batch) {
+      this.autoEnrichCheckedIds.add(id);
     }
-    return { queued: totalQueued };
+    try {
+      const res = await this.request<{ queued: number }>(
+        '/api/v1/items/auto-enrich-batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({ item_ids: batch }),
+        }
+      );
+      return { queued: res?.queued ?? 0 };
+    } catch {
+      // Swallow background auto-enrichment errors
+      return { queued: 0 };
+    }
   }
 
   public async autoEnrichLibrary(
