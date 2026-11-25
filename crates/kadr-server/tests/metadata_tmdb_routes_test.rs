@@ -24,7 +24,9 @@ use kadr_server::auth::rate_limiter::RateLimiter;
 use kadr_server::config::AppConfig;
 use kadr_server::events::EventBus;
 use kadr_server::layout::LayoutRegistry;
-use kadr_server::metadata::{ArtworkDownloader, MetadataService, TmdbClient};
+use kadr_server::metadata::{
+    ArtworkDownloader, MetadataService, PublicMetadataResolver, PublicProviderUrls, TmdbClient,
+};
 use kadr_server::playback::SessionRegistry;
 use kadr_server::resolver::WidgetResolver;
 use kadr_server::subtitles::{OpenSubtitlesClient, SubtitleDeliveryService};
@@ -451,6 +453,12 @@ async fn setup_env(allow_loopback_artwork: bool) -> TestEnv {
     let metadata_svc = Arc::new(
         MetadataService::new(media_repo.clone(), shared_cfg)
             .with_tmdb_client(TmdbClient::with_urls(&mock_base_url, &mock_image_url))
+            .with_public_resolver(PublicMetadataResolver::with_urls(PublicProviderUrls {
+                imdb_suggestion_base: format!("{mock_base_url}/imdb"),
+                tvmaze_base: format!("{mock_base_url}/tvmaze"),
+                wikidata_api_url: format!("{mock_base_url}/wikidata/w/api.php"),
+                wikipedia_base_template: format!("{mock_base_url}/wiki"),
+            }))
             .with_artwork_downloader(ArtworkDownloader::new(
                 data_dir.join("artwork"),
                 allow_loopback_artwork,

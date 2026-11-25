@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
+    body::Bytes,
     extract::{Extension, Path, Query},
     http::StatusCode,
     routing::{get, patch, post},
@@ -9,15 +10,15 @@ use axum::{
 };
 use kadr_core::ast::ItemDetailsPayload;
 use kadr_core::events::SystemEvent;
-use kadr_core::models::{MediaItem, MetadataUpdate};
+use kadr_core::models::{MediaItem, MediaType, MetadataUpdate};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::unlock_token::UnlockedLibraries;
-use crate::auth::jwt::RequireAdmin;
+use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
 use crate::metadata::{
-    load_metadata_settings, update_metadata_settings, ArtworkError, ArtworkSlot,
+    load_metadata_settings, update_metadata_settings, ArtworkError, ArtworkSlot, AutoEnrichStatus,
     EnrichLibraryResult, MetadataService, MetadataServiceError, MetadataSettingsResponse,
     MetadataSettingsUpdate, TmdbError, TmdbMediaType,
 };
@@ -99,9 +100,35 @@ pub struct TmdbApplyBody {
     pub download_artwork: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct AutoEnrichBody {
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AutoEnrichBatchBody {
+    #[serde(default)]
+    pub item_ids: Vec<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AutoEnrichItemResponse {
+    pub status: AutoEnrichStatus,
+    pub details: ItemDetailsPayload,
+}
+
 pub fn metadata_routes() -> Router {
     Router::new()
         .route("/api/v1/items/{id}/metadata", patch(patch_item_metadata))
+        .route(
+            "/api/v1/items/{id}/auto-enrich",
+            post(auto_enrich_item_handler),
+        )
+        .route(
+            "/api/v1/items/auto-enrich-batch",
+            post(auto_enrich_batch_handler),
+        )
         .route("/api/v1/items/{id}/tmdb/search", get(search_item_tmdb))
         .route("/api/v1/items/{id}/tmdb/apply", post(apply_item_tmdb))
         .route(
@@ -111,6 +138,10 @@ pub fn metadata_routes() -> Router {
         .route(
             "/api/v1/admin/libraries/{id}/tmdb/enrich",
             post(enrich_library_tmdb),
+        )
+        .route(
+            "/api/v1/admin/libraries/{id}/auto-enrich",
+            post(auto_enrich_library_handler),
         )
 }
 
@@ -514,6 +545,168 @@ pub async fn enrich_library_tmdb(
 
     let result = metadata_svc
         .enrich_library(&library_id)
+        .await
+        .map_err(map_service_err)?;
+
+    if result.matched > 0 {
+        emit_library_updated(&event_bus, &media_repo, &library_id).await;
+    }
+
+    Ok(Json(result))
+}
+
+/// `POST /api/v1/items/{id}/auto-enrich`
+#[allow(clippy::too_many_arguments)]
+pub async fn auto_enrich_item_handler(
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
+    Path(item_id): Path<i64>,
+    Extension(metadata_svc): Extension<Arc<MetadataService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
+    Extension(resolver): Extension<Arc<WidgetResolver>>,
+    Extension(event_bus): Extension<Arc<EventBus>>,
+    raw_body: Bytes,
+) -> Result<Json<AutoEnrichItemResponse>, ApiError> {
+    let parsed_body = if raw_body.iter().all(|b| b.is_ascii_whitespace()) {
+        AutoEnrichBody::default()
+    } else {
+        serde_json::from_slice::<AutoEnrichBody>(&raw_body).map_err(|err| {
+            err_json(
+                StatusCode::BAD_REQUEST,
+                "INVALID_JSON",
+                format!("Invalid request body: {err}"),
+            )
+        })?
+    };
+
+    let item = load_item_checked(item_id, &unlocked, &media_repo, &lib_repo).await?;
+
+    let status = if item.item_type == MediaType::Episode {
+        if let Some(series_title) = item
+            .metadata
+            .series_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match media_repo
+                .find_show_by_title(&item.library_id, series_title)
+                .await
+            {
+                Ok(Some(show)) => {
+                    if let Some(show_id) = show.id {
+                        metadata_svc
+                            .auto_enrich_item(show_id, parsed_body.force)
+                            .await
+                            .map_err(map_service_err)?
+                    } else {
+                        AutoEnrichStatus::Skipped
+                    }
+                }
+                Ok(None) => AutoEnrichStatus::Skipped,
+                Err(err) => {
+                    tracing::error!(
+                        item_id,
+                        series_title,
+                        error = %err,
+                        "Failed to resolve parent Show for episode auto-enrich"
+                    );
+                    return Err(err_json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        "Failed to resolve parent series",
+                    ));
+                }
+            }
+        } else {
+            AutoEnrichStatus::Skipped
+        }
+    } else {
+        metadata_svc
+            .auto_enrich_item(item_id, parsed_body.force)
+            .await
+            .map_err(map_service_err)?
+    };
+
+    if status == AutoEnrichStatus::Updated {
+        emit_library_updated(&event_bus, &media_repo, &item.library_id).await;
+    }
+
+    let unlocked_ids = unlocked.to_vec();
+    match resolver
+        .resolve_item_details_with_unlocked(item_id, &auth_user.id, &unlocked_ids)
+        .await
+    {
+        Ok(Some(details)) => Ok(Json(AutoEnrichItemResponse { status, details })),
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Item not found" })),
+        )),
+        Err(err) => {
+            tracing::error!("Failed to resolve item details after auto-enrich {item_id}: {err}");
+            Err(err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "RESOLVE_ERROR",
+                "Failed to resolve item details",
+            ))
+        }
+    }
+}
+
+/// `POST /api/v1/items/auto-enrich-batch`
+pub async fn auto_enrich_batch_handler(
+    _auth_user: AuthUser,
+    Extension(metadata_svc): Extension<Arc<MetadataService>>,
+    Extension(event_bus): Extension<Arc<EventBus>>,
+    Json(body): Json<AutoEnrichBatchBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let queued = metadata_svc
+        .enqueue_auto_enrich_batch(body.item_ids, event_bus)
+        .await;
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "queued": queued })),
+    )
+}
+
+/// `POST /api/v1/admin/libraries/{id}/auto-enrich`
+pub async fn auto_enrich_library_handler(
+    _admin: RequireAdmin,
+    unlocked: UnlockedLibraries,
+    Path(library_id): Path<String>,
+    Extension(metadata_svc): Extension<Arc<MetadataService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
+    Extension(event_bus): Extension<Arc<EventBus>>,
+) -> Result<Json<EnrichLibraryResult>, ApiError> {
+    match lib_repo.get_by_id(&library_id).await {
+        Ok(Some(lib)) => {
+            if lib.is_private && !unlocked.is_unlocked(&library_id) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
+                ));
+            }
+        }
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Library not found" })),
+            ));
+        }
+        Err(err) => {
+            tracing::error!("Failed to load library {library_id}: {err}");
+            return Err(err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                "Failed to load library",
+            ));
+        }
+    }
+
+    let result = metadata_svc
+        .auto_enrich_library(&library_id)
         .await
         .map_err(map_service_err)?;
 

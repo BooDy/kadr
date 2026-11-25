@@ -5,14 +5,16 @@ pub const KEY_TMDB_ENABLED: &str = "tmdb.enabled";
 pub const KEY_TMDB_API_KEY: &str = "tmdb.api_key";
 pub const KEY_TMDB_LANGUAGE: &str = "tmdb.language";
 pub const KEY_TMDB_AUTO_FETCH_ON_SCAN: &str = "tmdb.auto_fetch_on_scan";
+pub const KEY_PUBLIC_AUTO_ENRICH: &str = "metadata.public_auto_enrich";
 
 pub const DEFAULT_TMDB_LANGUAGE: &str = "en-US";
 
-/// Full TMDb settings loaded from SQLite (`SettingsRepository`).
+/// Full metadata settings loaded from SQLite (`SettingsRepository`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMetadataSettings {
     pub enabled: bool,
     pub auto_fetch_on_scan: bool,
+    pub public_auto_enrich: bool,
     pub language: String,
     pub api_key: String,
 }
@@ -22,6 +24,7 @@ impl Default for StoredMetadataSettings {
         Self {
             enabled: false,
             auto_fetch_on_scan: false,
+            public_auto_enrich: true,
             language: DEFAULT_TMDB_LANGUAGE.to_string(),
             api_key: String::new(),
         }
@@ -40,6 +43,7 @@ impl StoredMetadataSettings {
         MetadataSettingsResponse {
             enabled: self.enabled,
             auto_fetch_on_scan: self.auto_fetch_on_scan,
+            public_auto_enrich: self.public_auto_enrich,
             language: self.language.clone(),
             api_key_configured,
             api_key_hint,
@@ -52,6 +56,7 @@ impl StoredMetadataSettings {
 pub struct MetadataSettingsResponse {
     pub enabled: bool,
     pub auto_fetch_on_scan: bool,
+    pub public_auto_enrich: bool,
     pub language: String,
     pub api_key_configured: bool,
     pub api_key_hint: Option<String>,
@@ -62,6 +67,7 @@ pub struct MetadataSettingsResponse {
 pub struct MetadataSettingsUpdate {
     pub enabled: Option<bool>,
     pub auto_fetch_on_scan: Option<bool>,
+    pub public_auto_enrich: Option<bool>,
     pub language: Option<String>,
     pub api_key: Option<String>,
 }
@@ -140,6 +146,12 @@ pub async fn load_metadata_settings(repo: &SettingsRepository) -> StoredMetadata
     {
         out.auto_fetch_on_scan = v;
     }
+    if let Some(v) = stored
+        .get(KEY_PUBLIC_AUTO_ENRICH)
+        .and_then(|s| parse_bool(s))
+    {
+        out.public_auto_enrich = v;
+    }
     if let Some(lang) = stored.get(KEY_TMDB_LANGUAGE) {
         let trimmed = lang.trim();
         if !trimmed.is_empty() {
@@ -165,6 +177,12 @@ pub async fn update_metadata_settings(
         entries.push((
             KEY_TMDB_AUTO_FETCH_ON_SCAN.to_string(),
             auto_fetch.to_string(),
+        ));
+    }
+    if let Some(public_auto_enrich) = update.public_auto_enrich {
+        entries.push((
+            KEY_PUBLIC_AUTO_ENRICH.to_string(),
+            public_auto_enrich.to_string(),
         ));
     }
     if let Some(lang) = update.language {
