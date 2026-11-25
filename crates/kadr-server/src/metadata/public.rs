@@ -729,69 +729,79 @@ pub fn clean_lookup_title(raw: &str) -> (String, Option<i32>) {
         return (String::new(), None);
     }
 
-    // 1. Strip bracketed [...] noise.
-    let mut without_brackets = String::with_capacity(trimmed_raw.len());
-    let mut bracket_depth = 0usize;
-    for ch in trimmed_raw.chars() {
+    // 1. Strip bracketed [...] noise, extract (YYYY), and strip parenthesized quality groups
+    // in a single pass while tracking whether unstripped title text has real spaces.
+    let mut extracted_year: Option<i32> = None;
+    let mut without_noise = String::with_capacity(trimmed_raw.len());
+    let mut outside_only = String::with_capacity(trimmed_raw.len());
+    let mut chars = trimmed_raw.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '[' => {
-                bracket_depth += 1;
-                without_brackets.push(' ');
+                let mut depth = 1usize;
+                for next_ch in chars.by_ref() {
+                    match next_ch {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                without_noise.push(' ');
             }
-            ']' => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-                without_brackets.push(' ');
-            }
-            _ if bracket_depth == 0 => without_brackets.push(ch),
-            _ => {}
-        }
-    }
-
-    // 2. Inspect parenthesized (...) groups: extract (YYYY) and strip quality tags.
-    let mut extracted_year: Option<i32> = None;
-    let mut without_noise = String::with_capacity(without_brackets.len());
-    let mut chars = without_brackets.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '(' {
-            let mut inner = String::new();
-            let mut closed = false;
-            for next_ch in chars.by_ref() {
-                if next_ch == ')' {
-                    closed = true;
+            '(' => {
+                let mut inner = String::new();
+                let mut closed = false;
+                for next_ch in chars.by_ref() {
+                    if next_ch == ')' {
+                        closed = true;
+                        break;
+                    }
+                    inner.push(next_ch);
+                }
+                if !closed {
+                    without_noise.push('(');
+                    without_noise.push_str(&inner);
+                    outside_only.push('(');
+                    outside_only.push_str(&inner);
                     break;
                 }
-                inner.push(next_ch);
+                let inner_trimmed = inner.trim();
+                if let Some(y) = parse_year_in_range(inner_trimmed, 1888, 2100) {
+                    extracted_year = Some(y);
+                    without_noise.push(' ');
+                } else if is_parenthesized_quality_group(inner_trimmed) {
+                    without_noise.push(' ');
+                } else {
+                    without_noise.push('(');
+                    without_noise.push_str(&inner);
+                    without_noise.push(')');
+                    outside_only.push('(');
+                    outside_only.push_str(&inner);
+                    outside_only.push(')');
+                }
             }
-            if !closed {
-                without_noise.push('(');
-                without_noise.push_str(&inner);
-                break;
+            _ => {
+                without_noise.push(ch);
+                outside_only.push(ch);
             }
-            let inner_trimmed = inner.trim();
-            if let Some(y) = parse_year_in_range(inner_trimmed, 1888, 2100) {
-                extracted_year = Some(y);
-                without_noise.push(' ');
-            } else if is_parenthesized_quality_group(inner_trimmed) {
-                without_noise.push(' ');
-            } else {
-                without_noise.push('(');
-                without_noise.push_str(&inner);
-                without_noise.push(')');
-            }
-        } else {
-            without_noise.push(ch);
         }
     }
 
-    // 3. Always expand '_' to spaces; expand '.' to spaces when no internal spaces exist.
+    // 2. Always expand '_' to spaces; expand '.' to spaces when unstripped title text had no internal spaces.
+    let has_internal_spaces = outside_only.replace('_', " ").trim().contains(' ');
     let with_underscores_spaced = without_noise.replace('_', " ");
-    let candidate_trimmed = with_underscores_spaced
-        .trim()
-        .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
-    let separator_expanded = if !candidate_trimmed.contains(' ') {
-        candidate_trimmed.replace('.', " ")
+    let separator_expanded = if !has_internal_spaces {
+        with_underscores_spaced.replace('.', " ")
     } else {
-        candidate_trimmed.to_string()
+        with_underscores_spaced
+            .trim()
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+            .to_string()
     };
 
     // 4. Tokenize, drop trailing quality tokens and extract trailing bare year (e.g. "باب الحديد 1958").
@@ -941,20 +951,28 @@ fn parse_year_in_range(s: &str, min_year: i32, max_year: i32) -> Option<i32> {
 }
 
 fn parse_year_prefix(date_str: &str) -> Option<i32> {
-    let trimmed = date_str.trim();
-    if trimmed.len() >= 4 {
-        parse_year_in_range(&trimmed[..4], 1888, 2100)
-    } else {
-        None
-    }
+    date_str
+        .trim()
+        .get(..4)
+        .and_then(|s| parse_year_in_range(s, 1888, 2100))
 }
 
 fn is_parenthesized_quality_group(inner: &str) -> bool {
-    let tokens: Vec<&str> = inner
-        .split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-')
+    let primary_tokens: Vec<&str> = inner
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | ',' | '/' | ';'))
         .filter(|s| !s.is_empty())
         .collect();
-    !tokens.is_empty() && tokens.iter().any(|t| is_quality_token(t))
+    if primary_tokens.is_empty() {
+        return false;
+    }
+    if primary_tokens.iter().any(|t| is_quality_token(t)) {
+        return true;
+    }
+    primary_tokens
+        .iter()
+        .flat_map(|t| t.split('-'))
+        .filter(|s| !s.is_empty())
+        .any(is_quality_token)
 }
 
 fn is_quality_token(token: &str) -> bool {
@@ -1328,6 +1346,28 @@ mod tests {
             clean_lookup_title("Inception.2010.1080p.BluRay.x264"),
             ("Inception".to_string(), Some(2010))
         );
+        assert_eq!(
+            clean_lookup_title("Inception.(WEB-DL).2010"),
+            ("Inception".to_string(), Some(2010))
+        );
+        assert_eq!(
+            clean_lookup_title("Inception (2010) (WEB-DL 5.1)"),
+            ("Inception".to_string(), Some(2010))
+        );
+        assert_eq!(
+            clean_lookup_title("Blade Runner (1982) (Blu-Ray)"),
+            ("Blade Runner".to_string(), Some(1982))
+        );
+    }
+
+    #[test]
+    fn parse_year_prefix_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_year_prefix("2008-01-20"), Some(2008));
+        assert_eq!(parse_year_prefix("2024年05月"), Some(2024));
+        assert_eq!(parse_year_prefix("未定2026"), None);
+        assert_eq!(parse_year_prefix("20—20"), None);
+        assert_eq!(parse_year_prefix("قريبا"), None);
+        assert_eq!(parse_year_prefix(""), None);
     }
 
     #[test]
