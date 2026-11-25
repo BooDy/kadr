@@ -61,6 +61,8 @@ pub struct SearchResultItem {
     pub release_year: Option<i32>,
     pub overview: Option<String>,
     pub poster_url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub poster_is_placeholder: bool,
     pub backdrop_url: Option<String>,
     pub badge: Option<String>,
     pub rating: Option<f32>,

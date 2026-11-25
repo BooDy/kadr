@@ -151,14 +151,17 @@ impl IngestPipeline {
         }
 
         let mut poster_path = artwork.poster.and_then(|p| p.to_str().map(String::from));
-        if poster_path.is_none() {
-            if let Some(ref extractor) = self.thumbnail_extractor {
-                if let Ok(Some(thumb_path)) = extractor
-                    .extract_thumbnail(path, technical.duration_seconds)
-                    .await
-                {
-                    poster_path = Some(thumb_path.to_string_lossy().to_string());
-                }
+        if poster_path.is_some() {
+            meta.extra
+                .insert("poster_source".to_string(), serde_json::json!("sidecar"));
+        } else if let Some(ref extractor) = self.thumbnail_extractor {
+            if let Ok(Some(thumb_path)) = extractor
+                .extract_thumbnail(path, technical.duration_seconds)
+                .await
+            {
+                poster_path = Some(thumb_path.to_string_lossy().to_string());
+                meta.extra
+                    .insert("poster_source".to_string(), serde_json::json!("thumbnail"));
             }
         }
 

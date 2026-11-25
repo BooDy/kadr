@@ -282,6 +282,71 @@ pub struct MetadataUpdate {
     pub reset_locks: bool,
 }
 
+/// Non-locking metadata patch applied by automatic background/lazy enrichment.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutoEnrichmentPatch {
+    pub overview: Option<String>,
+    pub poster_path: Option<String>,
+    pub poster_rev: Option<i64>,
+    pub release_year: Option<i32>,
+    pub director: Option<String>,
+    pub actors: Vec<String>,
+    pub genres: Vec<String>,
+    pub studio: Option<String>,
+    pub rating: Option<f32>,
+    pub imdb_id: Option<String>,
+    pub tvmaze_id: Option<i64>,
+    pub attempted_at: i64,
+    pub matched: bool,
+}
+
+pub fn is_thumbnail_poster_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/");
+    norm.contains("/thumbnails/")
+        || norm.starts_with("thumbnails/")
+        || norm.starts_with("./thumbnails/")
+}
+
+pub fn is_placeholder_poster_metadata(meta: &MediaMetadata) -> bool {
+    let Some(path) = meta
+        .poster_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if meta.extra.get("poster_source").and_then(|v| v.as_str()) == Some("thumbnail") {
+        return true;
+    }
+    is_thumbnail_poster_path(path)
+}
+
+pub fn is_placeholder_poster(item: &MediaItem) -> bool {
+    is_placeholder_poster_metadata(&item.metadata)
+}
+
+pub fn has_real_poster_metadata(meta: &MediaMetadata) -> bool {
+    let has_path = meta
+        .poster_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    has_path && !is_placeholder_poster_metadata(meta)
+}
+
+pub fn has_real_poster(item: &MediaItem) -> bool {
+    has_real_poster_metadata(&item.metadata)
+}
+
+pub fn poster_rev_value(meta: &MediaMetadata) -> Option<String> {
+    match meta.extra.get("poster_rev") {
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserRole {
@@ -336,4 +401,71 @@ pub struct AuthClaims {
     pub role: UserRole,
     pub exp: usize,
     pub iat: usize,
+}
+
+#[cfg(test)]
+mod poster_helper_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_ffmpeg_thumbnail_from_real_poster() {
+        let mut item = MediaItem::default();
+        assert!(!has_real_poster(&item));
+        assert!(!is_placeholder_poster(&item));
+
+        item.metadata.poster_path = Some("/var/lib/kadr/data/thumbnails/abc123.jpg".to_string());
+        assert!(is_placeholder_poster(&item));
+        assert!(!has_real_poster(&item));
+
+        item.metadata.poster_path = Some("/var/lib/kadr/data/artwork/item_7_poster.jpg".to_string());
+        item.metadata
+            .extra
+            .insert("poster_source".to_string(), serde_json::json!("downloaded"));
+        assert!(!is_placeholder_poster(&item));
+        assert!(has_real_poster(&item));
+    }
+
+    #[test]
+    fn handles_poster_source_override_path_variants_and_poster_rev() {
+        assert!(is_thumbnail_poster_path("thumbnails/frame.jpg"));
+        assert!(is_thumbnail_poster_path("./thumbnails/frame.jpg"));
+        assert!(is_thumbnail_poster_path("C:\\kadr\\thumbnails\\frame.jpg"));
+        assert!(!is_thumbnail_poster_path("/var/lib/kadr/artwork/poster.jpg"));
+
+        let mut meta = MediaMetadata {
+            poster_path: Some("   ".to_string()),
+            ..Default::default()
+        };
+        assert!(!is_placeholder_poster_metadata(&meta));
+        assert!(!has_real_poster_metadata(&meta));
+        assert_eq!(poster_rev_value(&meta), None);
+
+        meta.poster_path = Some("/custom/cache/frame_01.jpg".to_string());
+        meta.extra
+            .insert("poster_source".to_string(), serde_json::json!("thumbnail"));
+        assert!(is_placeholder_poster_metadata(&meta));
+        assert!(!has_real_poster_metadata(&meta));
+
+        meta.extra
+            .insert("poster_rev".to_string(), serde_json::json!(1764058800_i64));
+        assert_eq!(poster_rev_value(&meta).as_deref(), Some("1764058800"));
+
+        meta.extra
+            .insert("poster_rev".to_string(), serde_json::json!("  v2  "));
+        assert_eq!(poster_rev_value(&meta).as_deref(), Some("v2"));
+
+        meta.extra
+            .insert("poster_rev".to_string(), serde_json::json!("   "));
+        assert_eq!(poster_rev_value(&meta), None);
+
+        let patch = AutoEnrichmentPatch {
+            overview: Some("Summary".to_string()),
+            matched: true,
+            attempted_at: 1764058800,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&patch).unwrap();
+        let decoded: AutoEnrichmentPatch = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, patch);
+    }
 }

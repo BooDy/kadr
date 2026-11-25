@@ -65,7 +65,12 @@ pub fn to_card_view_model_with_favorite(
         .poster_path
         .as_ref()
         .filter(|p| !p.trim().is_empty())
-        .map(|_| format!("/api/v1/artwork/{id}/poster"));
+        .map(|_| match kadr_core::models::poster_rev_value(&item.metadata) {
+            Some(rev) => format!("/api/v1/artwork/{id}/poster?v={rev}"),
+            None => format!("/api/v1/artwork/{id}/poster"),
+        });
+    let poster_is_placeholder =
+        poster_url.is_some() && kadr_core::models::is_placeholder_poster(item);
 
     let backdrop_url = item
         .metadata
@@ -133,6 +138,7 @@ pub fn to_card_view_model_with_favorite(
         title,
         subtitle,
         poster_url,
+        poster_is_placeholder,
         backdrop_url,
         media_type,
         playback_progress,
@@ -165,5 +171,43 @@ fn calculate_item_badge(item: &MediaItem) -> Option<String> {
         }
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod auto_enrich_card_tests {
+    use super::*;
+    use kadr_core::models::{MediaItem, MediaType};
+
+    #[test]
+    fn card_marks_thumbnail_placeholder_and_appends_poster_rev() {
+        let mut thumb_item = MediaItem {
+            id: Some(42),
+            title: "Inception".to_string(),
+            item_type: MediaType::Movie,
+            ..Default::default()
+        };
+        thumb_item.metadata.poster_path = Some("./data/thumbnails/frame42.jpg".to_string());
+
+        let thumb_card = to_card_view_model(&thumb_item, None);
+        assert_eq!(thumb_card.poster_url.as_deref(), Some("/api/v1/artwork/42/poster"));
+        assert!(thumb_card.poster_is_placeholder);
+        let thumb_json = serde_json::to_string(&thumb_card).unwrap();
+        assert!(thumb_json.contains("\"poster_is_placeholder\":true"));
+
+        let mut real_item = thumb_item.clone();
+        real_item.metadata.poster_path = Some("./data/artwork/item_42_poster.jpg".to_string());
+        real_item
+            .metadata
+            .extra
+            .insert("poster_rev".to_string(), serde_json::json!(1764058800_i64));
+        let real_card = to_card_view_model(&real_item, None);
+        assert_eq!(
+            real_card.poster_url.as_deref(),
+            Some("/api/v1/artwork/42/poster?v=1764058800")
+        );
+        assert!(!real_card.poster_is_placeholder);
+        let real_json = serde_json::to_string(&real_card).unwrap();
+        assert!(!real_json.contains("poster_is_placeholder"));
     }
 }

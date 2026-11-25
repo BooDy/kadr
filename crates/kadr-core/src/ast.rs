@@ -216,6 +216,8 @@ pub struct CardViewModel {
     pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub poster_is_placeholder: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop_url: Option<String>,
     pub media_type: String,

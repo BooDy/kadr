@@ -638,6 +638,7 @@ fn favorites_negation_nested_groups_and_wire_models_edge_cases() {
         release_year: Some(1958),
         overview: None,
         poster_url: "/api/v1/artwork/7/poster".to_string(),
+        poster_is_placeholder: false,
         backdrop_url: None,
         badge: None,
         rating: Some(8.1),

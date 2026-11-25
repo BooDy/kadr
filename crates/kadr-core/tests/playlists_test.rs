@@ -58,6 +58,7 @@ fn playlist_summary_and_detail_serialize_exact_wire_fields() {
                 title: "Arrival".to_string(),
                 subtitle: Some("2016 • 4K".to_string()),
                 poster_url: Some("/api/v1/artwork/10/poster".to_string()),
+                poster_is_placeholder: false,
                 backdrop_url: Some("/api/v1/artwork/10/backdrop".to_string()),
                 media_type: "movie".to_string(),
                 playback_progress: Some(0.14),

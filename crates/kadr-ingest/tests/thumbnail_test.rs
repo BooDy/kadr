@@ -131,6 +131,10 @@ async fn test_pipeline_with_thumbnails_dir_generates_poster() {
     let poster_path = std::path::PathBuf::from(&poster);
     assert!(poster_path.exists());
     assert_eq!(poster_path.parent(), Some(thumbs_dir.as_path()));
+    assert_eq!(
+        item.metadata.extra.get("poster_source").and_then(|v| v.as_str()),
+        Some("thumbnail")
+    );
 }
 
 #[tokio::test]
@@ -169,6 +173,10 @@ async fn test_pipeline_prefers_existing_folder_artwork() {
     assert_eq!(
         item.metadata.poster_path.as_deref(),
         Some(folder_poster.to_str().unwrap())
+    );
+    assert_eq!(
+        item.metadata.extra.get("poster_source").and_then(|v| v.as_str()),
+        Some("sidecar")
     );
 }
 

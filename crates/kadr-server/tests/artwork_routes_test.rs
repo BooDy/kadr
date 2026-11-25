@@ -566,6 +566,14 @@ async fn test_on_demand_thumbnail_fallback_when_poster_missing() {
     // Verify DB update
     let updated_item = media_repo.get_by_id(item_id).await.unwrap().unwrap();
     assert!(updated_item.metadata.poster_path.is_some());
+    assert_eq!(
+        updated_item
+            .metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
+        Some("thumbnail")
+    );
     let poster_path = PathBuf::from(updated_item.metadata.poster_path.unwrap());
     assert!(poster_path.exists());
     assert!(poster_path.starts_with(&thumbs_dir));

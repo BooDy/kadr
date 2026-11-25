@@ -671,6 +671,10 @@ async fn bm25_ranking_media_types_playback_progress_and_artwork_hydration() {
         live_res.items[0].poster_url,
         "https://cdn.example.com/ch1.png"
     );
+    assert!(!live_res.items[0].poster_is_placeholder);
+    assert!(!ranked.items[0].poster_is_placeholder);
+    assert!(!ranked.items[1].poster_is_placeholder);
+    assert!(hv_res.items[0].poster_is_placeholder);
 }
 
 #[tokio::test]

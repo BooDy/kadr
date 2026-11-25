@@ -161,13 +161,17 @@ impl IngestWorker {
                         }
                     }
 
-                    let (poster_path, backdrop_path) =
+                    let (poster_path, backdrop_path, poster_source) =
                         find_series_artwork(&series_folder, &ep.metadata);
-                    let meta = MediaMetadata {
+                    let mut meta = MediaMetadata {
                         poster_path,
                         backdrop_path,
                         ..Default::default()
                     };
+                    if let Some(source) = poster_source {
+                        meta.extra
+                            .insert("poster_source".to_string(), serde_json::json!(source));
+                    }
 
                     let show_item = MediaItem {
                         id: None,
@@ -347,15 +351,17 @@ fn is_season_folder(name: &str) -> bool {
 fn find_series_artwork(
     series_folder: &std::path::Path,
     ep_meta: &MediaMetadata,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<&'static str>) {
     let mut poster = None;
     let mut backdrop = None;
+    let mut poster_source = None;
 
     if series_folder.exists() && series_folder.is_dir() {
         let dummy = series_folder.join("dummy.mkv");
         let artwork = SidecarScanner::new().find_artwork(&dummy);
         if let Some(p) = artwork.poster {
             poster = Some(p.to_string_lossy().to_string());
+            poster_source = Some("sidecar");
         }
         if let Some(b) = artwork.backdrop {
             backdrop = Some(b.to_string_lossy().to_string());
@@ -363,11 +369,50 @@ fn find_series_artwork(
     }
 
     if poster.is_none() {
-        poster = ep_meta.poster_path.clone();
+        if let Some(ref ep_poster) = ep_meta.poster_path {
+            poster = Some(ep_poster.clone());
+            if ep_meta.extra.get("poster_source").and_then(|v| v.as_str()) == Some("thumbnail")
+                || kadr_core::models::is_thumbnail_poster_path(ep_poster)
+            {
+                poster_source = Some("thumbnail");
+            } else if ep_meta.extra.get("poster_source").and_then(|v| v.as_str()) == Some("sidecar")
+            {
+                poster_source = Some("sidecar");
+            }
+        }
     }
     if backdrop.is_none() {
         backdrop = ep_meta.backdrop_path.clone();
     }
 
-    (poster, backdrop)
+    (poster, backdrop, poster_source)
+}
+
+#[cfg(test)]
+mod poster_source_tests {
+    use super::*;
+
+    #[test]
+    fn find_series_artwork_tags_sidecar_vs_inherited_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let show_dir = dir.path().join("Severance");
+        std::fs::create_dir_all(&show_dir).unwrap();
+
+        let mut ep_meta = MediaMetadata {
+            poster_path: Some("/var/lib/kadr/thumbnails/ep1.jpg".to_string()),
+            ..Default::default()
+        };
+        let (poster, _, source) = find_series_artwork(&show_dir, &ep_meta);
+        assert_eq!(poster.as_deref(), Some("/var/lib/kadr/thumbnails/ep1.jpg"));
+        assert_eq!(source, Some("thumbnail"));
+
+        let sidecar_poster = show_dir.join("poster.jpg");
+        std::fs::write(&sidecar_poster, b"jpg").unwrap();
+        ep_meta
+            .extra
+            .insert("poster_source".to_string(), serde_json::json!("thumbnail"));
+        let (poster2, _, source2) = find_series_artwork(&show_dir, &ep_meta);
+        assert_eq!(poster2.as_deref(), sidecar_poster.to_str());
+        assert_eq!(source2, Some("sidecar"));
+    }
 }

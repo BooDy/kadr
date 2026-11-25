@@ -105,6 +105,11 @@ fn is_remote_url(s: &str) -> bool {
 }
 
 pub fn resolve_poster_url(id: i64, metadata: &MediaMetadata) -> String {
+    let local_poster_url = || match kadr_core::models::poster_rev_value(metadata) {
+        Some(rev) => format!("/api/v1/artwork/{id}/poster?v={rev}"),
+        None => format!("/api/v1/artwork/{id}/poster"),
+    };
+
     if let Some(path) = metadata
         .poster_path
         .as_deref()
@@ -114,7 +119,7 @@ pub fn resolve_poster_url(id: i64, metadata: &MediaMetadata) -> String {
         if is_remote_url(path) {
             return path.to_string();
         }
-        return format!("/api/v1/artwork/{id}/poster");
+        return local_poster_url();
     }
 
     if let Some(remote) = metadata
@@ -127,7 +132,7 @@ pub fn resolve_poster_url(id: i64, metadata: &MediaMetadata) -> String {
         return remote.to_string();
     }
 
-    format!("/api/v1/artwork/{id}/poster")
+    local_poster_url()
 }
 
 pub fn resolve_backdrop_url(id: i64, metadata: &MediaMetadata) -> Option<String> {
@@ -347,6 +352,14 @@ impl SearchRepository {
                     calculate_badge(watch_state.as_deref(), added_at, resolution.as_deref(), now);
 
                 let poster_url = resolve_poster_url(id, &metadata);
+                let poster_is_placeholder = !kadr_core::models::has_real_poster_metadata(&metadata)
+                    && metadata
+                        .extra
+                        .get("poster_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty();
                 let backdrop_url = resolve_backdrop_url(id, &metadata);
 
                 Ok(SearchResultItem {
@@ -359,6 +372,7 @@ impl SearchRepository {
                     release_year,
                     overview: metadata.overview.filter(|s| !s.trim().is_empty()),
                     poster_url,
+                    poster_is_placeholder,
                     backdrop_url,
                     badge,
                     rating: metadata.rating,
@@ -417,5 +431,31 @@ mod tests {
         );
         assert_eq!(sanitize_fts_query("   "), None);
         assert_eq!(sanitize_fts_query("\"*^:()-+"), None);
+    }
+
+    #[test]
+    fn resolve_poster_url_appends_poster_rev_for_local_artwork() {
+        let mut meta = MediaMetadata::default();
+        assert_eq!(resolve_poster_url(12, &meta), "/api/v1/artwork/12/poster");
+
+        meta.poster_path = Some("/data/artwork/item_12_poster.jpg".to_string());
+        meta.extra
+            .insert("poster_rev".to_string(), serde_json::json!(1764058800_i64));
+        assert_eq!(
+            resolve_poster_url(12, &meta),
+            "/api/v1/artwork/12/poster?v=1764058800"
+        );
+
+        let mut remote_meta = MediaMetadata {
+            poster_path: Some("https://image.tmdb.org/t/p/w500/p.jpg".to_string()),
+            ..Default::default()
+        };
+        remote_meta
+            .extra
+            .insert("poster_rev".to_string(), serde_json::json!(99));
+        assert_eq!(
+            resolve_poster_url(12, &remote_meta),
+            "https://image.tmdb.org/t/p/w500/p.jpg"
+        );
     }
 }
