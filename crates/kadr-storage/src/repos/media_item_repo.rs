@@ -4,11 +4,54 @@ use deadpool_sqlite::Pool;
 use kadr_core::ast::WidgetFilterConfig;
 use kadr_core::filter_ast::CatalogFacets;
 use kadr_core::models::{
-    AudioStreamInfo, MediaItem, MediaMetadata, MediaType, MetadataUpdate, TechnicalInfo,
+    has_real_poster, has_real_poster_metadata, is_thumbnail_poster_path, AudioStreamInfo,
+    AutoEnrichmentPatch, MediaItem, MediaMetadata, MediaType, MetadataUpdate, TechnicalInfo,
 };
 use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn is_empty_opt_str(val: &Option<String>) -> bool {
+    val.as_deref().map(str::trim).unwrap_or("").is_empty()
+}
+
+fn norm_opt_str(val: &Option<String>) -> Option<String> {
+    val.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn norm_vec(vals: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in vals {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn sync_poster_extra_from(meta: &mut MediaMetadata, ex_meta: &MediaMetadata) {
+    match ex_meta.extra.get("poster_source") {
+        Some(ps) => {
+            meta.extra.insert("poster_source".to_string(), ps.clone());
+        }
+        None => {
+            meta.extra.remove("poster_source");
+        }
+    }
+    match ex_meta.extra.get("poster_rev") {
+        Some(pr) => {
+            meta.extra.insert("poster_rev".to_string(), pr.clone());
+        }
+        None => {
+            meta.extra.remove("poster_rev");
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct MediaItemRepository {
@@ -129,42 +172,69 @@ impl MediaItemRepository {
                             let year = if lock_set.contains("release_year") {
                                 ex_year
                             } else {
-                                item.release_year
+                                item.release_year.or(ex_year)
                             };
 
                             let mut meta = item.metadata.clone();
-                            if lock_set.contains("overview") {
-                                meta.overview = ex_meta.overview;
+                            if lock_set.contains("overview") || is_empty_opt_str(&meta.overview) {
+                                meta.overview = ex_meta.overview.clone();
                             }
-                            if lock_set.contains("director") {
-                                meta.director = ex_meta.director;
+                            if lock_set.contains("director") || is_empty_opt_str(&meta.director) {
+                                meta.director = ex_meta.director.clone();
                             }
                             if lock_set.contains("writers") {
-                                meta.writers = ex_meta.writers;
+                                meta.writers = ex_meta.writers.clone();
                             }
-                            if lock_set.contains("actors") {
-                                meta.actors = ex_meta.actors;
+                            if lock_set.contains("actors")
+                                || meta.actors.iter().all(|s| s.trim().is_empty())
+                            {
+                                meta.actors = ex_meta.actors.clone();
                             }
-                            if lock_set.contains("genres") {
-                                meta.genres = ex_meta.genres;
+                            if lock_set.contains("genres")
+                                || meta.genres.iter().all(|s| s.trim().is_empty())
+                            {
+                                meta.genres = ex_meta.genres.clone();
                             }
                             if lock_set.contains("tags") {
-                                meta.tags = ex_meta.tags;
+                                meta.tags = ex_meta.tags.clone();
                             }
-                            if lock_set.contains("studio") {
-                                meta.studio = ex_meta.studio;
+                            if lock_set.contains("studio") || is_empty_opt_str(&meta.studio) {
+                                meta.studio = ex_meta.studio.clone();
                             }
                             if lock_set.contains("country") {
-                                meta.country = ex_meta.country;
+                                meta.country = ex_meta.country.clone();
                             }
                             if lock_set.contains("language") {
-                                meta.language = ex_meta.language;
+                                meta.language = ex_meta.language.clone();
                             }
-                            if lock_set.contains("rating") {
+                            if lock_set.contains("rating") || meta.rating.is_none() {
                                 meta.rating = ex_meta.rating;
                             }
                             if lock_set.contains("poster_path") {
-                                meta.poster_path = ex_meta.poster_path;
+                                meta.poster_path = ex_meta.poster_path.clone();
+                                sync_poster_extra_from(&mut meta, &ex_meta);
+                            } else {
+                                let incoming_real = has_real_poster_metadata(&meta);
+                                let existing_real = has_real_poster_metadata(&ex_meta);
+                                if !incoming_real && existing_real {
+                                    meta.poster_path = ex_meta.poster_path.clone();
+                                    sync_poster_extra_from(&mut meta, &ex_meta);
+                                } else if incoming_real {
+                                    let now_ts = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .map(|d| d.as_secs() as i64)
+                                        .unwrap_or(1);
+                                    let prev_rev = ex_meta
+                                        .extra
+                                        .get("poster_rev")
+                                        .and_then(|v| v.as_i64())
+                                        .unwrap_or(0);
+                                    let next_rev = now_ts.max(prev_rev.saturating_add(1));
+                                    meta.extra.insert(
+                                        "poster_rev".to_string(),
+                                        serde_json::json!(next_rev),
+                                    );
+                                }
                             }
                             if lock_set.contains("backdrop_path") {
                                 meta.backdrop_path = ex_meta.backdrop_path;
@@ -178,15 +248,19 @@ impl MediaItemRepository {
                             if lock_set.contains("episode") {
                                 meta.episode = ex_meta.episode;
                             }
-                            if !meta.extra.contains_key("tmdb_id") {
-                                if let Some(tid) = ex_meta.extra.get("tmdb_id") {
-                                    meta.extra.insert("tmdb_id".to_string(), tid.clone());
-                                }
-                            }
-                            if !meta.extra.contains_key("tmdb_media_type") {
-                                if let Some(tmt) = ex_meta.extra.get("tmdb_media_type") {
-                                    meta.extra
-                                        .insert("tmdb_media_type".to_string(), tmt.clone());
+                            for preserved_key in [
+                                "tmdb_id",
+                                "tmdb_media_type",
+                                "imdb_id",
+                                "tvmaze_id",
+                                "auto_enrich_attempted_at",
+                                "auto_enrich_status",
+                            ] {
+                                if !meta.extra.contains_key(preserved_key) {
+                                    if let Some(val) = ex_meta.extra.get(preserved_key) {
+                                        meta.extra
+                                            .insert(preserved_key.to_string(), val.clone());
+                                    }
                                 }
                             }
                             (title, orig_title, year, meta, locks)
@@ -307,24 +381,6 @@ impl MediaItemRepository {
                 }
             }
 
-            fn norm_opt_str(val: &Option<String>) -> Option<String> {
-                val.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-            }
-
-            fn norm_vec(vals: &[String]) -> Vec<String> {
-                let mut out = Vec::new();
-                for v in vals {
-                    let trimmed = v.trim();
-                    if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
-                        out.push(trimmed.to_string());
-                    }
-                }
-                out
-            }
-
             if let Some(ref t) = patch.title {
                 let trimmed = t.trim();
                 if !trimmed.is_empty() {
@@ -381,7 +437,24 @@ impl MediaItemRepository {
                 add_lock(&mut locks, "rating");
             }
             if let Some(ref v) = patch.poster_path {
-                item.metadata.poster_path = norm_opt_str(v);
+                let cleaned = norm_opt_str(v);
+                if cleaned.is_some() {
+                    if item
+                        .metadata
+                        .extra
+                        .get("poster_source")
+                        .and_then(|s| s.as_str())
+                        == Some("thumbnail")
+                    {
+                        item.metadata
+                            .extra
+                            .insert("poster_source".to_string(), serde_json::json!("manual"));
+                    }
+                } else {
+                    item.metadata.extra.remove("poster_source");
+                    item.metadata.extra.remove("poster_rev");
+                }
+                item.metadata.poster_path = cleaned;
                 add_lock(&mut locks, "poster_path");
             }
             if let Some(ref v) = patch.backdrop_path {
@@ -447,6 +520,146 @@ impl MediaItemRepository {
 
             tx.commit()?;
             Ok(Some(item))
+        })
+        .await?
+    }
+
+    pub async fn apply_auto_enrichment(
+        &self,
+        id: i64,
+        patch: &AutoEnrichmentPatch,
+    ) -> Result<Option<(MediaItem, bool)>> {
+        let patch = patch.clone();
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let tx = c.transaction()?;
+            let sql = format!("SELECT {SELECT_COLUMNS} FROM media_items WHERE id = ?1");
+            let maybe_item = {
+                let mut stmt = tx.prepare(&sql)?;
+                let mut rows = stmt.query(params![id])?;
+                if let Some(row) = rows.next()? {
+                    Some(map_media_item_row(row)?)
+                } else {
+                    None
+                }
+            };
+
+            let Some(mut item) = maybe_item else {
+                return Ok(None);
+            };
+
+            let lock_set: HashSet<String> = item.locked_fields.iter().cloned().collect();
+            let mut changed = false;
+
+            if !lock_set.contains("overview") && is_empty_opt_str(&item.metadata.overview) {
+                if let Some(ov) = norm_opt_str(&patch.overview) {
+                    item.metadata.overview = Some(ov);
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("poster_path") && !has_real_poster(&item) {
+                if let Some(pp) = norm_opt_str(&patch.poster_path) {
+                    if !is_thumbnail_poster_path(&pp) {
+                        item.metadata.poster_path = Some(pp);
+                        item.metadata
+                            .extra
+                            .insert("poster_source".to_string(), serde_json::json!("downloaded"));
+                        if let Some(rev) = patch.poster_rev {
+                            item.metadata
+                                .extra
+                                .insert("poster_rev".to_string(), serde_json::json!(rev));
+                        } else if patch.attempted_at > 0 {
+                            item.metadata.extra.insert(
+                                "poster_rev".to_string(),
+                                serde_json::json!(patch.attempted_at),
+                            );
+                        }
+                        changed = true;
+                    }
+                }
+            }
+
+            if !lock_set.contains("release_year") && item.release_year.is_none() {
+                if let Some(yr) = patch.release_year.filter(|&y| y > 0) {
+                    item.release_year = Some(yr);
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("director") && is_empty_opt_str(&item.metadata.director) {
+                if let Some(dir) = norm_opt_str(&patch.director) {
+                    item.metadata.director = Some(dir);
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("actors")
+                && item.metadata.actors.iter().all(|s| s.trim().is_empty())
+            {
+                let cleaned = norm_vec(&patch.actors);
+                if !cleaned.is_empty() {
+                    item.metadata.actors = cleaned;
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("genres")
+                && item.metadata.genres.iter().all(|s| s.trim().is_empty())
+            {
+                let cleaned = norm_vec(&patch.genres);
+                if !cleaned.is_empty() {
+                    item.metadata.genres = cleaned;
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("studio") && is_empty_opt_str(&item.metadata.studio) {
+                if let Some(st) = norm_opt_str(&patch.studio) {
+                    item.metadata.studio = Some(st);
+                    changed = true;
+                }
+            }
+
+            if !lock_set.contains("rating") && item.metadata.rating.is_none() {
+                if let Some(r) = patch.rating.filter(|r| r.is_finite() && *r >= 0.0) {
+                    item.metadata.rating = Some(r);
+                    changed = true;
+                }
+            }
+
+            item.metadata.extra.insert(
+                "auto_enrich_attempted_at".to_string(),
+                serde_json::json!(patch.attempted_at),
+            );
+            item.metadata.extra.insert(
+                "auto_enrich_status".to_string(),
+                serde_json::json!(if patch.matched {
+                    "matched"
+                } else {
+                    "unmatched"
+                }),
+            );
+            if let Some(imdb_id) = norm_opt_str(&patch.imdb_id) {
+                item.metadata
+                    .extra
+                    .insert("imdb_id".to_string(), serde_json::json!(imdb_id));
+            }
+            if let Some(tvmaze_id) = patch.tvmaze_id {
+                item.metadata
+                    .extra
+                    .insert("tvmaze_id".to_string(), serde_json::json!(tvmaze_id));
+            }
+
+            let meta_json =
+                serde_json::to_string(&item.metadata).unwrap_or_else(|_| "{}".to_string());
+            tx.execute(
+                "UPDATE media_items SET release_year = ?1, metadata = ?2 WHERE id = ?3",
+                params![item.release_year, meta_json, id],
+            )?;
+
+            tx.commit()?;
+            Ok(Some((item, changed)))
         })
         .await?
     }
