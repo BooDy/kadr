@@ -19,7 +19,52 @@ use crate::auth::jwt::AuthUser;
 use crate::plugins::playback::plugin_error_response;
 use crate::plugins::PluginService;
 use crate::streaming::hls::session::{HlsError, HlsSessionManager};
+use kadr_core::events::{
+    NewPlaybackError, PlaybackDeliveryMode, PlaybackErrorSeverity, PlaybackErrorSource,
+    PlaybackErrorStage,
+};
+use kadr_core::models::MediaItem;
 use kadr_core::plugin::{ClientCapabilities, PlaybackMode, PlaybackSource};
+
+#[allow(clippy::too_many_arguments)]
+async fn record_hls_issue(
+    error_service: &Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
+    auth_user: &Option<AuthUser>,
+    item: &MediaItem,
+    hls_session_id: Option<String>,
+    stage: PlaybackErrorStage,
+    target_seconds: Option<i64>,
+    severity: PlaybackErrorSeverity,
+    error_code: &str,
+    message: impl Into<String>,
+    details: Option<String>,
+) {
+    let Some(Extension(svc)) = error_service else {
+        return;
+    };
+    let _ = svc
+        .record(NewPlaybackError {
+            created_at: 0,
+            severity,
+            source: PlaybackErrorSource::Server,
+            client_name: None,
+            driver: Some("ffmpeg".to_string()),
+            user_id: auth_user.as_ref().map(|u| u.id.clone()),
+            username: auth_user.as_ref().map(|u| u.username.clone()),
+            media_item_id: item.id,
+            media_title: Some(item.title.clone()),
+            session_id: None,
+            hls_session_id,
+            stage,
+            delivery_mode: PlaybackDeliveryMode::Hls,
+            position_seconds: None,
+            target_seconds,
+            error_code: error_code.to_string(),
+            message: message.into(),
+            details,
+        })
+        .await;
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct HlsQuery {
@@ -57,6 +102,7 @@ pub async fn master_playlist(
     auth_user: Option<AuthUser>,
     plugins: Option<Extension<PluginService>>,
     audio_probe: Option<Extension<Arc<crate::api::audio_routes::AudioProbeService>>>,
+    error_service: Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(session_mgr): Extension<Arc<HlsSessionManager>>,
@@ -101,6 +147,18 @@ pub async fn master_playlist(
         }
     }
 
+    let start_secs = query.start_time.unwrap_or(0.0);
+    let stage = if start_secs > 0.0 {
+        PlaybackErrorStage::Seek
+    } else {
+        PlaybackErrorStage::Start
+    };
+    let target_seconds = if start_secs > 0.0 {
+        Some(start_secs as i64)
+    } else {
+        None
+    };
+
     let source = if item.plugin_ref().is_some() {
         let Some(Extension(plugins)) = plugins else {
             return plugin_error_response(&crate::plugins::client::PluginError::Unavailable(
@@ -139,6 +197,19 @@ pub async fn master_playlist(
             .await
             .unwrap_or(false)
         {
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                None,
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                "HLS_FILE_MISSING",
+                "Media file missing from disk",
+                None,
+            )
+            .await;
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "Media file missing from disk" })),
@@ -200,9 +271,28 @@ pub async fn master_playlist(
         }
         Err(err) => {
             tracing::error!("Failed to create HLS transcode session: {err}");
+            let err_msg = format!("Transcoding failed: {err}");
+            let (code, details) = match &err {
+                HlsError::ProcessSpawn(e) => ("FFMPEG_SPAWN_FAILED", Some(e.to_string())),
+                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
+                other => ("HLS_SESSION_ERROR", Some(other.to_string())),
+            };
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                None,
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                code,
+                &err_msg,
+                details,
+            )
+            .await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Transcoding failed: {err}") })),
+                Json(serde_json::json!({ "error": err_msg })),
             )
                 .into_response();
         }
@@ -211,17 +301,50 @@ pub async fn master_playlist(
     let playlist_path = match session_mgr.wait_for_playlist(&session, 15).await {
         Ok(p) => p,
         Err(HlsError::Timeout(res)) => {
+            let diag = session.stderr_diagnostics().await;
+            let msg = format!("Timed out waiting for {res}");
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                Some(session.session_id.clone()),
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                "HLS_TIMEOUT",
+                &msg,
+                (!diag.is_empty()).then_some(diag),
+            )
+            .await;
             return (
                 StatusCode::GATEWAY_TIMEOUT,
-                Json(serde_json::json!({ "error": format!("Timed out waiting for {res}") })),
+                Json(serde_json::json!({ "error": msg })),
             )
                 .into_response();
         }
         Err(err) => {
             tracing::error!("Failed waiting for playlist: {err}");
+            let err_msg = format!("Transcoding failed: {err}");
+            let (code, details) = match &err {
+                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
+                other => ("HLS_PLAYLIST_ERROR", Some(other.to_string())),
+            };
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                Some(session.session_id.clone()),
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                code,
+                &err_msg,
+                details,
+            )
+            .await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Transcoding failed: {err}") })),
+                Json(serde_json::json!({ "error": err_msg })),
             )
                 .into_response();
         }
@@ -283,9 +406,12 @@ pub async fn master_playlist(
         .into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_segment(
     Path((item_id, session_id, segment)): Path<(i64, String, String)>,
     unlocked: UnlockedLibraries,
+    auth_user: Option<AuthUser>,
+    error_service: Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(session_mgr): Extension<Arc<HlsSessionManager>>,
@@ -370,20 +496,66 @@ pub async fn stream_segment(
         }
     }
 
+    let stage = if seq == 0 && session.params.start_time > 0.0 {
+        PlaybackErrorStage::Seek
+    } else if seq == 0 {
+        PlaybackErrorStage::Start
+    } else {
+        PlaybackErrorStage::Midstream
+    };
+    let target_seconds = if session.params.start_time > 0.0 {
+        Some(session.params.start_time as i64)
+    } else {
+        None
+    };
+
     let segment_path = match session_mgr.wait_for_segment(&session, seq, 15).await {
         Ok(p) => p,
         Err(HlsError::Timeout(res)) => {
+            let diag = session.stderr_diagnostics().await;
+            let msg = format!("Timed out waiting for {res}");
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                Some(session.session_id.clone()),
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                "HLS_TIMEOUT",
+                &msg,
+                (!diag.is_empty()).then_some(diag),
+            )
+            .await;
             return (
                 StatusCode::GATEWAY_TIMEOUT,
-                Json(serde_json::json!({ "error": format!("Timed out waiting for {res}") })),
+                Json(serde_json::json!({ "error": msg })),
             )
                 .into_response();
         }
         Err(err) => {
             tracing::error!("Failed waiting for segment {seq}: {err}");
+            let err_msg = format!("Transcoding failed: {err}");
+            let (code, details) = match &err {
+                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
+                other => ("HLS_SEGMENT_ERROR", Some(other.to_string())),
+            };
+            record_hls_issue(
+                &error_service,
+                &auth_user,
+                &item,
+                Some(session.session_id.clone()),
+                stage,
+                target_seconds,
+                PlaybackErrorSeverity::Error,
+                code,
+                &err_msg,
+                details,
+            )
+            .await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Transcoding failed: {err}") })),
+                Json(serde_json::json!({ "error": err_msg })),
             )
                 .into_response();
         }
@@ -466,4 +638,257 @@ pub fn hls_routes() -> Router {
             "/api/v1/media/{item_id}/hls/sessions/{session_id}",
             delete(delete_session),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::TranscodingSettings;
+    use crate::events::EventBus;
+    use crate::playback::PlaybackErrorService;
+    use axum::http::Request;
+    use kadr_core::events::{
+        PlaybackDeliveryMode, PlaybackErrorSeverity, PlaybackErrorSource, PlaybackErrorStage,
+    };
+    use kadr_core::models::{Library, MediaItem, MediaMetadata, MediaType, TechnicalInfo};
+    use kadr_storage::pool::{create_in_memory_pool, initialize_database};
+    use kadr_storage::repos::PlaybackErrorRepository;
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    async fn setup_hls_test_router(
+        settings: TranscodingSettings,
+    ) -> (
+        Router,
+        MediaItemRepository,
+        Arc<HlsSessionManager>,
+        Arc<PlaybackErrorService>,
+    ) {
+        let pool = create_in_memory_pool().unwrap();
+        initialize_database(&pool).await.unwrap();
+
+        let media_repo = MediaItemRepository::new(pool.clone());
+        let lib_repo = LibraryRepository::new(pool.clone());
+        let error_repo = PlaybackErrorRepository::new(pool);
+        let event_bus = Arc::new(EventBus::default_bus());
+        let error_service = Arc::new(PlaybackErrorService::new(
+            error_repo,
+            media_repo.clone(),
+            event_bus,
+        ));
+
+        lib_repo
+            .insert(&Library {
+                id: "lib-hls-test".to_string(),
+                name: "Movies".to_string(),
+                path: PathBuf::from("/tmp/hls-test"),
+                media_type: MediaType::Movie,
+                created_at: 1_700_000_000,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let session_mgr = Arc::new(HlsSessionManager::new(settings));
+        let router = hls_routes()
+            .layer(Extension(media_repo.clone()))
+            .layer(Extension(lib_repo))
+            .layer(Extension(session_mgr.clone()))
+            .layer(Extension(error_service.clone()));
+
+        (router, media_repo, session_mgr, error_service)
+    }
+
+    async fn insert_hls_test_item(
+        media_repo: &MediaItemRepository,
+        title: &str,
+        file_path: PathBuf,
+    ) -> i64 {
+        media_repo
+            .upsert_batch(&[MediaItem {
+                id: None,
+                library_id: "lib-hls-test".to_string(),
+                item_type: MediaType::Movie,
+                title: title.to_string(),
+                original_title: None,
+                release_year: Some(2024),
+                added_at: 1_700_000_000,
+                file_path: file_path.clone(),
+                file_name: file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("movie.mkv")
+                    .to_string(),
+                file_size: 10_000_000,
+                technical: TechnicalInfo {
+                    duration_seconds: 3600,
+                    container: Some("mkv".to_string()),
+                    video_codec: Some("hevc".to_string()),
+                    audio_codec: Some("eac3".to_string()),
+                    resolution: Some("3840x2160".to_string()),
+                    ..Default::default()
+                },
+                metadata: MediaMetadata::default(),
+                locked_fields: Vec::new(),
+            }])
+            .await
+            .unwrap();
+
+        media_repo
+            .find_by_path(&file_path)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn master_playlist_missing_file_records_hls_file_missing_seek() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = TranscodingSettings {
+            temp_dir: dir.path().join("hls-tmp"),
+            ..Default::default()
+        };
+        let (app, media_repo, _mgr, error_service) = setup_hls_test_router(settings).await;
+
+        let missing_path = dir.path().join("missing-movie.mkv");
+        let item_id = insert_hls_test_item(&media_repo, "Arrival", missing_path).await;
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/v1/media/{item_id}/hls/master.m3u8?start_time=600"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let recorded = error_service.list(None, None, 10).await.unwrap();
+        assert_eq!(recorded.len(), 1);
+        let err = &recorded[0];
+        assert_eq!(err.error_code, "HLS_FILE_MISSING");
+        assert_eq!(err.severity, PlaybackErrorSeverity::Error);
+        assert_eq!(err.source, PlaybackErrorSource::Server);
+        assert_eq!(err.stage, PlaybackErrorStage::Seek);
+        assert_eq!(err.target_seconds, Some(600));
+        assert_eq!(err.delivery_mode, PlaybackDeliveryMode::Hls);
+        assert_eq!(err.media_item_id, Some(item_id));
+        assert_eq!(err.media_title.as_deref(), Some("Arrival"));
+    }
+
+    #[tokio::test]
+    async fn master_playlist_missing_ffmpeg_binary_records_ffmpeg_spawn_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = TranscodingSettings {
+            enabled: true,
+            ffmpeg_path: "/nonexistent/ffmpeg-missing".to_string(),
+            temp_dir: dir.path().join("hls-tmp"),
+            ..Default::default()
+        };
+        let (app, media_repo, _mgr, error_service) = setup_hls_test_router(settings).await;
+
+        let video_path = dir.path().join("movie.mkv");
+        tokio::fs::write(&video_path, b"fake-video-payload")
+            .await
+            .unwrap();
+        let item_id = insert_hls_test_item(&media_repo, "Oppenheimer", video_path).await;
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/media/{item_id}/hls/master.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let recorded = error_service.list(None, None, 10).await.unwrap();
+        assert_eq!(recorded.len(), 1);
+        let err = &recorded[0];
+        assert_eq!(err.error_code, "FFMPEG_SPAWN_FAILED");
+        assert_eq!(err.severity, PlaybackErrorSeverity::Error);
+        assert_eq!(err.source, PlaybackErrorSource::Server);
+        assert_eq!(err.driver.as_deref(), Some("ffmpeg"));
+        assert_eq!(err.stage, PlaybackErrorStage::Start);
+        assert_eq!(err.delivery_mode, PlaybackDeliveryMode::Hls);
+        assert_eq!(err.media_item_id, Some(item_id));
+    }
+
+    #[tokio::test]
+    async fn stream_segment_process_exited_records_ffmpeg_exited_with_stderr_and_midstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = TranscodingSettings {
+            enabled: true,
+            temp_dir: dir.path().join("hls-tmp"),
+            ..Default::default()
+        };
+        let (app, media_repo, session_mgr, error_service) = setup_hls_test_router(settings).await;
+
+        let video_path = dir.path().join("movie.mkv");
+        tokio::fs::write(&video_path, b"fake-video-payload")
+            .await
+            .unwrap();
+        let item_id = insert_hls_test_item(&media_repo, "Dune Part Two", video_path).await;
+
+        let session_id = Uuid::new_v4().to_string();
+        let session_dir = dir.path().join("session-dir");
+        tokio::fs::create_dir_all(&session_dir).await.unwrap();
+
+        let session = session_mgr
+            .register_test_session(&session_id, item_id, session_dir, false)
+            .await;
+
+        // Simulate a failed ffmpeg child process with stderr diagnostics already buffered
+        {
+            let mut stderr_guard = session.last_stderr.lock().await;
+            stderr_guard.extend_from_slice(b"Invalid NAL unit size in packet");
+        }
+        {
+            let child = tokio::process::Command::new("/bin/false").spawn().unwrap();
+            let mut child_guard = session.child_process.lock().await;
+            *child_guard = Some(child);
+        }
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/v1/media/{item_id}/hls/sessions/{session_id}/segment_0002.ts"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let recorded = error_service.list(None, None, 10).await.unwrap();
+        assert_eq!(recorded.len(), 1);
+        let err = &recorded[0];
+        assert_eq!(err.error_code, "FFMPEG_EXITED");
+        assert_eq!(err.severity, PlaybackErrorSeverity::Error);
+        assert_eq!(err.source, PlaybackErrorSource::Server);
+        assert_eq!(err.driver.as_deref(), Some("ffmpeg"));
+        assert_eq!(err.stage, PlaybackErrorStage::Midstream);
+        assert_eq!(err.delivery_mode, PlaybackDeliveryMode::Hls);
+        assert_eq!(err.hls_session_id.as_deref(), Some(session_id.as_str()));
+        assert!(err
+            .details
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Invalid NAL unit size in packet"));
+    }
 }
