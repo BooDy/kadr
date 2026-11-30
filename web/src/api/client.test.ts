@@ -4,6 +4,7 @@ import {
   ApiError,
   collectCardsNeedingEnrich,
   describeApiError,
+  sanitizeDiagnosticText,
 } from './client';
 import type { User, DownloadSubtitleRequest } from '../types';
 
@@ -1465,5 +1466,140 @@ describe('Public Auto-Enrich API & Helpers', () => {
     );
   });
 });
+
+describe('Playback Error Telemetry & Admin API', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked parameters', () => {
+    expect(
+      sanitizeDiagnosticText(
+        'failed src=/api/v1/stream/1?token=jwt123&unlock_token=ul456&unlocked=lib789 status=500'
+      )
+    ).toBe(
+      'failed src=/api/v1/stream/1?token=[REDACTED]&unlock_token=[REDACTED]&unlocked=[REDACTED] status=500'
+    );
+  });
+
+  it('reportPlaybackError posts sanitized payload with Bearer header and swallows 401/network errors without logging out', async () => {
+    const client = new ApiClient('http://localhost:8492');
+    client.setToken('jwt-live');
+    client.setUser({ id: 'u1', username: 'boody', role: 'admin' });
+    const logoutSpy = vi.spyOn(client, 'logout');
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 1 }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }))
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await client.reportPlaybackError({
+      severity: 'warning',
+      client_name: 'Web',
+      driver: 'HTML5 Video',
+      media_item_id: 42,
+      error_code: 'DIRECT_TO_HLS_FALLBACK',
+      message: 'Failed /api/v1/stream/42?token=jwt-live',
+      details: 'url=/api/v1/stream/42?unlock_token=pin-secret',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:8492/api/v1/playback/errors');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer jwt-live',
+    });
+    const sent = JSON.parse(init.body as string);
+    expect(sent.message).toBe('Failed /api/v1/stream/42?token=[REDACTED]');
+    expect(sent.details).toBe('url=/api/v1/stream/42?unlock_token=[REDACTED]');
+
+    // 401 response must NOT call logout or throw
+    await expect(
+      client.reportPlaybackError({
+        error_code: 'VIDEO_ELEMENT_ERROR',
+        message: 'decode error',
+      })
+    ).resolves.toBeUndefined();
+    expect(logoutSpy).not.toHaveBeenCalled();
+    expect(client.getToken()).toBe('jwt-live');
+
+    // Network rejection must NOT throw
+    await expect(
+      client.reportPlaybackError({
+        error_code: 'VIDEO_ELEMENT_ERROR',
+        message: 'decode error 2',
+      })
+    ).resolves.toBeUndefined();
+
+    // Missing token is a silent no-op
+    client.setToken(null);
+    await client.reportPlaybackError({
+      error_code: 'VIDEO_ELEMENT_ERROR',
+      message: 'no token',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('getPlaybackErrors and clearPlaybackErrors hit admin endpoints with query filters', async () => {
+    const client = new ApiClient('http://localhost:8492');
+    client.setToken('admin-jwt');
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [{ id: 5, error_code: 'HLS_JS_FATAL_ERROR' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const allRes = await client.getPlaybackErrors();
+    expect(allRes.items).toEqual([]);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://localhost:8492/api/v1/system/playback-errors'
+    );
+
+    const filteredRes = await client.getPlaybackErrors({
+      limit: 50,
+      severity: 'error',
+      source: 'client',
+    });
+    expect(filteredRes.items).toHaveLength(1);
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'http://localhost:8492/api/v1/system/playback-errors?limit=50&severity=error&source=client'
+    );
+
+    const clearRes = await client.clearPlaybackErrors();
+    expect(clearRes).toEqual({ deleted: 3 });
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      'http://localhost:8492/api/v1/system/playback-errors'
+    );
+    expect(fetchMock.mock.calls[2][1]?.method).toBe('DELETE');
+  });
+});
+
 
 

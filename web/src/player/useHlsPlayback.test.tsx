@@ -8,13 +8,15 @@ import {
   useHlsPlayback,
   type UseHlsPlaybackParams,
   type UseHlsPlaybackResult,
+  type WebPlaybackIssue,
 } from './useHlsPlayback';
-import { api } from '../api/client';
+import { api, sanitizeDiagnosticText } from '../api/client';
 
 const mockHlsInstances: Array<{
   loadedSrc: string | null;
   attachedMedia: HTMLMediaElement | null;
   destroyed: boolean;
+  recoverMediaError: ReturnType<typeof vi.fn>;
   handlers: Record<string, Array<(...args: unknown[]) => void>>;
   trigger: (event: string, data: unknown) => void;
 }> = [];
@@ -36,6 +38,7 @@ vi.mock('hls.js', () => {
     loadedSrc: string | null = null;
     attachedMedia: HTMLMediaElement | null = null;
     destroyed = false;
+    recoverMediaError = vi.fn();
     handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
 
     constructor() {
@@ -635,5 +638,247 @@ describe('useHlsPlayback', () => {
     expect(api.deleteHlsSession).toHaveBeenCalledWith(89, activeSid);
 
     canPlaySpy.mockRestore();
+  });
+
+  it('emits DIRECT_TO_HLS_FALLBACK warning on Direct Play error, switches to HLS, and emits VIDEO_ELEMENT_ERROR if HLS video element fails', async () => {
+    const issues: WebPlaybackIssue[] = [];
+    let latestHls: UseHlsPlaybackResult | null = null;
+
+    render(
+      <Harness
+        itemId={91}
+        mediaType="movie"
+        technical={{
+          duration_seconds: 500,
+          container: 'mp4',
+          video_codec: 'h264',
+          audio_codec: 'aac',
+        }}
+        knownDurationSeconds={500}
+        onPlaybackIssue={(issue) => issues.push(issue)}
+        onResult={(r) => {
+          latestHls = r;
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('mode').textContent).toBe('direct');
+
+    await act(async () => {
+      latestHls!.handleVideoError(120);
+    });
+
+    await waitFor(() => {
+      expect(mockHlsInstances).toHaveLength(1);
+    });
+    expect(screen.getByTestId('mode').textContent).toBe('hls');
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      error_code: 'DIRECT_TO_HLS_FALLBACK',
+      severity: 'warning',
+      driver: 'HTML5 Video',
+      delivery_mode: 'direct',
+      position_seconds: 120,
+    });
+
+    await act(async () => {
+      latestHls!.handleVideoError(130);
+    });
+
+    expect(issues).toHaveLength(2);
+    expect(issues[1]).toMatchObject({
+      error_code: 'VIDEO_ELEMENT_ERROR',
+      severity: 'error',
+      driver: 'HTML5 Video',
+      delivery_mode: 'hls',
+      position_seconds: 130,
+    });
+  });
+
+  it('tags stage as seek with target_seconds when error follows seekTo, and midstream after playback starts', async () => {
+    const issues: WebPlaybackIssue[] = [];
+    let latestHls: UseHlsPlaybackResult | null = null;
+
+    const { rerender } = render(
+      <Harness
+        itemId={92}
+        mediaType="movie"
+        technical={{ duration_seconds: 1200, container: 'mp4', video_codec: 'h264', audio_codec: 'aac' }}
+        onPlaybackIssue={(issue) => issues.push(issue)}
+        onResult={(r) => {
+          latestHls = r;
+        }}
+      />
+    );
+
+    await act(async () => {
+      latestHls!.seekTo(900);
+      latestHls!.handleVideoError(15);
+    });
+
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      error_code: 'DIRECT_TO_HLS_FALLBACK',
+      stage: 'seek',
+      target_seconds: 900,
+      position_seconds: 15,
+    });
+
+    // Transition to a new item, simulate playing, then trigger midstream error without seek
+    rerender(
+      <Harness
+        itemId={93}
+        mediaType="movie"
+        technical={{ duration_seconds: 1200, container: 'mp4', video_codec: 'h264', audio_codec: 'aac' }}
+        onPlaybackIssue={(issue) => issues.push(issue)}
+        onResult={(r) => {
+          latestHls = r;
+        }}
+      />
+    );
+
+    const video = screen.getByTestId('video') as HTMLVideoElement;
+    act(() => {
+      video.dispatchEvent(new Event('playing'));
+    });
+
+    await act(async () => {
+      latestHls!.handleVideoError(45);
+    });
+
+    expect(issues).toHaveLength(2);
+    expect(issues[1]).toMatchObject({
+      error_code: 'DIRECT_TO_HLS_FALLBACK',
+      stage: 'midstream',
+      position_seconds: 45,
+    });
+  });
+
+  it('recovers once from fatal hls.js MEDIA_ERROR with HLS_JS_MEDIA_RECOVERED and emits HLS_JS_FATAL_ERROR on subsequent or network fatal errors', async () => {
+    const issues: WebPlaybackIssue[] = [];
+
+    const { rerender } = render(
+      <Harness
+        itemId={94}
+        mediaType="movie"
+        technical={{
+          duration_seconds: 600,
+          container: 'mkv',
+          video_codec: 'hevc',
+          audio_codec: 'eac3',
+        }}
+        onPlaybackIssue={(issue) => issues.push(issue)}
+      />
+    );
+
+    await waitFor(() => {
+      expect(mockHlsInstances).toHaveLength(1);
+    });
+
+    const hlsInst = mockHlsInstances[0];
+    act(() => {
+      hlsInst.trigger('hlsFragLoading', {
+        frag: {
+          url: '/api/v1/media/94/hls/sessions/aaaa1111-2222-3333-4444-555555555555/segment_0000.ts?token=secret-jwt',
+        },
+      });
+    });
+
+    // Non-fatal error should be ignored
+    act(() => {
+      hlsInst.trigger('hlsError', {
+        fatal: false,
+        type: 'networkError',
+        details: 'fragLoadTimeOut',
+      });
+    });
+    expect(issues).toHaveLength(0);
+
+    // First fatal MEDIA_ERROR -> calls recoverMediaError() once and emits HLS_JS_MEDIA_RECOVERED
+    act(() => {
+      hlsInst.trigger('hlsError', {
+        fatal: true,
+        type: 'mediaError',
+        details: 'bufferStalledError',
+      });
+    });
+
+    expect(hlsInst.recoverMediaError).toHaveBeenCalledTimes(1);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      error_code: 'HLS_JS_MEDIA_RECOVERED',
+      severity: 'warning',
+      driver: 'hls.js',
+      delivery_mode: 'hls',
+      hls_session_id: 'aaaa1111-2222-3333-4444-555555555555',
+    });
+
+    // Second fatal MEDIA_ERROR -> does NOT recover again; emits HLS_JS_FATAL_ERROR
+    act(() => {
+      hlsInst.trigger('hlsError', {
+        fatal: true,
+        type: 'mediaError',
+        details: 'fragParsingError?token=secret-jwt',
+      });
+    });
+
+    expect(hlsInst.recoverMediaError).toHaveBeenCalledTimes(1);
+    expect(issues).toHaveLength(2);
+    expect(issues[1]).toMatchObject({
+      error_code: 'HLS_JS_FATAL_ERROR',
+      severity: 'error',
+      driver: 'hls.js',
+      delivery_mode: 'hls',
+      hls_session_id: 'aaaa1111-2222-3333-4444-555555555555',
+    });
+    expect(issues[1].details).not.toContain('secret-jwt');
+    expect(issues[1].details).toContain('token=[REDACTED]');
+
+    // Fatal NETWORK_ERROR -> emits HLS_JS_FATAL_ERROR with HTTP status
+    act(() => {
+      hlsInst.trigger('hlsError', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+        response: { code: 502 },
+      });
+    });
+
+    expect(issues).toHaveLength(3);
+    expect(issues[2]).toMatchObject({
+      error_code: 'HLS_JS_FATAL_ERROR',
+      severity: 'error',
+      driver: 'hls.js',
+      delivery_mode: 'hls',
+    });
+    expect(issues[2].details).toContain('http=502');
+
+    // Transitioning directly to another HLS item creates exactly 1 new Hls instance (no double-mount)
+    rerender(
+      <Harness
+        itemId={95}
+        mediaType="movie"
+        technical={{
+          duration_seconds: 600,
+          container: 'mkv',
+          video_codec: 'hevc',
+          audio_codec: 'eac3',
+        }}
+        onPlaybackIssue={(issue) => issues.push(issue)}
+      />
+    );
+
+    await waitFor(() => {
+      expect(mockHlsInstances).toHaveLength(2);
+    });
+  });
+
+  it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked query values', () => {
+    const raw =
+      'GET /api/v1/stream/42?token=abc&unlock_token=xyz&unlocked=sec1,sec2 | detail="url?TOKEN=upper123"';
+    const sanitized = sanitizeDiagnosticText(raw);
+    expect(sanitized).toBe(
+      'GET /api/v1/stream/42?token=[REDACTED]&unlock_token=[REDACTED]&unlocked=[REDACTED] | detail="url?TOKEN=[REDACTED]"'
+    );
   });
 });

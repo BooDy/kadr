@@ -1,8 +1,26 @@
 import { useState, useEffect, useRef, useCallback, type RefObject } from 'react';
 import type Hls from 'hls.js';
-import { api } from '../api/client';
-import type { TechnicalInfo } from '../types';
+import { api, sanitizeDiagnosticText } from '../api/client';
+import type {
+  PlaybackDeliveryMode,
+  PlaybackErrorSeverity,
+  PlaybackErrorStage,
+  TechnicalInfo,
+} from '../types';
 import { shouldUseHls } from './compatibility';
+
+export interface WebPlaybackIssue {
+  severity: PlaybackErrorSeverity;
+  driver: string;
+  hls_session_id?: string | null;
+  stage: PlaybackErrorStage;
+  delivery_mode: PlaybackDeliveryMode;
+  position_seconds?: number;
+  target_seconds?: number;
+  error_code: string;
+  message: string;
+  details?: string;
+}
 
 export interface UseHlsPlaybackParams {
   itemId: number;
@@ -12,6 +30,7 @@ export interface UseHlsPlaybackParams {
   knownDurationSeconds?: number;
   initialResumeSeconds?: number | null;
   defaultAudioTrackIndex?: number;
+  onPlaybackIssue?: (issue: WebPlaybackIssue) => void;
 }
 
 export interface UseHlsPlaybackResult {
@@ -103,6 +122,7 @@ export function useHlsPlayback({
   knownDurationSeconds,
   initialResumeSeconds,
   defaultAudioTrackIndex = 0,
+  onPlaybackIssue,
 }: UseHlsPlaybackParams): UseHlsPlaybackResult {
   const initialDecision = shouldUseHls({
     mediaType,
@@ -130,6 +150,19 @@ export function useHlsPlayback({
   const hasAppliedDefaultTrackRef = useRef(defaultAudioTrackIndex > 0);
   const hasAppliedInitialResumeRef = useRef(initialStart > 0);
   const pendingDirectSeekRef = useRef<number | null>(null);
+  const hasPlayedRef = useRef<{ itemId: number; played: boolean }>({
+    itemId,
+    played: false,
+  });
+  const recentSeekRef = useRef<{
+    itemId: number;
+    targetSeconds: number;
+    atMs: number;
+  } | null>(null);
+  const onPlaybackIssueRef = useRef(onPlaybackIssue);
+  useEffect(() => {
+    onPlaybackIssueRef.current = onPlaybackIssue;
+  }, [onPlaybackIssue]);
 
   const isItemTransitioning = stateItemId !== itemId;
   const effectiveAudioTrackIndex = isItemTransitioning
@@ -151,6 +184,35 @@ export function useHlsPlayback({
       : 0
     : hlsStartTime;
 
+  const resolveStageAndTarget = useCallback(
+    (
+      fallbackStart?: number
+    ): { stage: PlaybackErrorStage; target_seconds?: number } => {
+      if (
+        recentSeekRef.current &&
+        recentSeekRef.current.itemId === itemId &&
+        Date.now() - recentSeekRef.current.atMs < 5000
+      ) {
+        return {
+          stage: 'seek',
+          target_seconds: Math.max(
+            0,
+            Math.floor(recentSeekRef.current.targetSeconds)
+          ),
+        };
+      }
+      const hasPlayed =
+        hasPlayedRef.current.itemId === itemId && hasPlayedRef.current.played;
+      const stage: PlaybackErrorStage = hasPlayed ? 'midstream' : 'start';
+      const target_seconds =
+        fallbackStart !== undefined && fallbackStart > 0
+          ? Math.floor(fallbackStart)
+          : undefined;
+      return { stage, target_seconds };
+    },
+    [itemId]
+  );
+
   // Reset per-item state when itemId changes
   useEffect(() => {
     if (stateItemId !== itemId) {
@@ -161,6 +223,8 @@ export function useHlsPlayback({
       hasAppliedDefaultTrackRef.current = defaultAudioTrackIndex > 0;
       hasAppliedInitialResumeRef.current = nextInitialStart > 0;
       pendingDirectSeekRef.current = null;
+      hasPlayedRef.current = { itemId, played: false };
+      recentSeekRef.current = null;
       setStateItemId(itemId);
       setActiveAudioTrackIndex(defaultAudioTrackIndex);
       setForceHls(false);
@@ -174,6 +238,26 @@ export function useHlsPlayback({
     decision.useHls,
     initialResumeSeconds,
   ]);
+
+  // Track whether actual playback has progressed on the video element
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const handlePlaying = () => {
+      hasPlayedRef.current = { itemId, played: true };
+    };
+    const handleTimeUpdate = () => {
+      if (video.currentTime > 0) {
+        hasPlayedRef.current = { itemId, played: true };
+      }
+    };
+    video.addEventListener('playing', handlePlaying);
+    video.addEventListener('timeupdate', handleTimeUpdate);
+    return () => {
+      video.removeEventListener('playing', handlePlaying);
+      video.removeEventListener('timeupdate', handleTimeUpdate);
+    };
+  }, [videoRef, itemId]);
 
   // Pick up non-zero default audio track once discovered
   useEffect(() => {
@@ -277,6 +361,7 @@ export function useHlsPlayback({
 
         if (HlsCtor.isSupported()) {
           video.removeAttribute('src');
+          let mediaRecoveryAttempted = false;
           const hls = new HlsCtor({
             enableWorker: true,
             backBufferLength: 60,
@@ -307,6 +392,63 @@ export function useHlsPlayback({
             } catch {
               // Ignore autoplay block in headless/restricted browsers
             }
+          });
+
+          hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
+            if (!data?.fatal || cancelled) return;
+            const hlsSid = activeHlsSessionRef.current?.sessionId ?? null;
+            const rawTime = video.currentTime;
+            const positionSeconds = Math.max(
+              0,
+              Math.floor(
+                effectiveHlsStartTime + (Number.isFinite(rawTime) ? rawTime : 0)
+              )
+            );
+            const { stage, target_seconds } = resolveStageAndTarget();
+            const details = sanitizeDiagnosticText(
+              `type=${data.type ?? 'unknown'} | details=${data.details ?? 'unknown'}${
+                data.response?.code ? ` | http=${data.response.code}` : ''
+              }`
+            );
+
+            if (
+              data.type === HlsCtor.ErrorTypes.MEDIA_ERROR &&
+              !mediaRecoveryAttempted &&
+              typeof hls.recoverMediaError === 'function'
+            ) {
+              mediaRecoveryAttempted = true;
+              hls.recoverMediaError();
+              onPlaybackIssueRef.current?.({
+                severity: 'warning',
+                driver: 'hls.js',
+                hls_session_id: hlsSid,
+                stage,
+                delivery_mode: 'hls',
+                position_seconds: positionSeconds,
+                target_seconds,
+                error_code: 'HLS_JS_MEDIA_RECOVERED',
+                message: sanitizeDiagnosticText(
+                  `Recovered from fatal hls.js media error (${data.details ?? 'mediaError'})`
+                ),
+                details,
+              });
+              return;
+            }
+
+            onPlaybackIssueRef.current?.({
+              severity: 'error',
+              driver: 'hls.js',
+              hls_session_id: hlsSid,
+              stage,
+              delivery_mode: 'hls',
+              position_seconds: positionSeconds,
+              target_seconds,
+              error_code: 'HLS_JS_FATAL_ERROR',
+              message: sanitizeDiagnosticText(
+                `Fatal hls.js ${data.type ?? 'playback'} error (${data.details ?? 'unknown'})`
+              ),
+              details,
+            });
           });
 
           hls.loadSource(masterUrl);
@@ -357,6 +499,7 @@ export function useHlsPlayback({
     effectiveAudioTrackIndex,
     effectiveReloadNonce,
     teardownActiveHls,
+    resolveStageAndTarget,
   ]);
 
   // Keep WebVTT cues shifted by -timeOffset
@@ -412,6 +555,11 @@ export function useHlsPlayback({
   const seekTo = useCallback(
     (targetSeconds: number) => {
       const clamped = Math.max(0, targetSeconds);
+      recentSeekRef.current = {
+        itemId,
+        targetSeconds: Math.floor(clamped),
+        atMs: Date.now(),
+      };
       const video = videoRef.current;
       if (!decision.useHls) {
         if (video) {
@@ -436,11 +584,33 @@ export function useHlsPlayback({
         setHlsStartTime(nextStart);
       }
     },
-    [decision.useHls, timeOffset, effectiveHlsStartTime, videoRef]
+    [itemId, decision.useHls, timeOffset, effectiveHlsStartTime, videoRef]
   );
 
   const handleVideoError = useCallback(
     (currentEffectiveTime: number) => {
+      const mediaErr = videoRef.current?.error;
+      const positionSeconds = Math.max(
+        0,
+        Math.floor(Number.isFinite(currentEffectiveTime) ? currentEffectiveTime : 0)
+      );
+      const detailParts: string[] = [];
+      if (mediaErr) {
+        detailParts.push(`media_error_code=${mediaErr.code}`);
+        if (mediaErr.message) {
+          detailParts.push(`media_error_msg=${mediaErr.message}`);
+        }
+      }
+      if (technical) {
+        detailParts.push(
+          `container=${technical.container ?? 'unknown'} | video=${technical.video_codec ?? 'unknown'} | audio=${technical.audio_codec ?? 'unknown'}`
+        );
+      }
+      const details =
+        detailParts.length > 0
+          ? sanitizeDiagnosticText(detailParts.join(' | '))
+          : undefined;
+
       if (!decision.useHls && !effectiveForceHls) {
         const fallbackStart =
           currentEffectiveTime > 0
@@ -448,17 +618,57 @@ export function useHlsPlayback({
             : initialResumeSeconds && initialResumeSeconds > 0
               ? initialResumeSeconds
               : 0;
+        const { stage, target_seconds } = resolveStageAndTarget();
+        onPlaybackIssueRef.current?.({
+          severity: 'warning',
+          driver: 'HTML5 Video',
+          hls_session_id: null,
+          stage,
+          delivery_mode: 'direct',
+          position_seconds: positionSeconds,
+          target_seconds,
+          error_code: 'DIRECT_TO_HLS_FALLBACK',
+          message:
+            'Direct Play failed on HTML5 video element; falling back to HLS',
+          details,
+        });
         if (
           fallbackStart > 0 ||
           (initialResumeSeconds !== null && initialResumeSeconds !== undefined)
         ) {
           hasAppliedInitialResumeRef.current = true;
         }
-        setHlsStartTime(Math.max(0, Math.floor(fallbackStart)));
+        const effectiveFallbackStart =
+          stage === 'seek' && target_seconds !== undefined
+            ? target_seconds
+            : fallbackStart;
+        setHlsStartTime(Math.max(0, Math.floor(effectiveFallbackStart)));
         setForceHls(true);
+        return;
       }
+
+      const { stage, target_seconds } = resolveStageAndTarget();
+      onPlaybackIssueRef.current?.({
+        severity: 'error',
+        driver: 'HTML5 Video',
+        hls_session_id: activeHlsSessionRef.current?.sessionId ?? null,
+        stage,
+        delivery_mode: 'hls',
+        position_seconds: positionSeconds,
+        target_seconds,
+        error_code: 'VIDEO_ELEMENT_ERROR',
+        message: 'HTML5 video element playback error during HLS delivery',
+        details,
+      });
     },
-    [decision.useHls, effectiveForceHls, initialResumeSeconds]
+    [
+      videoRef,
+      technical,
+      decision.useHls,
+      effectiveForceHls,
+      initialResumeSeconds,
+      resolveStageAndTarget,
+    ]
   );
 
   return {

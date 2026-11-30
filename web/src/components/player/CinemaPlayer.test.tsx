@@ -82,6 +82,7 @@ describe('CinemaPlayer Component', () => {
     vi.spyOn(api, 'getAudioTracks').mockResolvedValue([]);
     vi.spyOn(api, 'getStoryboard').mockResolvedValue({ status: 'unavailable' });
     vi.spyOn(api, 'deleteHlsSession').mockResolvedValue(undefined);
+    vi.spyOn(api, 'reportPlaybackError').mockResolvedValue(undefined);
     vi.spyOn(api, 'getStreamUrl').mockReturnValue(`/api/v1/stream/${mockItemId}`);
     vi.spyOn(api, 'getSubtitleStreamUrl').mockImplementation(
       (id: number) => `/api/v1/subtitles/${id}/stream.vtt`
@@ -803,5 +804,108 @@ describe('CinemaPlayer Component', () => {
         expect.objectContaining({ startTime: 185 })
       );
     });
+  });
+
+  it('reports playback issues via api.reportPlaybackError with item metadata, deduplicates per item, and resets on itemId change', async () => {
+    const reportSpy = vi.spyOn(api, 'reportPlaybackError').mockResolvedValue(undefined);
+    vi.spyOn(api, 'createPlaybackSession').mockImplementation(async (id) => ({
+      session_id: `sess-${id}`,
+      media_item_id: id,
+      duration_seconds: 3600,
+      resume_position_seconds: 0,
+    }));
+    vi.spyOn(api, 'getItemDetails').mockImplementation(async (id) => ({
+      card: {
+        id,
+        title: id === 10 ? 'Blade Runner 2049' : 'Dune: Part Two',
+        media_type: 'movie',
+      },
+      genres: ['Sci-Fi'],
+      duration_seconds: 3600,
+      technical: {
+        duration_seconds: 3600,
+        container: 'mp4',
+        video_codec: 'h264',
+        audio_codec: 'aac',
+      },
+      stream_url: `/api/v1/stream/${id}`,
+    }));
+
+    const { rerender } = render(<CinemaPlayer itemId={10} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
+      expect(api.createPlaybackSession).toHaveBeenCalledWith(10);
+    });
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'currentTime', { value: 33, writable: true });
+
+    // First error triggers DIRECT_TO_HLS_FALLBACK
+    act(() => {
+      fireEvent.error(video);
+    });
+
+    await waitFor(() => {
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(reportSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        client_name: 'Web',
+        driver: 'HTML5 Video',
+        media_item_id: 10,
+        media_title: 'Blade Runner 2049',
+        session_id: 'sess-10',
+        error_code: 'DIRECT_TO_HLS_FALLBACK',
+        severity: 'warning',
+        delivery_mode: 'direct',
+      })
+    );
+
+    // Subsequent identical HLS video element errors at the same stage are deduplicated per item
+    act(() => {
+      fireEvent.error(video);
+      fireEvent.error(video);
+    });
+
+    expect(reportSpy).toHaveBeenCalledTimes(2);
+    expect(reportSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        client_name: 'Web',
+        media_item_id: 10,
+        error_code: 'VIDEO_ELEMENT_ERROR',
+        severity: 'error',
+        delivery_mode: 'hls',
+      })
+    );
+
+    // Switching to itemId=20 clears deduplication set so a fallback on item 20 is reported
+    rerender(<CinemaPlayer itemId={20} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Dune: Part Two')).toBeInTheDocument();
+      expect(api.createPlaybackSession).toHaveBeenCalledWith(20);
+    });
+
+    act(() => {
+      fireEvent.error(video);
+    });
+
+    await waitFor(() => {
+      expect(reportSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(reportSpy).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        client_name: 'Web',
+        media_item_id: 20,
+        media_title: 'Dune: Part Two',
+        session_id: 'sess-20',
+        error_code: 'DIRECT_TO_HLS_FALLBACK',
+        severity: 'warning',
+      })
+    );
   });
 });

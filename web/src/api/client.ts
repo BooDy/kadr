@@ -25,6 +25,9 @@ import type {
   LibraryFolderResponse,
   MetadataSettings,
   OnlineSubtitleSearchResponse,
+  PlaybackErrorRecord,
+  PlaybackErrorReport,
+  PlaybackErrorsQueryParams,
   PlaybackSessionResponse,
   PlaybackState,
   PlaylistDetail,
@@ -80,6 +83,10 @@ export class ApiError extends Error {
 export const TOKEN_STORAGE_KEY = 'kadr_token';
 export const USER_STORAGE_KEY = 'kadr_user';
 export const UNLOCKED_LIBRARIES_STORAGE_KEY = 'kadr_unlocked_libraries';
+
+export function sanitizeDiagnosticText(input: string): string {
+  return input.replace(/((?:unlock_)?token|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
+}
 
 const AUTO_ENRICH_MEDIA_TYPES = new Set(['movie', 'show', 'anime']);
 const AUTO_ENRICH_BATCH_CHUNK_SIZE = 24;
@@ -870,6 +877,47 @@ export class ApiClient {
   // System Telemetry
   public async getTelemetry(): Promise<TelemetrySnapshot> {
     return this.request<TelemetrySnapshot>('/api/v1/system/telemetry');
+  }
+
+  public async reportPlaybackError(report: PlaybackErrorReport): Promise<void> {
+    try {
+      const token = this.getToken();
+      if (!token || typeof fetch !== 'function') return;
+      const sanitized: PlaybackErrorReport = {
+        ...report,
+        message: sanitizeDiagnosticText(report.message),
+        details: report.details ? sanitizeDiagnosticText(report.details) : undefined,
+      };
+      await fetch(`${this.baseUrl}/api/v1/playback/errors`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(sanitized),
+      });
+    } catch {
+      // Never disrupt playback on telemetry network failure
+    }
+  }
+
+  public async getPlaybackErrors(
+    params?: PlaybackErrorsQueryParams
+  ): Promise<{ items: PlaybackErrorRecord[] }> {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.severity) query.set('severity', params.severity);
+    if (params?.source) query.set('source', params.source);
+    const qs = query.toString();
+    return this.request<{ items: PlaybackErrorRecord[] }>(
+      `/api/v1/system/playback-errors${qs ? `?${qs}` : ''}`
+    );
+  }
+
+  public async clearPlaybackErrors(): Promise<{ deleted: number }> {
+    return this.request<{ deleted: number }>('/api/v1/system/playback-errors', {
+      method: 'DELETE',
+    });
   }
 
   // Libraries Management

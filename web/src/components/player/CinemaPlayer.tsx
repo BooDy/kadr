@@ -7,7 +7,11 @@ import type {
   ItemDetailsPayload,
   PlaylistItemView,
 } from '../../types';
-import { useHlsPlayback, syncCueOffsets } from '../../player/useHlsPlayback';
+import {
+  useHlsPlayback,
+  syncCueOffsets,
+  type WebPlaybackIssue,
+} from '../../player/useHlsPlayback';
 import { useStoryboard } from '../../player/useStoryboard';
 import { PlayerControls, formatPlaybackTime } from './PlayerControls';
 
@@ -60,11 +64,35 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   const isAudioMenuOpenRef = useRef(false);
   const isSubtitlesMenuOpenRef = useRef(false);
   const isQueueMenuOpenRef = useRef(false);
+  const reportedIssueKeysRef = useRef<Set<string>>(new Set());
+  const reportedIssueItemIdRef = useRef<number>(itemId);
 
   const defaultAudioTrackIndex =
     audioTracks.find((t) => t.is_default)?.audio_index ?? 0;
   const knownDurationSeconds =
     itemDetails?.duration_seconds || itemDetails?.technical?.duration_seconds;
+
+  const handlePlaybackIssue = useCallback(
+    (issue: WebPlaybackIssue) => {
+      if (reportedIssueItemIdRef.current !== itemId) {
+        reportedIssueItemIdRef.current = itemId;
+        reportedIssueKeysRef.current.clear();
+      }
+      const dedupKey = `${issue.error_code}:${issue.stage}:${issue.delivery_mode}:${issue.target_seconds ?? ''}`;
+      if (reportedIssueKeysRef.current.has(dedupKey)) {
+        return;
+      }
+      reportedIssueKeysRef.current.add(dedupKey);
+      void api.reportPlaybackError({
+        ...issue,
+        client_name: 'Web',
+        media_item_id: itemId,
+        media_title: itemDetails?.card?.title,
+        session_id: sessionIdRef.current,
+      });
+    },
+    [itemId, itemDetails?.card?.title]
+  );
 
   const {
     isUsingHls,
@@ -83,6 +111,7 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
     knownDurationSeconds,
     initialResumeSeconds,
     defaultAudioTrackIndex,
+    onPlaybackIssue: handlePlaybackIssue,
   });
 
   const getEffectiveCurrentTimeRef = useRef(getEffectiveCurrentTime);
@@ -191,6 +220,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
 
   // Reset per-item playback refs and state whenever itemId changes
   useEffect(() => {
+    reportedIssueItemIdRef.current = itemId;
+    reportedIssueKeysRef.current.clear();
     isMetadataLoadedRef.current = false;
     hasSeekedResumeRef.current = false;
     resumePositionRef.current = null;

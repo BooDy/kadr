@@ -389,6 +389,56 @@ export interface HlsUrlOptions {
 }
 
 // Telemetry & Events
+export type PlaybackErrorSeverity = 'error' | 'warning';
+export type PlaybackErrorSource = 'client' | 'server';
+export type PlaybackErrorStage = 'start' | 'seek' | 'midstream';
+export type PlaybackDeliveryMode = 'direct' | 'hls';
+
+export interface PlaybackErrorRecord {
+  id: number;
+  created_at: number;
+  severity: PlaybackErrorSeverity;
+  source: PlaybackErrorSource;
+  client_name?: string;
+  driver?: string;
+  user_id?: string;
+  username?: string;
+  media_item_id?: number;
+  media_title?: string;
+  session_id?: string;
+  hls_session_id?: string;
+  stage: PlaybackErrorStage;
+  delivery_mode: PlaybackDeliveryMode;
+  position_seconds?: number;
+  target_seconds?: number;
+  error_code: string;
+  message: string;
+  details?: string;
+}
+
+export interface PlaybackErrorReport {
+  severity?: PlaybackErrorSeverity;
+  client_name?: string;
+  driver?: string;
+  media_item_id?: number;
+  media_title?: string;
+  session_id?: string | null;
+  hls_session_id?: string | null;
+  stage?: PlaybackErrorStage;
+  delivery_mode?: PlaybackDeliveryMode;
+  position_seconds?: number;
+  target_seconds?: number;
+  error_code: string;
+  message: string;
+  details?: string;
+}
+
+export interface PlaybackErrorsQueryParams {
+  limit?: number;
+  severity?: PlaybackErrorSeverity;
+  source?: PlaybackErrorSource;
+}
+
 export interface TelemetrySnapshot {
   active_sessions_count: number;
   rss_memory_bytes: number;
@@ -439,6 +489,14 @@ export type SystemEvent =
       payload: TelemetrySnapshot;
     }
   | {
+      type: 'plugin:error';
+      payload: {
+        plugin_id: string;
+        message: string;
+        timestamp: number;
+      };
+    }
+  | {
       type: 'playlist:updated';
       payload: {
         playlist_id: string;
@@ -455,6 +513,10 @@ export type SystemEvent =
         is_favorite: boolean;
         timestamp: number;
       };
+    }
+  | {
+      type: 'playback:error';
+      payload: PlaybackErrorRecord;
     };
 
 // Filesystem Browsing Types
