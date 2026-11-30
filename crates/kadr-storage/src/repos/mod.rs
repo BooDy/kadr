@@ -3,6 +3,7 @@ pub mod filter_compiler;
 pub mod layout_override_repo;
 pub mod library_repo;
 pub mod media_item_repo;
+pub mod playback_error_repo;
 pub mod playback_repo;
 pub mod playlist_repo;
 pub mod plugin_repo;
@@ -19,6 +20,7 @@ pub use layout_override_repo::{
 };
 pub use library_repo::{LibraryRepo, LibraryRepository};
 pub use media_item_repo::{MediaItemRepo, MediaItemRepository};
+pub use playback_error_repo::PlaybackErrorRepository;
 pub use playback_repo::PlaybackRepository;
 pub use playlist_repo::PlaylistRepository;
 pub use plugin_repo::PluginRepository;

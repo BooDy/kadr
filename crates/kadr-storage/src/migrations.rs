@@ -20,6 +20,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/014_filter_ast_indexes.sql")),
         M::up(include_str!("migrations/015_user_favorites.sql")),
         M::up(include_str!("migrations/016_scoped_layouts.sql")),
+        M::up(include_str!("migrations/017_playback_errors.sql")),
     ])
 }
 
