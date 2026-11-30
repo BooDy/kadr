@@ -220,7 +220,7 @@ pub enum SystemEvent {
         timestamp: i64,
     },
     #[serde(rename = "playback:error")]
-    PlaybackError(PlaybackErrorRecord),
+    PlaybackError(Box<PlaybackErrorRecord>),
 }
 
 impl SystemEvent {
@@ -267,14 +267,14 @@ mod playback_error_event_tests {
             details: Some("video=hevc".to_string()),
         };
 
-        let event = SystemEvent::PlaybackError(rec.clone());
+        let event = SystemEvent::PlaybackError(Box::new(rec.clone()));
         assert_eq!(event.event_type(), "playback:error");
 
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"type\":\"playback:error\""));
         assert!(!json.contains("hls_session_id"));
         let roundtrip: SystemEvent = serde_json::from_str(&json).unwrap();
-        assert_eq!(roundtrip, SystemEvent::PlaybackError(rec));
+        assert_eq!(roundtrip, SystemEvent::PlaybackError(Box::new(rec)));
     }
 
     #[test]

@@ -272,10 +272,22 @@ pub async fn master_playlist(
         Err(err) => {
             tracing::error!("Failed to create HLS transcode session: {err}");
             let err_msg = format!("Transcoding failed: {err}");
-            let (code, details) = match &err {
-                HlsError::ProcessSpawn(e) => ("FFMPEG_SPAWN_FAILED", Some(e.to_string())),
-                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
-                other => ("HLS_SESSION_ERROR", Some(other.to_string())),
+            let (code, summary_msg, details) = match &err {
+                HlsError::ProcessSpawn(e) => (
+                    "FFMPEG_SPAWN_FAILED",
+                    err_msg.as_str(),
+                    Some(e.to_string()),
+                ),
+                HlsError::ProcessExited(stderr) => (
+                    "FFMPEG_EXITED",
+                    "Transcoding failed: FFmpeg process exited prematurely",
+                    Some(stderr.clone()),
+                ),
+                other => (
+                    "HLS_SESSION_ERROR",
+                    err_msg.as_str(),
+                    Some(other.to_string()),
+                ),
             };
             record_hls_issue(
                 &error_service,
@@ -286,7 +298,7 @@ pub async fn master_playlist(
                 target_seconds,
                 PlaybackErrorSeverity::Error,
                 code,
-                &err_msg,
+                summary_msg,
                 details,
             )
             .await;
@@ -325,9 +337,17 @@ pub async fn master_playlist(
         Err(err) => {
             tracing::error!("Failed waiting for playlist: {err}");
             let err_msg = format!("Transcoding failed: {err}");
-            let (code, details) = match &err {
-                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
-                other => ("HLS_PLAYLIST_ERROR", Some(other.to_string())),
+            let (code, summary_msg, details) = match &err {
+                HlsError::ProcessExited(stderr) => (
+                    "FFMPEG_EXITED",
+                    "Transcoding failed: FFmpeg process exited prematurely",
+                    Some(stderr.clone()),
+                ),
+                other => (
+                    "HLS_PLAYLIST_ERROR",
+                    err_msg.as_str(),
+                    Some(other.to_string()),
+                ),
             };
             record_hls_issue(
                 &error_service,
@@ -338,7 +358,7 @@ pub async fn master_playlist(
                 target_seconds,
                 PlaybackErrorSeverity::Error,
                 code,
-                &err_msg,
+                summary_msg,
                 details,
             )
             .await;
@@ -536,9 +556,17 @@ pub async fn stream_segment(
         Err(err) => {
             tracing::error!("Failed waiting for segment {seq}: {err}");
             let err_msg = format!("Transcoding failed: {err}");
-            let (code, details) = match &err {
-                HlsError::ProcessExited(stderr) => ("FFMPEG_EXITED", Some(stderr.clone())),
-                other => ("HLS_SEGMENT_ERROR", Some(other.to_string())),
+            let (code, summary_msg, details) = match &err {
+                HlsError::ProcessExited(stderr) => (
+                    "FFMPEG_EXITED",
+                    "Transcoding failed: FFmpeg process exited prematurely",
+                    Some(stderr.clone()),
+                ),
+                other => (
+                    "HLS_SEGMENT_ERROR",
+                    err_msg.as_str(),
+                    Some(other.to_string()),
+                ),
             };
             record_hls_issue(
                 &error_service,
@@ -549,7 +577,7 @@ pub async fn stream_segment(
                 target_seconds,
                 PlaybackErrorSeverity::Error,
                 code,
-                &err_msg,
+                summary_msg,
                 details,
             )
             .await;
@@ -855,7 +883,7 @@ mod tests {
             stderr_guard.extend_from_slice(b"Invalid NAL unit size in packet");
         }
         {
-            let child = tokio::process::Command::new("/bin/false").spawn().unwrap();
+            let child = tokio::process::Command::new("false").spawn().unwrap();
             let mut child_guard = session.child_process.lock().await;
             *child_guard = Some(child);
         }
@@ -879,6 +907,10 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         let err = &recorded[0];
         assert_eq!(err.error_code, "FFMPEG_EXITED");
+        assert_eq!(
+            err.message,
+            "Transcoding failed: FFmpeg process exited prematurely"
+        );
         assert_eq!(err.severity, PlaybackErrorSeverity::Error);
         assert_eq!(err.source, PlaybackErrorSource::Server);
         assert_eq!(err.driver.as_deref(), Some("ffmpeg"));

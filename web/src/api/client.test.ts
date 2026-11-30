@@ -1478,13 +1478,13 @@ describe('Playback Error Telemetry & Admin API', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked parameters', () => {
+  it('sanitizeDiagnosticText redacts token, unlock_token, unlock_tokens, and unlocked parameters', () => {
     expect(
       sanitizeDiagnosticText(
-        'failed src=/api/v1/stream/1?token=jwt123&unlock_token=ul456&unlocked=lib789 status=500'
+        'failed src=/api/v1/stream/1?token=jwt123&unlock_token=ul456&unlock_tokens=ul789,ul012&unlocked=lib789 status=500'
       )
     ).toBe(
-      'failed src=/api/v1/stream/1?token=[REDACTED]&unlock_token=[REDACTED]&unlocked=[REDACTED] status=500'
+      'failed src=/api/v1/stream/1?token=[REDACTED]&unlock_token=[REDACTED]&unlock_tokens=[REDACTED]&unlocked=[REDACTED] status=500'
     );
   });
 

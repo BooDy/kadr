@@ -85,7 +85,7 @@ export const USER_STORAGE_KEY = 'kadr_user';
 export const UNLOCKED_LIBRARIES_STORAGE_KEY = 'kadr_unlocked_libraries';
 
 export function sanitizeDiagnosticText(input: string): string {
-  return input.replace(/((?:unlock_)?token|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
+  return input.replace(/((?:unlock_)?tokens?|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
 }
 
 const AUTO_ENRICH_MEDIA_TYPES = new Set(['movie', 'show', 'anime']);

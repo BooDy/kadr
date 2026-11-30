@@ -41,13 +41,25 @@ pub fn truncate_chars(input: &str, max_chars: usize) -> String {
 }
 
 pub fn redact_query_tokens(input: &str) -> String {
+    const CANDIDATES: [&str; 5] = [
+        "unlock_tokens=",
+        "unlock_token=",
+        "tokens=",
+        "token=",
+        "unlocked=",
+    ];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     loop {
-        let candidates = ["unlock_token=", "token=", "unlocked="];
-        let earliest = candidates
+        let bytes = rest.as_bytes();
+        let earliest = CANDIDATES
             .iter()
-            .filter_map(|pat| rest.find(pat).map(|idx| (idx, *pat)))
+            .filter_map(|pat| {
+                bytes
+                    .windows(pat.len())
+                    .position(|w| w.eq_ignore_ascii_case(pat.as_bytes()))
+                    .map(|idx| (idx, *pat))
+            })
             .min_by_key(|(idx, pat)| (*idx, std::cmp::Reverse(pat.len())));
         let Some((idx, pat)) = earliest else {
             break;
@@ -234,7 +246,7 @@ impl PlaybackErrorService {
         {
             Ok(record) => {
                 self.event_bus
-                    .publish(SystemEvent::PlaybackError(record.clone()));
+                    .publish(SystemEvent::PlaybackError(Box::new(record.clone())));
                 Some(record)
             }
             Err(err) => {
@@ -435,6 +447,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn redact_query_tokens_handles_mixed_case_and_multibyte_utf8_prefixes() {
+        let raw = "فشل التشغيل 🎬🔥 /api/v1/stream/42?TOKEN=secret_jwt&Unlock_Tokens=ut_1,ut_2&UNLOCK_TOKEN=ut_single&UnLoCkEd=priv_lib&audio=1 — خطأ";
+        let scrubbed = redact_query_tokens(raw);
+        assert_eq!(
+            scrubbed,
+            "فشل التشغيل 🎬🔥 /api/v1/stream/42?TOKEN=[REDACTED]&Unlock_Tokens=[REDACTED]&UNLOCK_TOKEN=[REDACTED]&UnLoCkEd=[REDACTED]&audio=1 — خطأ"
+        );
+        assert!(!scrubbed.contains("secret_jwt"));
+        assert!(!scrubbed.contains("ut_1"));
+        assert!(!scrubbed.contains("ut_single"));
+        assert!(!scrubbed.contains("priv_lib"));
+    }
+
     #[tokio::test]
     async fn record_resolves_media_metadata_publishes_event_and_deduplicates() {
         let pool = create_in_memory_pool().unwrap();
@@ -542,7 +568,10 @@ mod tests {
         assert!(!details.contains("priv_lib"));
 
         let published = rx.try_recv().expect("SSE event should be published");
-        assert_eq!(published, SystemEvent::PlaybackError(recorded.clone()));
+        assert_eq!(
+            published,
+            SystemEvent::PlaybackError(Box::new(recorded.clone()))
+        );
 
         // Immediate identical call within 5s window should be deduplicated
         let duplicate = service.record(entry.clone()).await;

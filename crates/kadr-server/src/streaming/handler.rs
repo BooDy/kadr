@@ -78,7 +78,7 @@ async fn record_stream_issue(
             severity,
             source: PlaybackErrorSource::Server,
             client_name: None,
-            driver: None,
+            driver: Some("direct-stream".to_string()),
             user_id: auth_user.as_ref().map(|u| u.id.clone()),
             username: auth_user.as_ref().map(|u| u.username.clone()),
             media_item_id: item.id,
@@ -450,6 +450,7 @@ mod tests {
         assert_eq!(err.error_code, "STREAM_FILE_MISSING");
         assert_eq!(err.severity, PlaybackErrorSeverity::Error);
         assert_eq!(err.source, PlaybackErrorSource::Server);
+        assert_eq!(err.driver.as_deref(), Some("direct-stream"));
         assert_eq!(err.stage, PlaybackErrorStage::Seek);
         assert_eq!(err.delivery_mode, PlaybackDeliveryMode::Direct);
         assert_eq!(err.media_item_id, Some(item_id));
@@ -486,6 +487,7 @@ mod tests {
         assert_eq!(err.error_code, "STREAM_RANGE_UNSATISFIABLE");
         assert_eq!(err.severity, PlaybackErrorSeverity::Warning);
         assert_eq!(err.source, PlaybackErrorSource::Server);
+        assert_eq!(err.driver.as_deref(), Some("direct-stream"));
         assert_eq!(err.stage, PlaybackErrorStage::Seek);
         assert_eq!(err.delivery_mode, PlaybackDeliveryMode::Direct);
         assert_eq!(err.media_item_id, Some(item_id));
