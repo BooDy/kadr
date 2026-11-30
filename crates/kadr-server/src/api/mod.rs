@@ -38,7 +38,8 @@ use axum::{
 };
 use kadr_storage::repos::{
     FavoritesRepository, LayoutOverrideRepository, LibraryRepository, MediaItemRepository,
-    PlaybackRepository, PlaylistRepository, SearchRepository, SubtitleRepository, UserRepository,
+    PlaybackErrorRepository, PlaybackRepository, PlaylistRepository, SearchRepository,
+    SubtitleRepository, UserRepository,
 };
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
@@ -112,6 +113,12 @@ pub fn create_router_with_ingest(
         config.clone(),
     ));
     let audio_probe_service = Arc::new(audio_routes::AudioProbeService::new());
+    let playback_error_repo = PlaybackErrorRepository::new(media_repo.pool().clone());
+    let playback_error_service = Arc::new(crate::playback::PlaybackErrorService::new(
+        playback_error_repo,
+        media_repo.clone(),
+        event_bus.clone(),
+    ));
 
     let router = Router::new()
         .merge(hls_routes::hls_routes())
@@ -164,6 +171,10 @@ pub fn create_router_with_ingest(
         .route(
             "/api/v1/playback/continue-watching",
             get(playback::list_continue_watching),
+        )
+        .route(
+            "/api/v1/playback/errors",
+            post(crate::playback::report_client_playback_error),
         )
         // Screen, Widget AST & Item Details routes
         .route(
@@ -236,6 +247,11 @@ pub fn create_router_with_ingest(
             "/api/v1/system/telemetry",
             get(events_routes::get_telemetry),
         )
+        .route(
+            "/api/v1/system/playback-errors",
+            get(crate::playback::list_playback_errors)
+                .delete(crate::playback::clear_playback_errors),
+        )
         // System configuration and fs routes
         .route("/api/v1/system/config", get(config_routes::get_config))
         .route("/api/v1/system/config", put(config_routes::update_config))
@@ -306,6 +322,7 @@ pub fn create_router_with_ingest(
                 let default_ps = plugin_service.clone();
                 let default_meta = metadata_service.clone();
                 let default_audio_probe = audio_probe_service.clone();
+                let default_playback_errors = playback_error_service.clone();
                 async move {
                     if req
                         .extensions()
@@ -341,6 +358,13 @@ pub fn create_router_with_ingest(
                         .is_none()
                     {
                         req.extensions_mut().insert(default_audio_probe);
+                    }
+                    if req
+                        .extensions()
+                        .get::<Arc<crate::playback::PlaybackErrorService>>()
+                        .is_none()
+                    {
+                        req.extensions_mut().insert(default_playback_errors);
                     }
                     next.run(req).await
                 }
