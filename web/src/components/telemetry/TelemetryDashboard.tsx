@@ -1,10 +1,14 @@
 import { useState, useEffect, useCallback, type FC } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Database,
   Radio,
   RefreshCw,
+  Trash2,
   Users,
   Clock,
   Layers,
@@ -13,7 +17,12 @@ import {
   Loader2,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { TelemetrySnapshot, SystemEvent } from '../../types';
+import type {
+  TelemetrySnapshot,
+  SystemEvent,
+  PlaybackErrorRecord,
+  PlaybackErrorSeverity,
+} from '../../types';
 
 export interface FeedEventItem {
   id: string;
@@ -47,9 +56,37 @@ export function formatTimestamp(ts: number): string {
   });
 }
 
+export function formatPlaybackTime(seconds?: number): string {
+  if (seconds === undefined || seconds === null || !isFinite(seconds) || seconds < 0) {
+    return '';
+  }
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) {
+    return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+function formatPositionRange(pos?: number, target?: number): string | null {
+  const posStr = formatPlaybackTime(pos);
+  const targetStr = formatPlaybackTime(target);
+  if (posStr && targetStr) return `${posStr} → ${targetStr}`;
+  if (posStr) return `@ ${posStr}`;
+  if (targetStr) return `→ ${targetStr}`;
+  return null;
+}
+
 export const TelemetryDashboard: FC = () => {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [events, setEvents] = useState<FeedEventItem[]>([]);
+  const [playbackErrors, setPlaybackErrors] = useState<PlaybackErrorRecord[]>([]);
+  const [severityFilter, setSeverityFilter] = useState<'all' | PlaybackErrorSeverity>('all');
+  const [expandedErrorIds, setExpandedErrorIds] = useState<Set<number>>(new Set());
+  const [isClearingErrors, setIsClearingErrors] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'Connected' | 'Reconnecting'>('Reconnecting');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
@@ -68,10 +105,48 @@ export const TelemetryDashboard: FC = () => {
     }
   }, []);
 
+  const fetchPlaybackErrors = useCallback(async () => {
+    try {
+      const res = await api.getPlaybackErrors({ limit: 100 });
+      if (res && Array.isArray(res.items)) {
+        setPlaybackErrors(res.items);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const handleClearPlaybackErrors = async () => {
+    if (isClearingErrors || playbackErrors.length === 0) return;
+    setIsClearingErrors(true);
+    try {
+      await api.clearPlaybackErrors();
+      setPlaybackErrors([]);
+      setExpandedErrorIds(new Set());
+    } catch {
+      /* ignore */
+    } finally {
+      setIsClearingErrors(false);
+    }
+  };
+
+  const toggleErrorDetails = (id: number) => {
+    setExpandedErrorIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
   // Initial fetch on mount
   useEffect(() => {
     fetchTelemetry();
-  }, [fetchTelemetry]);
+    fetchPlaybackErrors();
+  }, [fetchTelemetry, fetchPlaybackErrors]);
 
   // Connect to SSE stream /api/v1/events
   useEffect(() => {
@@ -118,6 +193,15 @@ export const TelemetryDashboard: FC = () => {
             setLastRefreshedAt(Date.now());
           }
         }
+
+        if (parsedEvent.type === 'playback:error') {
+          const rec = parsedEvent.payload;
+          if (rec && typeof rec.id === 'number') {
+            setPlaybackErrors((prev) =>
+              [rec, ...prev.filter((x) => x.id !== rec.id)].slice(0, 100)
+            );
+          }
+        }
       } catch {
         // Ignore unparseable frames
       }
@@ -132,6 +216,7 @@ export const TelemetryDashboard: FC = () => {
       'favorite:updated',
       'playlist:updated',
       'plugin:error',
+      'playback:error',
     ];
 
     eventNames.forEach((name) => {
@@ -191,6 +276,13 @@ export const TelemetryDashboard: FC = () => {
             layout:changed
           </span>
         );
+      case 'playback:error':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cta/15 text-cta border border-cta/30">
+            <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+            playback:error
+          </span>
+        );
       default:
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-panel text-muted border border-border-subtle">
@@ -232,6 +324,14 @@ export const TelemetryDashboard: FC = () => {
             Screen <strong className="text-text-main font-mono">{event.payload.screen_id}</strong> layout changed
           </span>
         );
+      case 'playback:error': {
+        const payload = event.payload;
+        return (
+          <span className="text-muted text-xs">
+            {`${payload.severity.toUpperCase()} • ${payload.error_code} • ${payload.media_title || `#${payload.media_item_id ?? '?'}`} (${payload.stage})`}
+          </span>
+        );
+      }
       default:
         return (
           <span className="text-muted font-mono text-xs truncate">
@@ -276,7 +376,10 @@ export const TelemetryDashboard: FC = () => {
 
           {/* Refresh Metrics Button */}
           <button
-            onClick={() => fetchTelemetry()}
+            onClick={() => {
+              fetchTelemetry();
+              fetchPlaybackErrors();
+            }}
             disabled={isRefreshing}
             className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-panel hover:bg-panel-hover text-text-main border border-border-subtle text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
           >
@@ -376,6 +479,193 @@ export const TelemetryDashboard: FC = () => {
             <p className="text-[11px] text-muted">Concurrent client streams</p>
           </div>
         </div>
+      </div>
+
+      {/* Playback Diagnostics Panel */}
+      <div className="bg-panel border border-border-subtle rounded-xl p-6 space-y-4 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-border-subtle pb-4">
+          <div className="flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-cta/15 border border-cta/30 flex items-center justify-center text-cta">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-text-main tracking-tight">
+                Playback Diagnostics
+              </h3>
+              <p className="text-xs text-muted">
+                Client &amp; server transcode, seek, and codec fallback logs
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const errorCount = playbackErrors.filter((e) => e.severity === 'error').length;
+              const warningCount = playbackErrors.filter((e) => e.severity === 'warning').length;
+              const filterTabs: Array<{
+                key: 'all' | PlaybackErrorSeverity;
+                label: string;
+                count: number;
+                testId: string;
+              }> = [
+                { key: 'all', label: 'All', count: playbackErrors.length, testId: 'playback-filter-all' },
+                { key: 'error', label: 'Errors', count: errorCount, testId: 'playback-filter-error' },
+                { key: 'warning', label: 'Warnings', count: warningCount, testId: 'playback-filter-warning' },
+              ];
+              return (
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-canvas border border-border-subtle">
+                  {filterTabs.map((tab) => {
+                    const active = severityFilter === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        data-testid={tab.testId}
+                        aria-pressed={active}
+                        onClick={() => setSeverityFilter(tab.key)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-highlight ${
+                          active
+                            ? 'bg-panel text-text-main border border-border-subtle shadow-sm'
+                            : 'text-muted hover:text-text-main'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-canvas/80 font-mono text-[11px]">
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+            <button
+              type="button"
+              data-testid="clear-playback-errors-btn"
+              disabled={playbackErrors.length === 0 || isClearingErrors}
+              onClick={handleClearPlaybackErrors}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-canvas hover:bg-panel-hover text-text-main border border-border-subtle text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-highlight"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-cta" aria-hidden="true" />
+              <span>Clear Logs</span>
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const filteredErrors =
+            severityFilter === 'all'
+              ? playbackErrors
+              : playbackErrors.filter((e) => e.severity === severityFilter);
+
+          if (filteredErrors.length === 0) {
+            return (
+              <div className="py-10 flex flex-col items-center justify-center text-muted space-y-1.5">
+                <p className="text-xs">No playback errors or fallbacks recorded.</p>
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+              {filteredErrors.map((item) => {
+                const isExpanded = expandedErrorIds.has(item.id);
+                const posRange = formatPositionRange(item.position_seconds, item.target_seconds);
+                const originParts = [
+                  item.client_name || 'Server',
+                  item.driver,
+                  item.username,
+                ].filter(Boolean);
+
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`playback-error-row-${item.id}`}
+                    className="p-3.5 rounded-xl bg-canvas/80 border border-border-subtle hover:bg-panel-hover/60 transition-colors space-y-2"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tracking-wide border ${
+                            item.severity === 'error'
+                              ? 'bg-cta/15 text-cta border-cta/30'
+                              : 'bg-highlight/15 text-highlight border-highlight/30'
+                          }`}
+                        >
+                          {item.severity.toUpperCase()}
+                        </span>
+
+                        <span className="font-mono text-xs font-semibold text-text-main">
+                          {item.error_code}
+                        </span>
+
+                        {(item.media_title || item.media_item_id !== undefined) && (
+                          <span className="inline-flex items-center gap-1 text-xs">
+                            {item.media_title && (
+                              <span className="font-medium text-text-main">{item.media_title}</span>
+                            )}
+                            {item.media_item_id !== undefined && (
+                              <span className="font-mono text-muted">#{item.media_item_id}</span>
+                            )}
+                          </span>
+                        )}
+
+                        <span className="px-2 py-0.5 rounded-md bg-panel border border-border-subtle font-mono text-[11px] text-muted">
+                          {`${item.stage} • ${item.delivery_mode}`}
+                        </span>
+
+                        {posRange && (
+                          <span className="font-mono text-xs text-text-main">
+                            {posRange}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-xs text-muted font-mono self-end sm:self-auto shrink-0">
+                        <span>{originParts.join(' • ')}</span>
+                        <span>&bull;</span>
+                        <span>{formatTimestamp(item.created_at)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-xs text-text-main/90 break-words">{item.message}</p>
+
+                      {item.details && (
+                        <button
+                          type="button"
+                          data-testid={`toggle-error-details-${item.id}`}
+                          aria-expanded={isExpanded}
+                          aria-controls={`playback-error-details-${item.id}`}
+                          onClick={() => toggleErrorDetails(item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-panel hover:bg-panel-hover text-xs font-semibold text-text-main border border-border-subtle transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-highlight"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+                          )}
+                          <span>Details</span>
+                          <span className="sr-only">{` for ${item.error_code} #${item.id}`}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {isExpanded && item.details && (
+                      <pre
+                        id={`playback-error-details-${item.id}`}
+                        className="mt-2 p-3 rounded-lg bg-canvas border border-border-subtle font-mono text-[11px] leading-relaxed text-text-main/90 whitespace-pre-wrap break-words overflow-x-auto max-h-64 overflow-y-auto"
+                      >
+                        {item.details}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Live Event Feed (/api/v1/events) */}

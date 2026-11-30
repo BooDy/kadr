@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { TelemetryDashboard } from './TelemetryDashboard';
 import { api } from '../../api/client';
-import type { TelemetrySnapshot } from '../../types';
+import type { PlaybackErrorRecord, TelemetrySnapshot } from '../../types';
 
 // Mock EventSource implementation for Vitest
 class MockEventSource {
@@ -279,5 +279,253 @@ describe('TelemetryDashboard Component', () => {
     unmount();
 
     expect(es.closed).toBe(true);
+  });
+
+  it('loads initial playback errors and renders severity badges, media title, stage/delivery, and position/target', async () => {
+    const sampleErrors: PlaybackErrorRecord[] = [
+      {
+        id: 10,
+        created_at: 1_700_000_100,
+        severity: 'warning',
+        source: 'client',
+        client_name: 'Kadr Web',
+        driver: 'html5',
+        username: 'alice',
+        media_item_id: 42,
+        media_title: 'Inception',
+        stage: 'seek',
+        delivery_mode: 'direct',
+        position_seconds: 120,
+        target_seconds: 1800,
+        error_code: 'SEEK_FALLBACK_HLS',
+        message: 'Direct seek stalled; switching to HLS',
+      },
+      {
+        id: 11,
+        created_at: 1_700_000_200,
+        severity: 'error',
+        source: 'server',
+        media_item_id: 99,
+        media_title: 'Interstellar',
+        stage: 'start',
+        delivery_mode: 'hls',
+        position_seconds: 0,
+        error_code: 'FFMPEG_TRANSCODE_FAILED',
+        message: 'FFmpeg exited with code 1',
+        details: 'ffmpeg stderr: Unknown encoder libx264\nStream #0:0: Video: hevc',
+      },
+    ];
+    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+
+    render(<TelemetryDashboard />);
+
+    await waitFor(() => {
+      expect(api.getPlaybackErrors).toHaveBeenCalledWith({ limit: 100 });
+    });
+
+    expect(screen.getByText('Playback Diagnostics')).toBeDefined();
+    expect(screen.getByText('WARNING')).toBeDefined();
+    expect(screen.getByText('ERROR')).toBeDefined();
+    expect(screen.getByText('Inception')).toBeDefined();
+    expect(screen.getByText(/#42/)).toBeDefined();
+    expect(screen.getByText('seek • direct')).toBeDefined();
+    expect(screen.getByText('02:00 → 30:00')).toBeDefined();
+    expect(screen.getByText('SEEK_FALLBACK_HLS')).toBeDefined();
+    expect(screen.getByText('FFMPEG_TRANSCODE_FAILED')).toBeDefined();
+    expect(screen.getByText(/Kadr Web/)).toBeDefined();
+    expect(screen.getByText(/alice/)).toBeDefined();
+  });
+
+  it('filters diagnostic rows by Warnings, Errors, and All tabs with accurate badge counts', async () => {
+    const sampleErrors: PlaybackErrorRecord[] = [
+      {
+        id: 10,
+        created_at: 1_700_000_100,
+        severity: 'warning',
+        source: 'client',
+        client_name: 'Kadr Web',
+        media_item_id: 42,
+        media_title: 'Inception',
+        stage: 'seek',
+        delivery_mode: 'direct',
+        position_seconds: 120,
+        target_seconds: 1800,
+        error_code: 'SEEK_FALLBACK_HLS',
+        message: 'Direct seek stalled; switching to HLS',
+      },
+      {
+        id: 11,
+        created_at: 1_700_000_200,
+        severity: 'error',
+        source: 'server',
+        media_item_id: 99,
+        media_title: 'Interstellar',
+        stage: 'start',
+        delivery_mode: 'hls',
+        error_code: 'FFMPEG_TRANSCODE_FAILED',
+        message: 'FFmpeg exited with code 1',
+      },
+      {
+        id: 12,
+        created_at: 1_700_000_250,
+        severity: 'warning',
+        source: 'client',
+        client_name: 'Kadr TV',
+        media_item_id: 50,
+        media_title: 'Dunkirk',
+        stage: 'midstream',
+        delivery_mode: 'hls',
+        error_code: 'HLS_AUDIO_FALLBACK',
+        message: 'Fell back to stereo AAC',
+      },
+    ];
+    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+
+    render(<TelemetryDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SEEK_FALLBACK_HLS')).toBeDefined();
+    });
+
+    const allTab = screen.getByTestId('playback-filter-all');
+    const errorTab = screen.getByTestId('playback-filter-error');
+    const warningTab = screen.getByTestId('playback-filter-warning');
+
+    expect(allTab.textContent).toContain('3');
+    expect(errorTab.textContent).toContain('1');
+    expect(warningTab.textContent).toContain('2');
+
+    fireEvent.click(warningTab);
+    expect(screen.getByText('SEEK_FALLBACK_HLS')).toBeDefined();
+    expect(screen.getByText('HLS_AUDIO_FALLBACK')).toBeDefined();
+    expect(screen.queryByText('FFMPEG_TRANSCODE_FAILED')).toBeNull();
+
+    fireEvent.click(errorTab);
+    expect(screen.getByText('FFMPEG_TRANSCODE_FAILED')).toBeDefined();
+    expect(screen.queryByText('SEEK_FALLBACK_HLS')).toBeNull();
+    expect(screen.queryByText('HLS_AUDIO_FALLBACK')).toBeNull();
+
+    fireEvent.click(allTab);
+    expect(screen.getByText('FFMPEG_TRANSCODE_FAILED')).toBeDefined();
+    expect(screen.getByText('SEEK_FALLBACK_HLS')).toBeDefined();
+    expect(screen.getByText('HLS_AUDIO_FALLBACK')).toBeDefined();
+  });
+
+  it('expands and collapses the <pre> details block when clicking Details', async () => {
+    const sampleErrors: PlaybackErrorRecord[] = [
+      {
+        id: 21,
+        created_at: 1_700_000_200,
+        severity: 'error',
+        source: 'server',
+        media_item_id: 99,
+        media_title: 'Interstellar',
+        stage: 'start',
+        delivery_mode: 'hls',
+        error_code: 'FFMPEG_TRANSCODE_FAILED',
+        message: 'FFmpeg exited with code 1',
+        details: 'ffmpeg stderr: Unknown encoder libx264\nStream #0:0: Video: hevc (Main 10)',
+      },
+    ];
+    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+
+    const { container } = render(<TelemetryDashboard />);
+
+    const toggleBtn = await screen.findByTestId('toggle-error-details-21');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('pre')).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    const pre = container.querySelector('pre');
+    expect(pre).not.toBeNull();
+    expect(pre?.textContent).toContain('ffmpeg stderr: Unknown encoder libx264');
+    expect(pre?.textContent).toContain('Video: hevc (Main 10)');
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('pre')).toBeNull();
+  });
+
+  it('prepends live playback:error SSE events to Playback Diagnostics and adds entry to Live SSE Event Feed', async () => {
+    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: [] });
+
+    render(<TelemetryDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No playback errors or fallbacks recorded.')).toBeDefined();
+    });
+
+    const eventSource = MockEventSource.instances[0];
+    expect(eventSource.listeners['playback:error']?.length).toBe(1);
+
+    const liveRecord: PlaybackErrorRecord = {
+      id: 55,
+      created_at: 1_700_000_300,
+      severity: 'error',
+      source: 'server',
+      media_item_id: 77,
+      media_title: 'Tenet',
+      stage: 'midstream',
+      delivery_mode: 'hls',
+      position_seconds: 3665,
+      error_code: 'HLS_SEGMENT_TIMEOUT',
+      message: 'Segment 14 timed out after 10s',
+    };
+
+    act(() => {
+      eventSource.emitEvent('playback:error', {
+        type: 'playback:error',
+        payload: liveRecord,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('HLS_SEGMENT_TIMEOUT')).toBeDefined();
+      expect(screen.getByText('Segment 14 timed out after 10s')).toBeDefined();
+      expect(screen.getByText(/01:01:05/)).toBeDefined();
+      expect(screen.getByText('playback:error')).toBeDefined();
+      expect(screen.getByText('ERROR • HLS_SEGMENT_TIMEOUT • Tenet (midstream)')).toBeDefined();
+    });
+  });
+
+  it('clears displayed diagnostic rows when clicking Clear Logs', async () => {
+    const sampleErrors: PlaybackErrorRecord[] = [
+      {
+        id: 31,
+        created_at: 1_700_000_100,
+        severity: 'error',
+        source: 'client',
+        client_name: 'Kadr TV',
+        driver: 'avplay',
+        media_item_id: 42,
+        media_title: 'Inception',
+        stage: 'start',
+        delivery_mode: 'direct',
+        error_code: 'AVPLAY_UNSUPPORTED_CONTAINER',
+        message: 'AVPlay failed to open container',
+      },
+    ];
+    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+    const clearSpy = vi.spyOn(api, 'clearPlaybackErrors').mockResolvedValue({ deleted: 1 });
+
+    render(<TelemetryDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('AVPLAY_UNSUPPORTED_CONTAINER')).toBeDefined();
+    });
+
+    const clearBtn = screen.getByTestId('clear-playback-errors-btn') as HTMLButtonElement;
+    expect(clearBtn.disabled).toBe(false);
+
+    fireEvent.click(clearBtn);
+
+    await waitFor(() => {
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('AVPLAY_UNSUPPORTED_CONTAINER')).toBeNull();
+      expect(screen.getByText('No playback errors or fallbacks recorded.')).toBeDefined();
+    });
+
+    expect(clearBtn.disabled).toBe(true);
   });
 });
