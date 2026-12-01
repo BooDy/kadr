@@ -674,7 +674,21 @@ impl MediaItemRepository {
     }
 
     pub async fn delete_by_path<P: AsRef<Path>>(&self, path: P) -> Result<bool> {
-        let removed = self.delete_by_path_or_prefix(path).await?;
+        let p = path.as_ref();
+        if kadr_core::plugin::is_plugin_path(p) {
+            let path_str = p.to_string_lossy().into_owned();
+            let conn = self.pool.get().await?;
+            return conn
+                .interact(move |c| {
+                    let rows = c.execute(
+                        "DELETE FROM media_items WHERE file_path = ?1",
+                        params![path_str],
+                    )?;
+                    Ok(rows > 0)
+                })
+                .await?;
+        }
+        let removed = self.delete_by_path_or_prefix(p).await?;
         Ok(!removed.is_empty())
     }
 
