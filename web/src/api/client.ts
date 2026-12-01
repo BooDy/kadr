@@ -1,6 +1,8 @@
 import type {
   AddPlaylistItemsPayload,
   AddPlaylistItemsResponse,
+  AdminUpdateUserPayload,
+  AdminUpdateUserResponse,
   ApplyTmdbPayload,
   ApprovePluginResponse,
   AudioStreamInfo,
@@ -62,6 +64,8 @@ import type {
   UpdateMetadataSettingsPayload,
   UpdatePlaylistPayload,
   UpdatePluginSettingsPayload,
+  UpdateSelfProfilePayload,
+  UpdateSelfProfileResponse,
   User,
   WidgetDataResponse,
   WidgetPreviewRequest,
@@ -274,12 +278,9 @@ export class ApiClient {
     });
 
     if (!response.ok) {
-      if (response.status === 401) {
-        this.logout();
-      }
-
       let errorMessage = `HTTP error ${response.status}: ${response.statusText}`;
       let errorDetails: unknown = undefined;
+      let errorCode: string | undefined = undefined;
 
       try {
         const contentType = response.headers.get('content-type') || '';
@@ -287,6 +288,9 @@ export class ApiClient {
           const json = await response.json();
           errorDetails = json;
           if (json && typeof json === 'object') {
+            if ('code' in json && typeof json.code === 'string') {
+              errorCode = json.code;
+            }
             if ('error' in json && typeof json.error === 'string') {
               errorMessage = json.error;
             } else if ('message' in json && typeof json.message === 'string') {
@@ -301,6 +305,14 @@ export class ApiClient {
         }
       } catch {
         // Fall back to default error message
+      }
+
+      if (
+        response.status === 401 &&
+        errorCode !== 'INVALID_CURRENT_PIN' &&
+        errorCode !== 'INVALID_PIN'
+      ) {
+        this.logout();
       }
 
       throw new ApiError(response.status, errorMessage, errorDetails);
@@ -414,15 +426,20 @@ export class ApiClient {
       user_id: string;
       username: string;
       role: 'admin' | 'standard';
+      user?: User;
     }>('/api/v1/auth/pin', {
       method: 'POST',
       body: JSON.stringify({ user_id: userId, pin }),
     });
 
     const user: User = {
-      id: res.user_id,
-      username: res.username,
-      role: res.role,
+      id: res.user?.id ?? res.user_id,
+      username: res.user?.username ?? res.username,
+      role: res.user?.role ?? res.role,
+      ...(res.user?.has_pin !== undefined ? { has_pin: res.user.has_pin } : {}),
+      ...(res.user?.avatar_color !== undefined
+        ? { avatar_color: res.user.avatar_color }
+        : {}),
     };
 
     this.setToken(res.token);
@@ -1026,6 +1043,45 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+
+  public async updateMyProfile(
+    payload: UpdateSelfProfilePayload
+  ): Promise<UpdateSelfProfileResponse> {
+    const res = await this.request<UpdateSelfProfileResponse>('/api/v1/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    this.setToken(res.token);
+    this.setUser(res.user);
+    return res;
+  }
+
+  public async updateUser(
+    id: string,
+    payload: AdminUpdateUserPayload
+  ): Promise<AdminUpdateUserResponse> {
+    const res = await this.request<AdminUpdateUserResponse>(
+      `/api/v1/users/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.token && res.user) {
+      this.setToken(res.token);
+      this.setUser(res.user);
+    }
+    return res;
+  }
+
+  public async deleteUser(id: string): Promise<{ deleted: boolean; id: string }> {
+    return this.request<{ deleted: boolean; id: string }>(
+      `/api/v1/users/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
   }
 
   // Plugin Management

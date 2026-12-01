@@ -21,6 +21,7 @@ import {
 import { api } from './api/client';
 import type { Library, MediaType, PlaylistItemView, User } from './types';
 import { ProfileSelect } from './components/auth/ProfileSelect';
+import { ProfileSettingsModal } from './components/auth/ProfileSettingsModal';
 import { PinKeypad } from './components/auth/PinKeypad';
 import { BrowseScreen } from './components/browse/BrowseScreen';
 import { ItemDetailsModal } from './components/browse/ItemDetailsModal';
@@ -71,6 +72,7 @@ export const App: FC = () => {
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(() => api.getUser());
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
   const [activePlayingItemId, setActivePlayingItemId] = useState<number | null>(null);
   const [playerQueue, setPlayerQueue] = useState<PlaylistItemView[] | null>(null);
   const [playerQueueIndex, setPlayerQueueIndex] = useState<number>(0);
@@ -135,7 +137,13 @@ export const App: FC = () => {
           return;
         }
 
-        if (isSearchOpen || isAuthModalOpen || libraryToUnlock !== null || searchSelectedItemId !== null) {
+        if (
+          isSearchOpen ||
+          isAuthModalOpen ||
+          isProfileSettingsOpen ||
+          libraryToUnlock !== null ||
+          searchSelectedItemId !== null
+        ) {
           return;
         }
 
@@ -146,7 +154,14 @@ export const App: FC = () => {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [currentUser, isSearchOpen, isAuthModalOpen, libraryToUnlock, searchSelectedItemId]);
+  }, [
+    currentUser,
+    isSearchOpen,
+    isAuthModalOpen,
+    isProfileSettingsOpen,
+    libraryToUnlock,
+    searchSelectedItemId,
+  ]);
 
   const handleAuthSuccess = (token: string, user: User) => {
     api.clearUnlockedTokens();
@@ -167,6 +182,7 @@ export const App: FC = () => {
     api.setUser(user);
     setCurrentUser(user);
     setIsAuthModalOpen(false);
+    setIsProfileSettingsOpen(false);
     refreshLibraries();
   };
 
@@ -187,6 +203,7 @@ export const App: FC = () => {
     setPreviousView('home');
     setCurrentView('home');
     setIsAuthModalOpen(false);
+    setIsProfileSettingsOpen(false);
   };
 
   const handleSelectLibrary = (lib: Library) => {
@@ -400,8 +417,25 @@ export const App: FC = () => {
                 </button>
 
                 {/* Active user avatar chip */}
-                <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-panel border border-border-subtle">
-                  <div className="h-6 w-6 rounded-full bg-gradient-to-tr from-accent to-highlight flex items-center justify-center text-xs font-bold text-white uppercase shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setIsProfileSettingsOpen(true)}
+                  aria-label="Edit Profile"
+                  title="Edit Profile"
+                  className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-panel hover:bg-panel-hover border border-border-subtle transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                >
+                  <div
+                    style={
+                      currentUser.avatar_color
+                        ? { backgroundColor: currentUser.avatar_color }
+                        : undefined
+                    }
+                    className={`h-6 w-6 rounded-full ${
+                      currentUser.avatar_color
+                        ? ''
+                        : 'bg-gradient-to-tr from-accent to-highlight'
+                    } flex items-center justify-center text-xs font-bold text-white uppercase shadow-sm`}
+                  >
                     {currentUser.username[0] || 'U'}
                   </div>
                   <span className="text-xs font-medium text-text-main">
@@ -412,7 +446,7 @@ export const App: FC = () => {
                       ADMIN
                     </span>
                   )}
-                </div>
+                </button>
 
                 {/* Switch Profile Button */}
                 <button
@@ -576,6 +610,15 @@ export const App: FC = () => {
               />
             </div>
           </div>
+        )}
+
+        {/* Self-Service Profile Settings Modal */}
+        {currentUser && isProfileSettingsOpen && (
+          <ProfileSettingsModal
+            user={currentUser}
+            onClose={() => setIsProfileSettingsOpen(false)}
+            onUpdated={(updated) => setCurrentUser(updated)}
+          />
         )}
 
         {/* PinKeypad Modal for Private Library Unlock */}

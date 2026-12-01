@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ProfileSelect } from './ProfileSelect';
 import { api } from '../../api/client';
@@ -89,4 +90,107 @@ describe('ProfileSelect Component', () => {
     fireEvent.click(signOutBtn);
     expect(onSignOut).toHaveBeenCalledTimes(1);
   });
+
+  it('logs in directly without rendering PinKeypad when clicking a PIN-less profile (has_pin: false)', async () => {
+    const profilesWithPinless: User[] = [
+      { id: 'admin-1', username: 'admin', role: 'admin', has_pin: true },
+      { id: 'kids-1', username: 'Kids', role: 'standard', has_pin: false },
+    ];
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce(profilesWithPinless);
+    const loginSpy = vi.spyOn(api, 'loginWithPin').mockResolvedValueOnce({
+      token: 'kids-jwt',
+      user: { id: 'kids-1', username: 'Kids', role: 'standard', has_pin: false },
+    });
+
+    render(<ProfileSelect onSuccess={onSuccess} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Kids')).toBeInTheDocument();
+      expect(screen.getByText('No PIN')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Kids'));
+
+    expect(screen.queryByTestId('pin-keypad-container')).toBeNull();
+
+    await waitFor(() => {
+      expect(loginSpy).toHaveBeenCalledWith('', 'kids-1');
+      expect(onSuccess).toHaveBeenCalledWith('kids-jwt', {
+        id: 'kids-1',
+        username: 'Kids',
+        role: 'standard',
+        has_pin: false,
+      });
+    });
+  });
+
+  it('displays error banner if PIN-less profile login fails', async () => {
+    const profilesWithPinless: User[] = [
+      { id: 'kids-1', username: 'Kids', role: 'standard', has_pin: false },
+    ];
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce(profilesWithPinless);
+    vi.spyOn(api, 'loginWithPin').mockRejectedValueOnce(
+      new Error('Too many failed attempts. Try again later.')
+    );
+
+    render(<ProfileSelect onSuccess={onSuccess} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Kids')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Kids'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Too many failed attempts. Try again later.'
+      );
+    });
+  });
+
+  it('opens PinKeypad when clicking a profile with has_pin: true or undefined', async () => {
+    const profilesWithPin: User[] = [
+      { id: 'u-pin', username: 'Omar', role: 'standard', has_pin: true },
+      { id: 'u-undef', username: 'Legacy', role: 'standard' },
+    ];
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce(profilesWithPin);
+
+    render(<ProfileSelect onSuccess={onSuccess} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Omar')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Omar'));
+    expect(screen.getByTestId('pin-keypad-container')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Switch Profile'));
+    expect(screen.queryByTestId('pin-keypad-container')).toBeNull();
+
+    fireEvent.click(screen.getByText('Legacy'));
+    expect(screen.getByTestId('pin-keypad-container')).toBeInTheDocument();
+  });
+
+  it('applies custom avatar_color as backgroundColor on the avatar frame badge', async () => {
+    const coloredProfiles: User[] = [
+      {
+        id: 'u-crimson',
+        username: 'Nour',
+        role: 'standard',
+        has_pin: false,
+        avatar_color: '#E50914',
+      },
+    ];
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce(coloredProfiles);
+
+    render(<ProfileSelect onSuccess={onSuccess} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Nour')).toBeInTheDocument();
+    });
+
+    const avatarFrame = screen.getByTestId('profile-avatar-u-crimson');
+    expect(avatarFrame).toHaveStyle({ backgroundColor: '#E50914' });
+  });
 });
+

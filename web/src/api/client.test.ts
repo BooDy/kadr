@@ -1601,5 +1601,223 @@ describe('Playback Error Telemetry & Admin API', () => {
   });
 });
 
+describe('User Lifecycle & Self-Service Profile API', () => {
+  let client: ApiClient;
+  let mockFetch: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    mockFetch = vi.fn();
+    globalThis.fetch = mockFetch;
+    client = new ApiClient();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loginWithPin preserves has_pin and avatar_color from res.user', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () =>
+        JSON.stringify({
+          token: 'pinless-jwt-1',
+          user_id: 'kids-1',
+          username: 'Kids',
+          role: 'standard',
+          user: {
+            id: 'kids-1',
+            username: 'Kids',
+            role: 'standard',
+            has_pin: false,
+            avatar_color: '#10B981',
+          },
+        }),
+    });
+
+    const res = await client.loginWithPin('', 'kids-1');
+    expect(res).toEqual({
+      token: 'pinless-jwt-1',
+      user: {
+        id: 'kids-1',
+        username: 'Kids',
+        role: 'standard',
+        has_pin: false,
+        avatar_color: '#10B981',
+      },
+    });
+    expect(client.getToken()).toBe('pinless-jwt-1');
+    expect(client.getUser()).toEqual({
+      id: 'kids-1',
+      username: 'Kids',
+      role: 'standard',
+      has_pin: false,
+      avatar_color: '#10B981',
+    });
+  });
+
+  it('updateMyProfile sends PATCH /api/v1/users/me and updates localStorage token and user', async () => {
+    client.setToken('old-token');
+    client.setUser({ id: 'u-1', username: 'oldname', role: 'standard', has_pin: true });
+
+    const responsePayload = {
+      profile: {
+        id: 'u-1',
+        username: 'Layla',
+        role: 'standard' as const,
+        has_pin: false,
+        avatar_color: '#E50914',
+      },
+      token: 'rotated-jwt-token',
+      user: {
+        id: 'u-1',
+        username: 'Layla',
+        role: 'standard' as const,
+        has_pin: false,
+        avatar_color: '#E50914',
+      },
+    };
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => JSON.stringify(responsePayload),
+    });
+
+    const res = await client.updateMyProfile({
+      username: 'Layla',
+      avatar_color: '#E50914',
+      current_pin: '1234',
+      clear_pin: true,
+    });
+
+    expect(res).toEqual(responsePayload);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('/api/v1/users/me');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({
+      username: 'Layla',
+      avatar_color: '#E50914',
+      current_pin: '1234',
+      clear_pin: true,
+    });
+
+    expect(client.getToken()).toBe('rotated-jwt-token');
+    expect(client.getUser()).toEqual(responsePayload.user);
+  });
+
+  it('updateUser sends PATCH /api/v1/users/{id} and updates localStorage only when res.token is returned', async () => {
+    client.setToken('admin-orig-token');
+    client.setUser({ id: 'admin-1', username: 'admin', role: 'admin', has_pin: true });
+
+    // 1. Editing another user: no token returned -> localStorage stays untouched
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () =>
+        JSON.stringify({
+          profile: {
+            id: 'user/2',
+            username: 'Guest',
+            role: 'standard',
+            has_pin: false,
+          },
+        }),
+    });
+
+    const otherRes = await client.updateUser('user/2', { username: 'Guest', clear_pin: true });
+    expect(otherRes.profile.username).toBe('Guest');
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/users/user%2F2');
+    expect(mockFetch.mock.calls[0][1]?.method).toBe('PATCH');
+    expect(client.getToken()).toBe('admin-orig-token');
+    expect(client.getUser()?.username).toBe('admin');
+
+    // 2. Admin editing own profile: token & user returned -> localStorage updated
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () =>
+        JSON.stringify({
+          profile: {
+            id: 'admin-1',
+            username: 'ChiefAdmin',
+            role: 'admin',
+            has_pin: true,
+            avatar_color: '#6366F1',
+          },
+          token: 'admin-rotated-token',
+          user: {
+            id: 'admin-1',
+            username: 'ChiefAdmin',
+            role: 'admin',
+            has_pin: true,
+            avatar_color: '#6366F1',
+          },
+        }),
+    });
+
+    const selfRes = await client.updateUser('admin-1', {
+      username: 'ChiefAdmin',
+      avatar_color: '#6366F1',
+    });
+    expect(selfRes.token).toBe('admin-rotated-token');
+    expect(client.getToken()).toBe('admin-rotated-token');
+    expect(client.getUser()).toEqual({
+      id: 'admin-1',
+      username: 'ChiefAdmin',
+      role: 'admin',
+      has_pin: true,
+      avatar_color: '#6366F1',
+    });
+  });
+
+  it('deleteUser sends DELETE /api/v1/users/{id}', async () => {
+    client.setToken('admin-jwt');
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => JSON.stringify({ deleted: true, id: 'user/2' }),
+    });
+
+    const res = await client.deleteUser('user/2');
+    expect(res).toEqual({ deleted: true, id: 'user/2' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/users/user%2F2');
+    expect(mockFetch.mock.calls[0][1]?.method).toBe('DELETE');
+  });
+
+  it('preserves active session token and user when updateMyProfile returns 401 INVALID_CURRENT_PIN', async () => {
+    client.setToken('active-jwt-token');
+    client.setUser({ id: 'u-1', username: 'layla', role: 'standard', has_pin: true });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        error: 'Current PIN is incorrect',
+        code: 'INVALID_CURRENT_PIN',
+      }),
+    });
+
+    await expect(
+      client.updateMyProfile({ current_pin: '0000', new_pin: '1111' })
+    ).rejects.toThrow('Current PIN is incorrect');
+
+    expect(client.getToken()).toBe('active-jwt-token');
+    expect(client.getUser()?.username).toBe('layla');
+  });
+});
+
+
 
 

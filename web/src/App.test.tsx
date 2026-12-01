@@ -881,5 +881,61 @@ describe('App Shell', () => {
       expect(screen.getByText('Personal Layout · layla')).toBeInTheDocument();
     });
   });
+
+  it('opens ProfileSettingsModal from header Edit Profile chip, suppresses / search hotkey while open, and updates active user on save', async () => {
+    api.setUser({
+      id: 'u-std-1',
+      username: 'layla',
+      role: 'standard',
+      has_pin: true,
+      avatar_color: '#10B981',
+    });
+    api.setToken('test-jwt');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({ id: 'home', title: 'Home', widgets: [] });
+    vi.spyOn(api, 'updateMyProfile').mockResolvedValueOnce({
+      profile: {
+        id: 'u-std-1',
+        username: 'Layla Updated',
+        role: 'standard',
+        has_pin: true,
+        avatar_color: '#E50914',
+      },
+      token: 'rotated-jwt',
+      user: {
+        id: 'u-std-1',
+        username: 'Layla Updated',
+        role: 'standard',
+        has_pin: true,
+        avatar_color: '#E50914',
+      },
+    });
+
+    render(<App />);
+
+    const editProfileBtn = screen.getByRole('button', { name: /Edit Profile/i });
+    expect(editProfileBtn).toBeInTheDocument();
+
+    fireEvent.click(editProfileBtn);
+
+    expect(screen.getByRole('dialog', { name: /Profile Settings/i })).toBeInTheDocument();
+
+    // Pressing '/' while ProfileSettingsModal is open must NOT open Global Search
+    fireEvent.keyDown(window, { key: '/' });
+    expect(screen.queryByRole('dialog', { name: /Global Search/i })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Display Name/i), {
+      target: { value: 'Layla Updated' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Crimson/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Profile Settings/i })).toBeNull();
+      expect(screen.getByText('Layla Updated')).toBeInTheDocument();
+    });
+  });
 });
+
 

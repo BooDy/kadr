@@ -7,6 +7,8 @@ export interface User {
   id: string;
   username: string;
   role: UserRole;
+  has_pin?: boolean;
+  avatar_color?: string;
   created_at?: number;
 }
 
@@ -15,6 +17,42 @@ export interface AuthResponse {
   user_id: string;
   username: string;
   role: UserRole;
+  user?: User;
+}
+
+export interface CreateUserPayload {
+  username: string;
+  role: UserRole;
+  pin?: string;
+  avatar_color?: string;
+}
+
+export interface UpdateSelfProfilePayload {
+  username?: string;
+  avatar_color?: string | null;
+  current_pin?: string;
+  new_pin?: string;
+  clear_pin?: boolean;
+}
+
+export interface UpdateSelfProfileResponse {
+  profile: User;
+  token: string;
+  user: User;
+}
+
+export interface AdminUpdateUserPayload {
+  username?: string;
+  role?: UserRole;
+  avatar_color?: string | null;
+  pin?: string;
+  clear_pin?: boolean;
+}
+
+export interface AdminUpdateUserResponse {
+  profile: User;
+  token?: string;
+  user?: User;
 }
 
 // Media Types
@@ -633,12 +671,6 @@ export interface UpdateConfigPayload {
   port?: number;
   debounce_millis?: number;
   use_ffprobe?: boolean;
-}
-
-export interface CreateUserPayload {
-  username: string;
-  pin: string;
-  role: UserRole;
 }
 
 // Plugin Types

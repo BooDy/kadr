@@ -1,6 +1,6 @@
 import { useState, useEffect, type FC } from 'react';
-import { LogOut, ArrowLeft, Shield } from 'lucide-react';
-import { api } from '../../api/client';
+import { LogOut, ArrowLeft, Shield, Loader2 } from 'lucide-react';
+import { api, describeApiError } from '../../api/client';
 import type { User } from '../../types';
 import { PinKeypad } from './PinKeypad';
 
@@ -17,7 +17,7 @@ const DEFAULT_ADMIN: User = {
   role: 'admin',
 };
 
-// Distinct gradients for profile avatars
+// Distinct gradients for profile avatars when no custom avatar_color is set
 const AVATAR_GRADIENTS = [
   'from-accent via-cta to-highlight',
   'from-highlight via-accent to-cta',
@@ -34,6 +34,8 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
 }) => {
   const [profiles, setProfiles] = useState<User[]>([DEFAULT_ADMIN]);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [signingInId, setSigningInId] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -56,15 +58,35 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
     };
   }, []);
 
-  // When a profile is selected, show the PIN keypad
+  const handleSelectProfile = async (profile: User) => {
+    setLoginError(null);
+
+    if (profile.has_pin === false) {
+      setSigningInId(profile.id);
+      try {
+        const res = await api.loginWithPin('', profile.id);
+        onSuccess(res.token, res.user);
+      } catch (err: unknown) {
+        setLoginError(describeApiError(err));
+      } finally {
+        setSigningInId(null);
+      }
+      return;
+    }
+
+    setSelectedUser(profile);
+  };
+
+  // When a PIN-protected profile is selected, show the PIN keypad
   if (selectedUser) {
     return (
       <div className="w-full flex flex-col items-center justify-center py-6 px-4 bg-canvas text-text-main">
         <button
+          type="button"
           onClick={() => setSelectedUser(null)}
           className="mb-6 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted hover:text-text-main transition-colors focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none rounded-xl px-3 py-1.5"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
           Switch Profile
         </button>
 
@@ -80,7 +102,7 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
   return (
     <div className="w-full max-w-4xl mx-auto flex flex-col items-center justify-center py-8 px-4 bg-canvas text-text-main">
       {/* Title Header */}
-      <div className="text-center mb-10 flex flex-col items-center">
+      <div className="text-center mb-8 flex flex-col items-center">
         <img
           src="/kadr-logo-ui.png"
           alt="KADR Logo"
@@ -94,27 +116,54 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
         </p>
       </div>
 
+      {loginError && (
+        <div
+          role="alert"
+          className="mb-6 px-4 py-2.5 rounded-xl bg-cta/15 border border-cta/40 text-xs sm:text-sm font-medium text-cta max-w-md text-center"
+        >
+          {loginError}
+        </div>
+      )}
+
       {/* Profiles Grid */}
       <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-8 mb-12">
         {profiles.map((profile, idx) => {
           const gradient = AVATAR_GRADIENTS[idx % AVATAR_GRADIENTS.length];
           const isCurrent = currentUser?.id === profile.id;
+          const isSigningIn = signingInId === profile.id;
 
           return (
             <button
               key={profile.id}
-              onClick={() => setSelectedUser(profile)}
-              className="group flex flex-col items-center rounded-xl p-1 bg-panel hover:bg-panel-hover border border-border-subtle transition-all duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+              type="button"
+              disabled={signingInId !== null}
+              onClick={() => void handleSelectProfile(profile)}
+              className="group flex flex-col items-center rounded-xl p-1 bg-panel hover:bg-panel-hover border border-border-subtle transition-all duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none disabled:opacity-60 cursor-pointer"
             >
               <div className="p-3 flex flex-col items-center">
                 {/* Profile Avatar Card */}
                 <div
-                  className={`relative h-24 w-24 sm:h-28 sm:w-28 rounded-xl p-0.5 bg-gradient-to-tr ${gradient} shadow-md group-hover:scale-105 transition-transform duration-200`}
+                  data-testid={`profile-avatar-${profile.id}`}
+                  style={
+                    profile.avatar_color
+                      ? { backgroundColor: profile.avatar_color }
+                      : undefined
+                  }
+                  className={`relative h-24 w-24 sm:h-28 sm:w-28 rounded-xl p-0.5 ${
+                    profile.avatar_color ? '' : `bg-gradient-to-tr ${gradient}`
+                  } shadow-md group-hover:scale-105 transition-transform duration-200`}
                 >
                   <div className="h-full w-full rounded-[10px] bg-canvas flex flex-col items-center justify-center overflow-hidden">
-                    <span className="text-2xl sm:text-3xl font-black uppercase tracking-wider text-text-main group-hover:scale-110 transition-transform duration-200">
-                      {profile.username.slice(0, 2) || 'U'}
-                    </span>
+                    {isSigningIn ? (
+                      <Loader2
+                        aria-hidden="true"
+                        className="h-7 w-7 text-accent animate-spin"
+                      />
+                    ) : (
+                      <span className="text-2xl sm:text-3xl font-black uppercase tracking-wider text-text-main group-hover:scale-110 transition-transform duration-200">
+                        {profile.username.slice(0, 2) || 'U'}
+                      </span>
+                    )}
                   </div>
 
                   {/* Role badge */}
@@ -123,7 +172,7 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
                       title="Administrator Profile"
                       className="absolute -top-1.5 -right-1.5 bg-cta text-white p-1 rounded-full shadow-md border border-border-subtle"
                     >
-                      <Shield className="h-3 w-3" />
+                      <Shield aria-hidden="true" className="h-3 w-3" />
                     </div>
                   )}
                 </div>
@@ -134,7 +183,7 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
                     {profile.username}
                   </span>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center flex-wrap justify-center gap-1.5">
                     {profile.role === 'admin' ? (
                       <span className="inline-block text-[10px] font-semibold uppercase tracking-wider bg-cta text-white px-2 py-0.5 rounded-full shadow-xs">
                         Admin
@@ -142,6 +191,12 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
                     ) : (
                       <span className="inline-block text-[10px] font-semibold uppercase tracking-wider bg-panel text-muted border border-border-subtle px-2 py-0.5 rounded-full">
                         Standard
+                      </span>
+                    )}
+
+                    {profile.has_pin === false && (
+                      <span className="inline-block text-[10px] font-semibold uppercase tracking-wider bg-canvas/70 text-muted border border-border-subtle px-2 py-0.5 rounded-full">
+                        No PIN
                       </span>
                     )}
 
@@ -162,6 +217,7 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
       <div className="flex items-center gap-4">
         {currentUser && onCancel && (
           <button
+            type="button"
             onClick={onCancel}
             className="px-5 py-2 rounded-xl text-xs font-semibold text-muted hover:text-text-main hover:bg-canvas/40 border border-border-subtle transition-all focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
           >
@@ -171,10 +227,11 @@ export const ProfileSelect: FC<ProfileSelectProps> = ({
 
         {currentUser && onSignOut && (
           <button
+            type="button"
             onClick={onSignOut}
             className="flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold text-muted hover:text-text-main hover:bg-canvas/40 border border-border-subtle transition-all focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
             Sign Out
           </button>
         )}
