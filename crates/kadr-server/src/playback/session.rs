@@ -73,6 +73,13 @@ impl SessionRegistry {
         write.remove(session_id).map(|s| s.session)
     }
 
+    pub async fn remove_by_user(&self, user_id: &str) -> usize {
+        let mut write = self.sessions.write().await;
+        let initial_len = write.len();
+        write.retain(|_, s| s.session.user_id != user_id);
+        initial_len - write.len()
+    }
+
     pub async fn prune_stale(&self, max_idle: std::time::Duration) -> usize {
         let now = Instant::now();
         let mut write = self.sessions.write().await;

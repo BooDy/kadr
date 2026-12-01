@@ -282,6 +282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_pin
         );
     }
+    let auth_tracker = kadr_server::auth::UserAuthTracker::seeded(&user_repo.list_all().await?);
 
     // Initialize JWT service with persisted secret or auto-generate
     let jwt_secret_path = config.server.data_dir.join("jwt.secret");
@@ -460,7 +461,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .layer(axum::Extension(storyboard_service))
     .layer(axum::Extension(plugin_service.clone()))
     .layer(axum::Extension(metadata_service))
-    .layer(axum::Extension(watcher_registry.clone()));
+    .layer(axum::Extension(watcher_registry.clone()))
+    .layer(axum::Extension(auth_tracker));
 
     // Mount static web SPA serving if assets exist
     let env_web = std::env::var("KADR_WEB_DIR")

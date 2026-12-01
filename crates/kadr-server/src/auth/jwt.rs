@@ -119,17 +119,40 @@ where
             }
         };
 
-        match jwt_service.verify_token(&token) {
-            Ok(claims) => Ok(AuthUser {
+        let claims = match jwt_service.verify_token(&token) {
+            Ok(claims) => claims,
+            Err(_) => {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "Invalid or expired token" })),
+                )
+                    .into_response());
+            }
+        };
+
+        if let Some(tracker) = parts
+            .extensions
+            .get::<crate::auth::UserAuthTracker>()
+            .cloned()
+        {
+            let repo = parts
+                .extensions
+                .get::<kadr_storage::repos::UserRepository>()
+                .cloned();
+            match tracker.validate_or_hydrate(&claims, repo.as_ref()).await {
+                Ok(auth_user) => Ok(auth_user),
+                Err(msg) => Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": msg })),
+                )
+                    .into_response()),
+            }
+        } else {
+            Ok(AuthUser {
                 id: claims.sub,
                 username: claims.username,
                 role: claims.role,
-            }),
-            Err(_) => Err((
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Invalid or expired token" })),
-            )
-                .into_response()),
+            })
         }
     }
 }

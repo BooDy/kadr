@@ -273,3 +273,380 @@ async fn test_auth_user_extractor_query_param_with_non_bearer_header() {
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_seeded_user_auth_tracker_revokes_stale_token_and_deleted_user() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+        Extension, Router,
+    };
+    use kadr_core::models::{User, UserRole};
+    use kadr_server::auth::{AuthUser, JwtService, UserAuthTracker};
+    use tower::ServiceExt;
+
+    let jwt = JwtService::new("secret-key-at-least-32-bytes-long!!", 3600);
+    let mut alice = User {
+        id: "u-alice".to_string(),
+        username: "Alice".to_string(),
+        pin_hash: "hash".to_string(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+    };
+
+    let tracker = UserAuthTracker::seeded(std::slice::from_ref(&alice));
+    let token_v0 = jwt.generate_token(&alice).unwrap();
+
+    let app = Router::new()
+        .route(
+            "/whoami",
+            get(|u: AuthUser| async move { format!("{}:{:?}", u.username, u.role) }),
+        )
+        .layer(Extension(jwt.clone()))
+        .layer(Extension(tracker.clone()));
+
+    // Valid v0 token succeeds and returns seeded username + role
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v0))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = to_bytes(res.into_body(), 1024).await.unwrap();
+    assert_eq!(&body[..], b"Alice:Standard");
+
+    // Live username and role update without token_version bump reflects immediately
+    alice.username = "Alice Renamed".to_string();
+    alice.role = UserRole::Admin;
+    tracker.upsert(&alice);
+    let res_live = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v0))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_live.status(), StatusCode::OK);
+    let live_body = to_bytes(res_live.into_body(), 1024).await.unwrap();
+    assert_eq!(&live_body[..], b"Alice Renamed:Admin");
+
+    // Unknown user ID in seeded tracker immediately 401s
+    let ghost = User {
+        id: "u-ghost".to_string(),
+        username: "Ghost".to_string(),
+        pin_hash: "hash".to_string(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+    };
+    let ghost_token = jwt.generate_token(&ghost).unwrap();
+    let res_unknown = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", ghost_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unknown.status(), StatusCode::UNAUTHORIZED);
+
+    // Bump token_version to 1 (e.g. PIN rotated): old v0 token immediately 401s
+    alice.token_version = 1;
+    tracker.upsert(&alice);
+    let res_stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v0))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_stale.status(), StatusCode::UNAUTHORIZED);
+
+    // Fresh v1 token succeeds until user is revoked (deleted)
+    let token_v1 = jwt.generate_token(&alice).unwrap();
+    let res_v1_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v1))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_v1_ok.status(), StatusCode::OK);
+
+    tracker.revoke("u-alice");
+    let res_deleted = app
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v1))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_deleted.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_unseeded_user_auth_tracker_hydrates_from_db_and_allows_synthetic_empty_db() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+        Extension, Router,
+    };
+    use kadr_core::models::{User, UserRole};
+    use kadr_server::auth::{AuthUser, JwtService, UserAuthTracker};
+    use kadr_storage::pool::{create_in_memory_pool, initialize_database};
+    use kadr_storage::repos::UserRepository;
+    use tower::ServiceExt;
+
+    let pool = create_in_memory_pool().unwrap();
+    initialize_database(&pool).await.unwrap();
+    let user_repo = UserRepository::new(pool);
+
+    let jwt = JwtService::new("secret-key-at-least-32-bytes-long!!", 3600);
+    let tracker = UserAuthTracker::new();
+
+    let app = Router::new()
+        .route(
+            "/whoami",
+            get(|u: AuthUser| async move { format!("{}:{:?}", u.username, u.role) }),
+        )
+        .layer(Extension(jwt.clone()))
+        .layer(Extension(tracker.clone()))
+        .layer(Extension(user_repo.clone()));
+
+    // 1. When UserRepository has 0 rows, synthetic tokens are allowed
+    let synth = User {
+        id: "u-synth".to_string(),
+        username: "Synthetic".to_string(),
+        pin_hash: String::new(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+    };
+    let synth_token = jwt.generate_token(&synth).unwrap();
+    let res_synth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", synth_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_synth.status(), StatusCode::OK);
+    let synth_body = to_bytes(res_synth.into_body(), 1024).await.unwrap();
+    assert_eq!(&synth_body[..], b"Synthetic:Standard");
+
+    // 2. Once DB users exist, unseeded tracker lazily hydrates from UserRepository
+    let stale_bob_claims_user = User {
+        id: "u-bob".to_string(),
+        username: "Bob Old".to_string(),
+        pin_hash: "hash".to_string(),
+        role: UserRole::Standard,
+        created_at: 200,
+        avatar_color: None,
+        token_version: 1,
+    };
+    let bob_stale_token = jwt.generate_token(&stale_bob_claims_user).unwrap();
+
+    let db_bob = User {
+        id: "u-bob".to_string(),
+        username: "Bob Hydrated".to_string(),
+        pin_hash: "hash".to_string(),
+        role: UserRole::Admin,
+        created_at: 200,
+        avatar_color: None,
+        token_version: 2,
+    };
+    user_repo.create(&db_bob).await.unwrap();
+
+    // Stale token_version (1 != 2) is rejected after lazy hydration
+    let res_bob_stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", bob_stale_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bob_stale.status(), StatusCode::UNAUTHORIZED);
+
+    // Matching token_version (2 == 2) succeeds with DB-hydrated username and role
+    let valid_bob_claims_user = User {
+        token_version: 2,
+        ..stale_bob_claims_user
+    };
+    let bob_valid_token = jwt.generate_token(&valid_bob_claims_user).unwrap();
+    let res_bob_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", bob_valid_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bob_ok.status(), StatusCode::OK);
+    let bob_body = to_bytes(res_bob_ok.into_body(), 1024).await.unwrap();
+    assert_eq!(&bob_body[..], b"Bob Hydrated:Admin");
+
+    // Unknown user when DB has >0 rows is rejected and revoked in tracker
+    let res_synth_now_rejected = app
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", synth_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_synth_now_rejected.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_user_cache_eviction_in_layout_and_session_registries() {
+    use kadr_core::ast::{ScreenId, ScreenLayout, TargetDevice};
+    use kadr_core::models::PlaybackSession;
+    use kadr_server::layout::LayoutRegistry;
+    use kadr_server::playback::SessionRegistry;
+
+    // 1. LayoutRegistry::remove_user_overrides evicts all target_device slots for deleted user
+    //    while preserving global overrides and other users' overrides.
+    let layout_reg = LayoutRegistry::new();
+    layout_reg.set_scoped_override(
+        ScreenId::Home,
+        Some("u-deleted".to_string()),
+        TargetDevice::Web,
+        ScreenLayout::new(ScreenId::Home, "Deleted Web Home", vec![]),
+    );
+    layout_reg.set_scoped_override(
+        ScreenId::Home,
+        Some("u-deleted".to_string()),
+        TargetDevice::All,
+        ScreenLayout::new(ScreenId::Home, "Deleted All Home", vec![]),
+    );
+    layout_reg.set_scoped_override(
+        ScreenId::Movies,
+        Some("u-deleted".to_string()),
+        TargetDevice::Tv,
+        ScreenLayout::new(ScreenId::Movies, "Deleted TV Movies", vec![]),
+    );
+    layout_reg.set_scoped_override(
+        ScreenId::Home,
+        Some("u-other".to_string()),
+        TargetDevice::Web,
+        ScreenLayout::new(ScreenId::Home, "Other Web Home", vec![]),
+    );
+    layout_reg.set_scoped_override(
+        ScreenId::Home,
+        None,
+        TargetDevice::Web,
+        ScreenLayout::new(ScreenId::Home, "Global Web Home", vec![]),
+    );
+
+    let removed_overrides = layout_reg.remove_user_overrides("u-deleted");
+    assert_eq!(removed_overrides, 3);
+    assert_eq!(layout_reg.remove_user_overrides("u-deleted"), 0);
+
+    // Deleted user falls back to Global Web Home on Web, and baseline Movies on TV
+    let resolved_deleted_home = layout_reg
+        .resolve_scoped_screen(&ScreenId::Home, Some("u-deleted"), TargetDevice::Web)
+        .unwrap();
+    assert_eq!(resolved_deleted_home.title, "Global Web Home");
+    assert_eq!(resolved_deleted_home.resolved_scope.unwrap().user_id, None);
+
+    let resolved_deleted_movies = layout_reg
+        .resolve_scoped_screen(&ScreenId::Movies, Some("u-deleted"), TargetDevice::Tv)
+        .unwrap();
+    assert_eq!(resolved_deleted_movies.title, "Movies");
+
+    // Other user's override remains intact
+    let resolved_other_home = layout_reg
+        .resolve_scoped_screen(&ScreenId::Home, Some("u-other"), TargetDevice::Web)
+        .unwrap();
+    assert_eq!(resolved_other_home.title, "Other Web Home");
+
+    // 2. SessionRegistry::remove_by_user purges only that user's playback sessions
+    let session_reg = SessionRegistry::new();
+    session_reg
+        .insert(PlaybackSession {
+            session_id: "sess-del-1".to_string(),
+            user_id: "u-deleted".to_string(),
+            media_item_id: 1,
+            duration_seconds: 1200,
+            current_position_seconds: 120,
+            started_at: 1000,
+            last_heartbeat_at: 1010,
+        })
+        .await;
+    session_reg
+        .insert_live(
+            PlaybackSession {
+                session_id: "sess-del-2".to_string(),
+                user_id: "u-deleted".to_string(),
+                media_item_id: 2,
+                duration_seconds: 0,
+                current_position_seconds: 30,
+                started_at: 1005,
+                last_heartbeat_at: 1015,
+            },
+            true,
+        )
+        .await;
+    session_reg
+        .insert(PlaybackSession {
+            session_id: "sess-keep-1".to_string(),
+            user_id: "u-other".to_string(),
+            media_item_id: 1,
+            duration_seconds: 1200,
+            current_position_seconds: 600,
+            started_at: 1000,
+            last_heartbeat_at: 1020,
+        })
+        .await;
+
+    let removed_sessions = session_reg.remove_by_user("u-deleted").await;
+    assert_eq!(removed_sessions, 2);
+    assert_eq!(session_reg.remove_by_user("u-deleted").await, 0);
+    assert!(session_reg.get("sess-del-1").await.is_none());
+    assert!(session_reg.get("sess-del-2").await.is_none());
+    assert!(session_reg.get("sess-keep-1").await.is_some());
+    assert_eq!(session_reg.len().await, 1);
+}

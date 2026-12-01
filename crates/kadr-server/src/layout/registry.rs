@@ -226,6 +226,16 @@ impl LayoutRegistry {
             .retain(|k, _| &k.screen_id != screen_id);
     }
 
+    /// Removes all scoped layout overrides belonging to `user_id`, returning the number removed.
+    pub fn remove_user_overrides(&self, user_id: &str) -> usize {
+        let mut inner = self.inner.write().expect("layout registry lock poisoned");
+        let initial_len = inner.scoped_overrides.len();
+        inner
+            .scoped_overrides
+            .retain(|k, _| k.user_id.as_deref() != Some(user_id));
+        initial_len - inner.scoped_overrides.len()
+    }
+
     /// Resolves a canonical screen layout using the 4-tier fallback chain:
     /// 1. `(Some(user_id), requested_device)` (when `requested_device != All`)
     /// 2. `(Some(user_id), TargetDevice::All)`
