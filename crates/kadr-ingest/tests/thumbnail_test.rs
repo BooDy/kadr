@@ -132,7 +132,10 @@ async fn test_pipeline_with_thumbnails_dir_generates_poster() {
     assert!(poster_path.exists());
     assert_eq!(poster_path.parent(), Some(thumbs_dir.as_path()));
     assert_eq!(
-        item.metadata.extra.get("poster_source").and_then(|v| v.as_str()),
+        item.metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
         Some("thumbnail")
     );
 }
@@ -175,7 +178,10 @@ async fn test_pipeline_prefers_existing_folder_artwork() {
         Some(folder_poster.to_str().unwrap())
     );
     assert_eq!(
-        item.metadata.extra.get("poster_source").and_then(|v| v.as_str()),
+        item.metadata
+            .extra
+            .get("poster_source")
+            .and_then(|v| v.as_str()),
         Some("sidecar")
     );
 }

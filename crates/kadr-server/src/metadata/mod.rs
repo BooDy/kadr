@@ -493,8 +493,7 @@ impl MetadataService {
                             .await
                         {
                             Ok(saved) => {
-                                downloaded_poster_path =
-                                    Some(saved.to_string_lossy().into_owned());
+                                downloaded_poster_path = Some(saved.to_string_lossy().into_owned());
                                 let prev_rev = prev_poster_rev_i64(current_item);
                                 poster_rev = Some(attempted_at.max(prev_rev.saturating_add(1)));
                             }
@@ -904,7 +903,9 @@ mod auto_enrich_unit_tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    const MINI_JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+    const MINI_JPEG: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00,
+    ];
 
     #[tokio::test]
     async fn deduplicates_concurrent_in_flight_calls_and_advances_poster_rev_monotonically() {
@@ -945,7 +946,9 @@ mod auto_enrich_unit_tests {
             )
             .route(
                 "/poster.jpg",
-                get(|| async move { ([(header::CONTENT_TYPE, "image/jpeg")], MINI_JPEG).into_response() }),
+                get(|| async move {
+                    ([(header::CONTENT_TYPE, "image/jpeg")], MINI_JPEG).into_response()
+                }),
             );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1024,8 +1027,15 @@ mod auto_enrich_unit_tests {
             svc_b.auto_enrich_item(item_id, false)
         );
         let statuses = [r1.unwrap(), r2.unwrap()];
-        assert_eq!(statuses, [AutoEnrichStatus::Updated, AutoEnrichStatus::Updated]);
-        assert_eq!(hits.load(Ordering::SeqCst), 1, "concurrent calls must coalesce into 1 IMDb hit");
+        assert_eq!(
+            statuses,
+            [AutoEnrichStatus::Updated, AutoEnrichStatus::Updated]
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent calls must coalesce into 1 IMDb hit"
+        );
 
         let updated = media_repo.get_by_id(item_id).await.unwrap().unwrap();
         assert_eq!(prev_poster_rev_i64(&updated), future_rev + 1);

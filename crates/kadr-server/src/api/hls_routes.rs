@@ -273,11 +273,9 @@ pub async fn master_playlist(
             tracing::error!("Failed to create HLS transcode session: {err}");
             let err_msg = format!("Transcoding failed: {err}");
             let (code, summary_msg, details) = match &err {
-                HlsError::ProcessSpawn(e) => (
-                    "FFMPEG_SPAWN_FAILED",
-                    err_msg.as_str(),
-                    Some(e.to_string()),
-                ),
+                HlsError::ProcessSpawn(e) => {
+                    ("FFMPEG_SPAWN_FAILED", err_msg.as_str(), Some(e.to_string()))
+                }
                 HlsError::ProcessExited(stderr) => (
                     "FFMPEG_EXITED",
                     "Transcoding failed: FFmpeg process exited prematurely",

@@ -417,7 +417,8 @@ mod poster_helper_tests {
         assert!(is_placeholder_poster(&item));
         assert!(!has_real_poster(&item));
 
-        item.metadata.poster_path = Some("/var/lib/kadr/data/artwork/item_7_poster.jpg".to_string());
+        item.metadata.poster_path =
+            Some("/var/lib/kadr/data/artwork/item_7_poster.jpg".to_string());
         item.metadata
             .extra
             .insert("poster_source".to_string(), serde_json::json!("downloaded"));
@@ -430,7 +431,9 @@ mod poster_helper_tests {
         assert!(is_thumbnail_poster_path("thumbnails/frame.jpg"));
         assert!(is_thumbnail_poster_path("./thumbnails/frame.jpg"));
         assert!(is_thumbnail_poster_path("C:\\kadr\\thumbnails\\frame.jpg"));
-        assert!(!is_thumbnail_poster_path("/var/lib/kadr/artwork/poster.jpg"));
+        assert!(!is_thumbnail_poster_path(
+            "/var/lib/kadr/artwork/poster.jpg"
+        ));
 
         let mut meta = MediaMetadata {
             poster_path: Some("   ".to_string()),

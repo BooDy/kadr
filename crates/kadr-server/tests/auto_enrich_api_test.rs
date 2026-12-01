@@ -737,7 +737,10 @@ async fn standard_user_auto_enriches_placeholder_poster_and_episode_parent_show(
         .data_dir
         .join("artwork")
         .join(format!("item_{}_poster.jpg", env.movie_id));
-    assert!(saved_poster.exists(), "downloaded poster should exist on disk");
+    assert!(
+        saved_poster.exists(),
+        "downloaded poster should exist on disk"
+    );
 
     // Emits LibraryUpdated
     let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -1156,9 +1159,27 @@ async fn coalesced_concurrent_callers_both_receive_updated_and_post_semaphore_re
         .await
         .unwrap();
 
-    let inception_id = media_repo.find_by_path(&p_inception).await.unwrap().unwrap().id.unwrap();
-    let slow1_id = media_repo.find_by_path(&p_slow1).await.unwrap().unwrap().id.unwrap();
-    let slow2_id = media_repo.find_by_path(&p_slow2).await.unwrap().unwrap().id.unwrap();
+    let inception_id = media_repo
+        .find_by_path(&p_inception)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .unwrap();
+    let slow1_id = media_repo
+        .find_by_path(&p_slow1)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .unwrap();
+    let slow2_id = media_repo
+        .find_by_path(&p_slow2)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .unwrap();
     let interstellar_id = media_repo
         .find_by_path(&p_interstellar)
         .await
@@ -1249,7 +1270,11 @@ async fn coalesced_concurrent_callers_both_receive_updated_and_post_semaphore_re
         manual_bytes,
         "curated manual poster file on disk must not be overwritten"
     );
-    let final_item = media_repo.get_by_id(interstellar_id).await.unwrap().unwrap();
+    let final_item = media_repo
+        .get_by_id(interstellar_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         final_item.metadata.overview.as_deref(),
         Some("Enriched synopsis resolved after semaphore wait.")

@@ -65,10 +65,12 @@ pub fn to_card_view_model_with_favorite(
         .poster_path
         .as_ref()
         .filter(|p| !p.trim().is_empty())
-        .map(|_| match kadr_core::models::poster_rev_value(&item.metadata) {
-            Some(rev) => format!("/api/v1/artwork/{id}/poster?v={rev}"),
-            None => format!("/api/v1/artwork/{id}/poster"),
-        });
+        .map(
+            |_| match kadr_core::models::poster_rev_value(&item.metadata) {
+                Some(rev) => format!("/api/v1/artwork/{id}/poster?v={rev}"),
+                None => format!("/api/v1/artwork/{id}/poster"),
+            },
+        );
     let poster_is_placeholder =
         poster_url.is_some() && kadr_core::models::is_placeholder_poster(item);
 
@@ -190,7 +192,10 @@ mod auto_enrich_card_tests {
         thumb_item.metadata.poster_path = Some("./data/thumbnails/frame42.jpg".to_string());
 
         let thumb_card = to_card_view_model(&thumb_item, None);
-        assert_eq!(thumb_card.poster_url.as_deref(), Some("/api/v1/artwork/42/poster"));
+        assert_eq!(
+            thumb_card.poster_url.as_deref(),
+            Some("/api/v1/artwork/42/poster")
+        );
         assert!(thumb_card.poster_is_placeholder);
         let thumb_json = serde_json::to_string(&thumb_card).unwrap();
         assert!(thumb_json.contains("\"poster_is_placeholder\":true"));
