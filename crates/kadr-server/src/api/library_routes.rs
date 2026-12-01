@@ -10,7 +10,10 @@ use axum::Json;
 use kadr_core::ast::{CardViewModel, QueryMacro, ScreenId, WidgetNode};
 use kadr_core::events::SystemEvent;
 use kadr_core::models::{Library, MediaItem, MediaType};
-use kadr_ingest::watcher::{scan_directory_recursive, IngestMessage, IngestPipeline};
+use kadr_ingest::watcher::{
+    scan_directory_recursive, start_library_watcher, IngestMessage, IngestPipeline,
+    LibraryWatcherRegistry,
+};
 use kadr_storage::error::StorageError;
 use kadr_storage::repos::{
     FavoritesRepository, LayoutOverrideRepository, LibraryRepository, MediaItemRepository,
@@ -141,12 +144,15 @@ pub async fn list_libraries(
 ///
 /// Creates a new library in storage and triggers an initial scan if the path exists.
 /// Requires admin role.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_library(
     _admin: RequireAdmin,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(pipeline): Extension<Arc<IngestPipeline>>,
     Extension(ingest_tx): Extension<mpsc::Sender<IngestMessage>>,
     Extension(event_bus): Extension<Arc<EventBus>>,
+    Extension(config): Extension<Arc<tokio::sync::RwLock<AppConfig>>>,
+    watcher_registry: Option<Extension<LibraryWatcherRegistry>>,
     Json(payload): Json<CreateLibraryRequest>,
 ) -> Result<(StatusCode, Json<Library>), StatusCode> {
     if payload.name.trim().is_empty() {
@@ -230,30 +236,53 @@ pub async fn create_library(
         timestamp: library.created_at,
     });
 
-    // If paths exist on disk, trigger background scanning
-    let lib_clone = library.clone();
-    let pipe_clone = pipeline.clone();
-    let tx_clone = ingest_tx.clone();
-    tokio::spawn(async move {
-        let mut all_files = Vec::new();
-        for p in &lib_clone.paths {
-            if p.exists() {
-                all_files.extend(scan_directory_recursive(p));
-            }
-        }
-        info!(
-            library = %lib_clone.name,
-            count = all_files.len(),
-            "Scanning newly registered library files"
-        );
-        for file in all_files {
-            if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
-                if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
-                    error!(error = %e, "Failed to send IngestMessage to worker channel");
+    // If paths exist on disk, start live watcher (which also scans) when WatcherRegistry is present,
+    // or run background scan + reconciliation directly.
+    let has_existing_path = library.paths.iter().any(|p| p.exists()) || library.path.exists();
+    if let Some(Extension(ref registry)) = watcher_registry {
+        if has_existing_path && !kadr_core::plugin::is_plugin_path(&library.path) {
+            let debounce_ms = config.read().await.scanner.debounce_millis;
+            match start_library_watcher(
+                library.clone(),
+                pipeline.clone(),
+                ingest_tx.clone(),
+                std::time::Duration::from_millis(debounce_ms),
+            )
+            .await
+            {
+                Ok(watcher) => {
+                    registry.insert(library.id.clone(), watcher).await;
+                }
+                Err(e) => {
+                    error!(library = %library.name, error = %e, "Failed to start filesystem watcher for newly created library");
                 }
             }
         }
-    });
+    } else {
+        let lib_clone = library.clone();
+        let pipe_clone = pipeline.clone();
+        let tx_clone = ingest_tx.clone();
+        tokio::spawn(async move {
+            let mut all_files = Vec::new();
+            for p in &lib_clone.paths {
+                if p.exists() {
+                    all_files.extend(scan_directory_recursive(p));
+                }
+            }
+            info!(
+                library = %lib_clone.name,
+                count = all_files.len(),
+                "Scanning newly registered library files"
+            );
+            for file in all_files {
+                if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
+                    if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
+                        error!(error = %e, "Failed to send IngestMessage to worker channel");
+                    }
+                }
+            }
+        });
+    }
 
     Ok((StatusCode::CREATED, Json(library)))
 }
@@ -502,6 +531,7 @@ pub async fn update_library(
 ///
 /// Removes a library registration, cleans up associated custom screen layouts,
 /// and broadcasts a LibraryUpdated event. Requires admin role.
+#[allow(clippy::too_many_arguments)]
 pub async fn delete_library(
     _admin: RequireAdmin,
     Path(id): Path<String>,
@@ -510,10 +540,14 @@ pub async fn delete_library(
     Extension(layout_registry): Extension<Arc<LayoutRegistry>>,
     Extension(config): Extension<Arc<tokio::sync::RwLock<AppConfig>>>,
     layout_override_repo: Option<Extension<LayoutOverrideRepository>>,
+    watcher_registry: Option<Extension<LibraryWatcherRegistry>>,
 ) -> Result<StatusCode, StatusCode> {
     let old_lib = lib_repo.get_by_id(&id).await.unwrap_or(None);
     match lib_repo.delete(&id).await {
         Ok(true) => {
+            if let Some(Extension(ref registry)) = watcher_registry {
+                registry.remove(&id).await;
+            }
             let screens_dir = config.read().await.server.data_dir.join("screens");
             let canonical_id: ScreenId = id.parse().unwrap();
             let _ = layout_registry.delete_custom_screen(&canonical_id, &screens_dir);
@@ -584,6 +618,7 @@ pub async fn scan_library(
         }
     };
 
+    let is_plugin_lib = kadr_core::plugin::is_plugin_path(&library.path);
     let paths = if library.paths.is_empty() {
         vec![library.path.clone()]
     } else {
@@ -591,30 +626,44 @@ pub async fn scan_library(
     };
 
     let mut files = Vec::new();
-    for p in &paths {
-        if p.exists() {
-            files.extend(scan_directory_recursive(p));
+    if !is_plugin_lib {
+        for p in &paths {
+            if p.exists() {
+                files.extend(scan_directory_recursive(p));
+            }
         }
     }
     let files_scanned = files.len();
 
-    let lib_clone = library.clone();
-    let pipe_clone = pipeline.clone();
-    let tx_clone = ingest_tx.clone();
-    tokio::spawn(async move {
-        info!(
-            library = %lib_clone.name,
-            count = files.len(),
-            "Starting manual re-scan of library"
-        );
-        for file in files {
-            if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
-                if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
-                    error!(error = %e, "Failed to send IngestMessage to worker channel");
+    if !is_plugin_lib {
+        let lib_clone = library.clone();
+        let roots_for_reconcile = paths.clone();
+        let pipe_clone = pipeline.clone();
+        let tx_clone = ingest_tx.clone();
+        tokio::spawn(async move {
+            info!(
+                library = %lib_clone.name,
+                count = files.len(),
+                "Starting manual re-scan of library"
+            );
+            for file in files {
+                if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
+                    if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
+                        error!(error = %e, "Failed to send IngestMessage to worker channel");
+                    }
                 }
             }
-        }
-    });
+            if let Err(e) = tx_clone
+                .send(IngestMessage::ReconcileLibrary {
+                    library_id: lib_clone.id.clone(),
+                    roots: roots_for_reconcile,
+                })
+                .await
+            {
+                error!(error = %e, "Failed to send ReconcileLibrary to worker channel");
+            }
+        });
+    }
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -640,6 +689,7 @@ pub async fn scan_library(
 ///
 /// Adds an additional storage path to a library and initiates scanning.
 /// Requires admin role.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_library_path(
     _admin: RequireAdmin,
     Path(id): Path<String>,
@@ -647,6 +697,8 @@ pub async fn add_library_path(
     Extension(pipeline): Extension<Arc<IngestPipeline>>,
     Extension(ingest_tx): Extension<mpsc::Sender<IngestMessage>>,
     Extension(event_bus): Extension<Arc<EventBus>>,
+    Extension(config): Extension<Arc<tokio::sync::RwLock<AppConfig>>>,
+    watcher_registry: Option<Extension<LibraryWatcherRegistry>>,
     Json(payload): Json<AddPathRequest>,
 ) -> Result<(StatusCode, Json<Library>), StatusCode> {
     let path = match std::fs::canonicalize(&payload.path) {
@@ -677,26 +729,42 @@ pub async fn add_library_path(
         _ => existing_lib,
     };
 
-    let lib_clone = updated_lib.clone();
-    let added_path = path;
-    let pipe_clone = pipeline.clone();
-    let tx_clone = ingest_tx.clone();
-    tokio::spawn(async move {
-        let files = scan_directory_recursive(&added_path);
-        info!(
-            library = %lib_clone.name,
-            path = ?added_path,
-            count = files.len(),
-            "Scanning newly added library path"
-        );
-        for file in files {
-            if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
-                if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
-                    error!(error = %e, "Failed to send IngestMessage to worker channel");
-                }
+    if let Some(Extension(ref registry)) = watcher_registry {
+        if !kadr_core::plugin::is_plugin_path(&updated_lib.path) {
+            let debounce_ms = config.read().await.scanner.debounce_millis;
+            if let Ok(watcher) = start_library_watcher(
+                updated_lib.clone(),
+                pipeline.clone(),
+                ingest_tx.clone(),
+                std::time::Duration::from_millis(debounce_ms),
+            )
+            .await
+            {
+                registry.insert(updated_lib.id.clone(), watcher).await;
             }
         }
-    });
+    } else {
+        let lib_clone = updated_lib.clone();
+        let added_path = path;
+        let pipe_clone = pipeline.clone();
+        let tx_clone = ingest_tx.clone();
+        tokio::spawn(async move {
+            let files = scan_directory_recursive(&added_path);
+            info!(
+                library = %lib_clone.name,
+                path = ?added_path,
+                count = files.len(),
+                "Scanning newly added library path"
+            );
+            for file in files {
+                if let Ok(Some((item, subs))) = pipe_clone.process_file(&lib_clone, &file).await {
+                    if let Err(e) = tx_clone.send(IngestMessage::Upsert(item, subs)).await {
+                        error!(error = %e, "Failed to send IngestMessage to worker channel");
+                    }
+                }
+            }
+        });
+    }
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -716,12 +784,17 @@ pub async fn add_library_path(
 /// Removes a storage path from a library. Returns 400 Bad Request if trying to remove the last path.
 /// Accepts `?path=...` query param or JSON `{ "path": "..." }` body.
 /// Requires admin role.
+#[allow(clippy::too_many_arguments)]
 pub async fn remove_library_path(
     _admin: RequireAdmin,
     Path(id): Path<String>,
     Query(query): Query<RemovePathQuery>,
     Extension(lib_repo): Extension<LibraryRepository>,
+    Extension(pipeline): Extension<Arc<IngestPipeline>>,
+    Extension(ingest_tx): Extension<mpsc::Sender<IngestMessage>>,
     Extension(event_bus): Extension<Arc<EventBus>>,
+    Extension(config): Extension<Arc<tokio::sync::RwLock<AppConfig>>>,
+    watcher_registry: Option<Extension<LibraryWatcherRegistry>>,
     body: axum::body::Bytes,
 ) -> Result<StatusCode, StatusCode> {
     let raw_path = if let Some(p) = query.path {
@@ -739,6 +812,39 @@ pub async fn remove_library_path(
 
     match lib_repo.remove_path(&id, &path).await {
         Ok(()) => {
+            if let Ok(Some(updated_lib)) = lib_repo.get_by_id(&id).await {
+                let remaining_roots = if updated_lib.paths.is_empty() {
+                    vec![updated_lib.path.clone()]
+                } else {
+                    updated_lib.paths.clone()
+                };
+                if let Some(Extension(ref registry)) = watcher_registry {
+                    if !kadr_core::plugin::is_plugin_path(&updated_lib.path) {
+                        let debounce_ms = config.read().await.scanner.debounce_millis;
+                        if let Ok(watcher) = start_library_watcher(
+                            updated_lib.clone(),
+                            pipeline.clone(),
+                            ingest_tx.clone(),
+                            std::time::Duration::from_millis(debounce_ms),
+                        )
+                        .await
+                        {
+                            registry.insert(updated_lib.id.clone(), watcher).await;
+                        }
+                    }
+                } else {
+                    let tx_clone = ingest_tx.clone();
+                    let lib_id_clone = id.clone();
+                    tokio::spawn(async move {
+                        let _ = tx_clone
+                            .send(IngestMessage::ReconcileLibrary {
+                                library_id: lib_id_clone,
+                                roots: remaining_roots,
+                            })
+                            .await;
+                    });
+                }
+            }
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)

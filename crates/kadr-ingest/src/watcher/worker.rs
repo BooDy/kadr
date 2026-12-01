@@ -15,6 +15,10 @@ use tracing::{error, info};
 pub enum IngestMessage {
     Upsert(MediaItem, Vec<DiscoveredSubtitle>),
     Delete(PathBuf),
+    ReconcileLibrary {
+        library_id: String,
+        roots: Vec<PathBuf>,
+    },
 }
 
 pub struct IngestWorker {
@@ -96,12 +100,65 @@ impl IngestWorker {
                             }
                         }
                         Some(IngestMessage::Delete(path)) => {
-                            batch.retain(|(item, _)| item.file_path != path);
-                            if let Err(e) = self.repo.delete_by_path(&path).await {
-                                error!(path = ?path, error = ?e, "Failed to delete removed media file");
+                            let resolved =
+                                kadr_storage::repos::media_item_repo::resolve_canonical_or_ancestor(
+                                    &path,
+                                );
+                            batch.retain(|(item, _)| {
+                                !(item.file_path == path
+                                    || item.file_path.starts_with(&path)
+                                    || item.file_path == resolved
+                                    || item.file_path.starts_with(&resolved))
+                            });
+                            match self.repo.delete_by_path_or_prefix(&path).await {
+                                Ok(deleted) => {
+                                    let mut affected_libs = HashSet::new();
+                                    for (lib_id, removed_path) in deleted {
+                                        affected_libs.insert(lib_id);
+                                        if let Some(ref cb) = self.delete_callback {
+                                            cb(removed_path);
+                                        }
+                                    }
+                                    if deleted_path_cb_needed(&affected_libs) {
+                                        self.emit_library_updated(affected_libs).await;
+                                    } else if let Some(ref cb) = self.delete_callback {
+                                        cb(path);
+                                    }
+                                }
+                                Err(e) => {
+                                    error!(path = ?path, error = ?e, "Failed to delete removed media file");
+                                }
                             }
-                            if let Some(ref cb) = self.delete_callback {
-                                cb(path);
+                        }
+                        Some(IngestMessage::ReconcileLibrary { library_id, roots }) => {
+                            if !batch.is_empty() {
+                                self.flush_batch(&mut batch).await;
+                            }
+                            match self.repo.prune_missing_for_library(&library_id, &roots).await {
+                                Ok(pruned_paths) => {
+                                    if !pruned_paths.is_empty() {
+                                        info!(
+                                            library_id = %library_id,
+                                            pruned = pruned_paths.len(),
+                                            "Pruned missing media items from library"
+                                        );
+                                    }
+                                    if let Some(ref cb) = self.delete_callback {
+                                        for p in pruned_paths {
+                                            cb(p);
+                                        }
+                                    }
+                                    let mut libs = HashSet::new();
+                                    libs.insert(library_id);
+                                    self.emit_library_updated(libs).await;
+                                }
+                                Err(e) => {
+                                    error!(
+                                        library_id = %library_id,
+                                        error = ?e,
+                                        "Failed to reconcile missing media items for library"
+                                    );
+                                }
                             }
                         }
                         None => {
@@ -305,6 +362,28 @@ impl IngestWorker {
         }
         batch.clear();
     }
+
+    async fn emit_library_updated(&self, library_ids: HashSet<String>) {
+        let Some(ref cb) = self.event_callback else {
+            return;
+        };
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        for library_id in library_ids {
+            let item_count = self.repo.count_by_library(&library_id).await.unwrap_or(0);
+            cb(kadr_core::events::SystemEvent::LibraryUpdated {
+                library_id,
+                item_count,
+                timestamp: now,
+            });
+        }
+    }
+}
+
+fn deleted_path_cb_needed(affected_libs: &HashSet<String>) -> bool {
+    !affected_libs.is_empty()
 }
 
 fn determine_series_folder(episode_path: &std::path::Path, series_title: &str) -> PathBuf {

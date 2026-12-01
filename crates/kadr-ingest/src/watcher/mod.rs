@@ -4,6 +4,6 @@ pub mod pipeline;
 pub mod worker;
 
 pub use debouncer::DebounceQueue;
-pub use fs_watcher::{scan_directory_recursive, start_library_watcher};
+pub use fs_watcher::{scan_directory_recursive, start_library_watcher, LibraryWatcherRegistry};
 pub use pipeline::IngestPipeline;
 pub use worker::{IngestMessage, IngestWorker};

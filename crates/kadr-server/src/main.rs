@@ -236,7 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.scanner.use_ffprobe,
         Some(thumbnails_dir),
     ));
-    let mut watchers = Vec::new();
+    let watcher_registry = kadr_ingest::watcher::LibraryWatcherRegistry::new();
 
     for lib in &active_libraries {
         if kadr_core::plugin::is_plugin_path(&lib.path) {
@@ -252,7 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Duration::from_millis(config.scanner.debounce_millis),
             )
             .await?;
-            watchers.push(watcher);
+            watcher_registry.insert(lib.id.clone(), watcher).await;
         } else {
             error!(library = %lib.name, path = ?lib.path, "Library path does not exist, skipping watcher");
         }
@@ -457,7 +457,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .layer(axum::Extension(storyboard_service))
     .layer(axum::Extension(plugin_service.clone()))
-    .layer(axum::Extension(metadata_service));
+    .layer(axum::Extension(metadata_service))
+    .layer(axum::Extension(watcher_registry.clone()));
 
     // Mount static web SPA serving if assets exist
     let env_web = std::env::var("KADR_WEB_DIR")
@@ -519,7 +520,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     prune_handle.abort();
     health_monitor_handle.abort();
     plugin_service.shutdown_managed_plugins().await;
-    drop(watchers);
+    watcher_registry.clear().await;
+    drop(watcher_registry);
     drop(ingest_tx);
     if let Err(e) = worker_handle.await {
         error!(error = ?e, "Ingest worker task panicked or failed during execution");

@@ -402,6 +402,192 @@ async fn test_scan_library_routes_to_ingest_worker() {
 }
 
 #[tokio::test]
+async fn test_scan_library_prunes_deleted_files_and_orphaned_shows_from_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("prune_scan.db");
+    let pool = kadr_storage::pool::create_pool(&db_path, 2).unwrap();
+    kadr_storage::pool::initialize_database(&pool)
+        .await
+        .unwrap();
+
+    let user_repo = UserRepository::new(pool.clone());
+    let playback_repo = PlaybackRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool.clone());
+    let lib_repo = LibraryRepository::new(pool.clone());
+
+    let admin_user = kadr_core::models::User {
+        id: "admin-prune".to_string(),
+        username: "admin".to_string(),
+        pin_hash: kadr_server::auth::pin::hash_pin("1234").expect("hash pin"),
+        role: kadr_core::models::UserRole::Admin,
+        created_at: 1_700_000_000,
+    };
+    user_repo.create(&admin_user).await.expect("create admin");
+    let jwt_svc = JwtService::new("test-secret-with-sufficient-entropy-for-hmac-sha256", 3600);
+    let admin_token = jwt_svc.generate_token(&admin_user).expect("admin token");
+    let rate_limiter = RateLimiter::new(10, Duration::from_secs(60), Duration::from_secs(60));
+    let session_registry = Arc::new(SessionRegistry::new());
+    let layout_registry = LayoutRegistry::new();
+    let widget_resolver = Arc::new(WidgetResolver::new(
+        media_repo.clone(),
+        playback_repo.clone(),
+    ));
+    let temp_cache = dir.path().join("subtitles-cache");
+    let subtitle_service = Arc::new(SubtitleDeliveryService::new(
+        temp_cache,
+        SubtitleRepository::new(pool.clone()),
+        media_repo.clone(),
+    ));
+    let opensubtitles_client = Arc::new(OpenSubtitlesClient::new(None, None));
+    let event_bus = Arc::new(EventBus::default_bus());
+    let telemetry_collector = Arc::new(TelemetryCollector::new(
+        db_path,
+        session_registry.clone(),
+        event_bus.clone(),
+    ));
+
+    let (ingest_tx, ingest_rx) = tokio::sync::mpsc::channel(50);
+    let bus_for_worker = event_bus.clone();
+    let worker = kadr_ingest::watcher::IngestWorker::new(ingest_rx, media_repo.clone())
+        .with_event_callback(move |ev| {
+            bus_for_worker.publish(ev);
+        });
+    let _worker_handle = tokio::spawn(worker.run());
+
+    let pipeline = Arc::new(kadr_ingest::watcher::IngestPipeline::new(false, None));
+    let config = Arc::new(RwLock::new(AppConfig::default()));
+    let identity = Arc::new(kadr_server::identity::ServerIdentity {
+        id: "00000000-0000-0000-0000-000000000000".to_string(),
+    });
+
+    let app = kadr_server::api::create_router_with_ingest(
+        user_repo,
+        playback_repo,
+        media_repo.clone(),
+        lib_repo.clone(),
+        jwt_svc,
+        rate_limiter,
+        session_registry,
+        layout_registry,
+        widget_resolver,
+        subtitle_service,
+        opensubtitles_client,
+        event_bus,
+        telemetry_collector,
+        ingest_tx,
+        pipeline,
+        config,
+        identity,
+    );
+
+    // 1. Create Movies library (2 files) and Shows library (1 episode inside Show/Season 1)
+    let movies_dir = dir.path().join("movies");
+    std::fs::create_dir_all(&movies_dir).unwrap();
+    let keep_movie = movies_dir.join("Matrix.1999.1080p.mkv");
+    let deleted_movie = movies_dir.join("Memento.2000.1080p.mkv");
+    std::fs::write(&keep_movie, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+    std::fs::write(&deleted_movie, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+
+    let shows_dir = dir.path().join("shows");
+    let season_dir = shows_dir.join("Severance").join("Season 1");
+    std::fs::create_dir_all(&season_dir).unwrap();
+    let deleted_ep = season_dir.join("Severance.S01E01.1080p.mkv");
+    std::fs::write(&deleted_ep, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+
+    let movies_lib = lib_repo
+        .create_with_paths(
+            "movies-prune",
+            "Movies",
+            std::slice::from_ref(&movies_dir),
+            kadr_core::models::MediaType::Movie,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let shows_lib = lib_repo
+        .create_with_paths(
+            "shows-prune",
+            "TV Shows",
+            std::slice::from_ref(&shows_dir),
+            kadr_core::models::MediaType::Show,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Initial scan ingests both libraries
+    for lib_id in [&movies_lib.id, &shows_lib.id] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/libraries/{lib_id}/scan"))
+            .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+    }
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        media_repo
+            .list_by_library(&movies_lib.id, 10, 0)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    // Shows library has 1 Episode + 1 synthetic Show parent = 2 items
+    assert_eq!(
+        media_repo
+            .list_by_library(&shows_lib.id, 10, 0)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 2. Delete Memento.2000.1080p.mkv and Severance.S01E01.1080p.mkv on disk (leaving empty Severance/Season 1 folder)
+    std::fs::remove_file(&deleted_movie).unwrap();
+    std::fs::remove_file(&deleted_ep).unwrap();
+
+    // 3. Enforce library scan from the API/UI
+    for lib_id in [&movies_lib.id, &shows_lib.id] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/libraries/{lib_id}/scan"))
+            .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+    }
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+
+    let remaining_movies = media_repo
+        .list_by_library(&movies_lib.id, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining_movies.len(),
+        1,
+        "deleted movie must be pruned when scanning library"
+    );
+    assert_eq!(remaining_movies[0].title, "Matrix");
+
+    let remaining_shows = media_repo
+        .list_by_library(&shows_lib.id, 10, 0)
+        .await
+        .unwrap();
+    assert!(
+        remaining_shows.is_empty(),
+        "deleted episode and its orphaned synthetic Show must be pruned when scanning library, got: {remaining_shows:?}"
+    );
+}
+
+#[tokio::test]
 async fn test_update_library_name() {
     let ctx = setup_test_context().await;
 

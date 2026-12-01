@@ -579,3 +579,129 @@ fn test_scan_directory_recursive_discovers_all_supported_video_extensions() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_ingest_worker_delete_directory_prefix_and_orphan_show() {
+    let dir = tempdir().unwrap();
+    let real_shows = dir.path().join("real_shows");
+    let season_dir = real_shows.join("Andor").join("Season 1");
+    std::fs::create_dir_all(&season_dir).unwrap();
+
+    let ep_file = season_dir.join("Andor.S01E01.1080p.mkv");
+    std::fs::write(&ep_file, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+
+    let watch_root = dir.path().join("linked_shows");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_shows, &watch_root).unwrap();
+    #[cfg(not(unix))]
+    let watch_root = real_shows.clone();
+
+    let pool = kadr_storage::create_in_memory_pool().unwrap();
+    kadr_storage::initialize_database(&pool).await.unwrap();
+
+    let lib_repo = kadr_storage::LibraryRepository::new(pool.clone());
+    let library = Library {
+        id: "shows".to_string(),
+        name: "TV Shows".to_string(),
+        path: watch_root.clone(),
+        paths: vec![watch_root.clone()],
+        media_type: MediaType::Show,
+        created_at: 1700000000,
+        ..Default::default()
+    };
+    lib_repo.insert(&library).await.unwrap();
+
+    let repo = MediaItemRepository::new(pool.clone());
+    let pipeline = IngestPipeline::new(false, None);
+    let (ep_item, subs) = pipeline
+        .process_file(
+            &library,
+            &watch_root.join("Andor/Season 1/Andor.S01E01.1080p.mkv"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (tx, rx) = tokio::sync::mpsc::channel(10);
+    let worker = IngestWorker::new(rx, repo.clone());
+    let worker_handle = tokio::spawn(worker.run());
+
+    tx.send(IngestMessage::Upsert(ep_item, subs)).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    assert_eq!(repo.list_by_library("shows", 10, 0).await.unwrap().len(), 2);
+
+    // Delete the whole "Andor" directory via the symlinked watch root
+    std::fs::remove_dir_all(real_shows.join("Andor")).unwrap();
+    tx.send(IngestMessage::Delete(watch_root.join("Andor")))
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let remaining = repo.list_by_library("shows", 10, 0).await.unwrap();
+    assert!(
+        remaining.is_empty(),
+        "deleting directory via symlinked watch path must remove nested episode and orphaned Show, got: {remaining:?}"
+    );
+
+    drop(tx);
+    worker_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_reconcile_library_preserves_unmounted_missing_root() {
+    let dir = tempdir().unwrap();
+    let mounted_root = dir.path().join("nas_movies");
+    std::fs::create_dir_all(&mounted_root).unwrap();
+    let film = mounted_root.join("Stalker.1979.1080p.mkv");
+    std::fs::write(&film, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+    let canon_film = std::fs::canonicalize(&film).unwrap();
+
+    let pool = kadr_storage::create_in_memory_pool().unwrap();
+    kadr_storage::initialize_database(&pool).await.unwrap();
+    let lib_repo = kadr_storage::LibraryRepository::new(pool.clone());
+    let repo = MediaItemRepository::new(pool.clone());
+
+    let library = Library {
+        id: "nas".to_string(),
+        name: "NAS Movies".to_string(),
+        path: mounted_root.clone(),
+        paths: vec![mounted_root.clone()],
+        media_type: MediaType::Movie,
+        created_at: 1700000000,
+        ..Default::default()
+    };
+    lib_repo.insert(&library).await.unwrap();
+
+    repo.upsert_batch(&[MediaItem {
+        id: None,
+        library_id: "nas".to_string(),
+        item_type: MediaType::Movie,
+        title: "Stalker".to_string(),
+        original_title: None,
+        release_year: Some(1979),
+        added_at: 1700000000,
+        file_path: canon_film,
+        file_name: "Stalker.1979.1080p.mkv".to_string(),
+        file_size: 6,
+        technical: Default::default(),
+        metadata: Default::default(),
+        locked_fields: Vec::new(),
+    }])
+    .await
+    .unwrap();
+
+    // Simulate external drive becoming unmounted/missing (root directory itself disappears)
+    std::fs::remove_dir_all(&mounted_root).unwrap();
+    assert!(!mounted_root.exists());
+
+    let pruned = repo
+        .prune_missing_for_library("nas", std::slice::from_ref(&mounted_root))
+        .await
+        .unwrap();
+    assert!(
+        pruned.is_empty(),
+        "must NOT wipe catalog when configured library root itself is unmounted/missing"
+    );
+    assert_eq!(repo.list_by_library("nas", 10, 0).await.unwrap().len(), 1);
+}

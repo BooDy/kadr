@@ -674,14 +674,188 @@ impl MediaItemRepository {
     }
 
     pub async fn delete_by_path<P: AsRef<Path>>(&self, path: P) -> Result<bool> {
-        let path_str = path.as_ref().to_string_lossy().into_owned();
+        let removed = self.delete_by_path_or_prefix(path).await?;
+        Ok(!removed.is_empty())
+    }
+
+    pub async fn delete_by_path_or_prefix<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Vec<(String, PathBuf)>> {
+        let raw_path = path.as_ref().to_path_buf();
+        if kadr_core::plugin::is_plugin_path(&raw_path) {
+            return Ok(Vec::new());
+        }
+        let resolved_path = resolve_canonical_or_ancestor(&raw_path);
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let rows = c.execute(
-                "DELETE FROM media_items WHERE file_path = ?1",
-                params![path_str],
-            )?;
-            Ok(rows > 0)
+            let mut candidates = Vec::new();
+            for p in [&raw_path, &resolved_path] {
+                let s = trim_trailing_sep(&p.to_string_lossy());
+                if !s.is_empty() && s != "/" && !candidates.contains(&s) {
+                    candidates.push(s);
+                }
+            }
+            if candidates.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let tx = c.transaction()?;
+            let mut matched: Vec<(i64, String, PathBuf)> = Vec::new();
+            let mut seen_ids = std::collections::HashSet::new();
+
+            for cand in &candidates {
+                let like_prefix = format!("{}/%", escape_sql_like(cand));
+                let mut stmt = tx.prepare(
+                    "SELECT id, library_id, file_path FROM media_items \
+                     WHERE file_path NOT LIKE 'plugin://%' \
+                       AND (file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\')",
+                )?;
+                let rows = stmt.query_map(params![cand, like_prefix], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        PathBuf::from(r.get::<_, String>(2)?),
+                    ))
+                })?;
+                for row in rows {
+                    let entry = row?;
+                    if seen_ids.insert(entry.0) {
+                        matched.push(entry);
+                    }
+                }
+            }
+
+            if matched.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let ids: Vec<i64> = matched.iter().map(|(id, _, _)| *id).collect();
+            let affected_playlists = collect_playlists_for_items(&tx, &ids)?;
+            let mut affected_libs = std::collections::BTreeSet::new();
+            let mut deleted_pairs = Vec::with_capacity(matched.len());
+
+            for (id, lib_id, fpath) in matched {
+                tx.execute("DELETE FROM media_items WHERE id = ?1", params![id])?;
+                affected_libs.insert(lib_id.clone());
+                deleted_pairs.push((lib_id, fpath));
+            }
+
+            for lib_id in &affected_libs {
+                prune_orphaned_shows_in_tx(&tx, lib_id)?;
+            }
+            recompact_playlists_in_tx(&tx, &affected_playlists)?;
+
+            tx.commit()?;
+            Ok(deleted_pairs)
+        })
+        .await?
+    }
+
+    pub async fn prune_missing_for_library(
+        &self,
+        library_id: &str,
+        configured_roots: &[PathBuf],
+    ) -> Result<Vec<PathBuf>> {
+        if configured_roots
+            .iter()
+            .any(|p| kadr_core::plugin::is_plugin_path(p))
+        {
+            return Ok(Vec::new());
+        }
+
+        let mut existing_roots = Vec::new();
+        let mut missing_roots = Vec::new();
+        for root in configured_roots {
+            if root.as_os_str().is_empty() {
+                continue;
+            }
+            if root.exists() {
+                if !existing_roots.contains(root) {
+                    existing_roots.push(root.clone());
+                }
+                if let Ok(canon) = std::fs::canonicalize(root) {
+                    if !existing_roots.contains(&canon) {
+                        existing_roots.push(canon);
+                    }
+                }
+            } else {
+                if !missing_roots.contains(root) {
+                    missing_roots.push(root.clone());
+                }
+                let resolved = resolve_canonical_or_ancestor(root);
+                if !missing_roots.contains(&resolved) {
+                    missing_roots.push(resolved);
+                }
+            }
+        }
+
+        let lib_id = library_id.to_string();
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let tx = c.transaction()?;
+            let mut to_delete: Vec<(i64, PathBuf)> = Vec::new();
+
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, item_type, file_name, file_path FROM media_items WHERE library_id = ?1",
+                )?;
+                let rows = stmt.query_map(params![&lib_id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?;
+
+                for row in rows {
+                    let (id, item_type, file_name, path_str) = row?;
+                    if path_str.starts_with("plugin://") {
+                        continue;
+                    }
+                    // Synthetic parent Show containers are reconciled based on remaining episodes below.
+                    if item_type == "show" && file_name.is_empty() {
+                        continue;
+                    }
+
+                    let item_path = Path::new(&path_str);
+                    // Safety guard: never wipe items under a root folder that is currently unmounted / missing.
+                    if missing_roots.iter().any(|mr| item_path.starts_with(mr)) {
+                        continue;
+                    }
+
+                    let outside_configured_roots = !existing_roots.is_empty()
+                        && !existing_roots.iter().any(|er| item_path.starts_with(er));
+
+                    if !item_path.exists() || outside_configured_roots {
+                        to_delete.push((id, item_path.to_path_buf()));
+                    }
+                }
+            }
+
+            let ids: Vec<i64> = to_delete.iter().map(|(id, _)| *id).collect();
+            let affected_playlists = if ids.is_empty() {
+                std::collections::BTreeSet::new()
+            } else {
+                collect_playlists_for_items(&tx, &ids)?
+            };
+
+            let mut removed_paths = Vec::with_capacity(to_delete.len());
+            for (id, p) in to_delete {
+                tx.execute("DELETE FROM media_items WHERE id = ?1", params![id])?;
+                removed_paths.push(p);
+            }
+
+            let orphan_shows_removed = prune_orphaned_shows_in_tx(&tx, &lib_id)?;
+            if !affected_playlists.is_empty() {
+                recompact_playlists_in_tx(&tx, &affected_playlists)?;
+            }
+
+            if !removed_paths.is_empty() || orphan_shows_removed > 0 {
+                tx.commit()?;
+            }
+            Ok(removed_paths)
         })
         .await?
     }
@@ -1350,4 +1524,127 @@ pub(crate) fn map_media_item_row(row: &rusqlite::Row) -> rusqlite::Result<MediaI
         metadata,
         locked_fields,
     })
+}
+
+fn trim_trailing_sep(s: &str) -> String {
+    if s == "/" {
+        return "/".to_string();
+    }
+    s.trim_end_matches(['/', '\\']).to_string()
+}
+
+fn escape_sql_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn resolve_canonical_or_ancestor(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon_anc) = std::fs::canonicalize(ancestor) {
+            if let Ok(rel) = path.strip_prefix(ancestor) {
+                return canon_anc.join(rel);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn collect_playlists_for_items(
+    tx: &rusqlite::Transaction<'_>,
+    media_ids: &[i64],
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut affected = std::collections::BTreeSet::new();
+    let mut stmt =
+        tx.prepare("SELECT DISTINCT playlist_id FROM playlist_items WHERE media_item_id = ?1")?;
+    for &id in media_ids {
+        let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            affected.insert(r?);
+        }
+    }
+    Ok(affected)
+}
+
+fn recompact_playlists_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    playlist_ids: &std::collections::BTreeSet<String>,
+) -> rusqlite::Result<()> {
+    for pl_id in playlist_ids {
+        let ordered_ids: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT media_item_id FROM playlist_items \
+                 WHERE playlist_id = ?1 ORDER BY position ASC, added_at ASC",
+            )?;
+            let rows = stmt.query_map(params![pl_id], |r| r.get::<_, i64>(0))?;
+            let mut ids = Vec::new();
+            for r in rows {
+                ids.push(r?);
+            }
+            ids
+        };
+        for (idx, media_id) in ordered_ids.into_iter().enumerate() {
+            tx.execute(
+                "UPDATE playlist_items SET position = ?1 WHERE playlist_id = ?2 AND media_item_id = ?3",
+                params![idx as i64, pl_id, media_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn prune_orphaned_shows_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    library_id: &str,
+) -> rusqlite::Result<usize> {
+    let orphan_show_ids: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT s.id FROM media_items s \
+             WHERE s.library_id = ?1 \
+               AND s.item_type = 'show' \
+               AND s.file_name = '' \
+               AND s.file_path NOT LIKE 'plugin://%' \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM media_items ep \
+                   WHERE ep.library_id = s.library_id \
+                     AND ep.id != s.id \
+                     AND ( \
+                         (json_extract(ep.metadata, '$.series_title') IS NOT NULL \
+                          AND LOWER(json_extract(ep.metadata, '$.series_title')) = LOWER(s.title)) \
+                         OR (ep.item_type = 'episode' AND LOWER(ep.title) LIKE LOWER(s.title) || '%') \
+                     ) \
+               )",
+        )?;
+        let rows = stmt.query_map(params![library_id], |r| r.get::<_, i64>(0))?;
+        let mut ids = Vec::new();
+        for r in rows {
+            ids.push(r?);
+        }
+        ids
+    };
+
+    if orphan_show_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let affected_playlists = collect_playlists_for_items(tx, &orphan_show_ids)?;
+    let count = orphan_show_ids.len();
+    for id in orphan_show_ids {
+        tx.execute("DELETE FROM media_items WHERE id = ?1", params![id])?;
+    }
+    if !affected_playlists.is_empty() {
+        recompact_playlists_in_tx(tx, &affected_playlists)?;
+    }
+    Ok(count)
 }

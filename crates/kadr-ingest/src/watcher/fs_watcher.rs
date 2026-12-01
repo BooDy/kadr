@@ -184,7 +184,36 @@ pub async fn start_library_watcher(
                 }
             }
         }
+        let _ = tx_clone
+            .send(IngestMessage::ReconcileLibrary {
+                library_id: lib_clone.id.clone(),
+                roots: paths_clone,
+            })
+            .await;
     });
 
     Ok(watcher)
+}
+
+#[derive(Clone, Default)]
+pub struct LibraryWatcherRegistry {
+    watchers: Arc<tokio::sync::Mutex<std::collections::HashMap<String, RecommendedWatcher>>>,
+}
+
+impl LibraryWatcherRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn insert(&self, library_id: String, watcher: RecommendedWatcher) {
+        self.watchers.lock().await.insert(library_id, watcher);
+    }
+
+    pub async fn remove(&self, library_id: &str) {
+        self.watchers.lock().await.remove(library_id);
+    }
+
+    pub async fn clear(&self) {
+        self.watchers.lock().await.clear();
+    }
 }
