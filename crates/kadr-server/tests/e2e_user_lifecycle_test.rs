@@ -892,3 +892,79 @@ async fn test_synthetic_auth_me_fallback_and_outer_seeded_tracker_precedence() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn test_pinless_standard_login_does_not_reset_admin_pin_rate_limiter() {
+    let h = setup_harness().await;
+
+    let (status, kids_created) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/users",
+        Some(&h.admin_token),
+        Some(json!({ "username": "Kids", "role": "standard" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let kids_id = kids_created["id"].as_str().unwrap().to_string();
+
+    let peer: SocketAddr = "203.0.113.88:6000".parse().unwrap();
+
+    // 1. Send max_attempts - 1 (4) failed Admin PIN guesses from `peer`
+    for _ in 0..4 {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/pin")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "user_id": h.admin_id, "pin": "0000" }).to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let res = h.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 2. Interleave 1 successful PIN-less Standard login from the same `peer`
+    let mut pinless_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/pin")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "user_id": kids_id, "pin": "" }).to_string(),
+        ))
+        .unwrap();
+    pinless_req.extensions_mut().insert(ConnectInfo(peer));
+    let pinless_res = h.app.clone().oneshot(pinless_req).await.unwrap();
+    assert_eq!(pinless_res.status(), StatusCode::OK);
+
+    // 3. Send 1 more failed Admin PIN guess (5th total failure)
+    let mut fifth_fail_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/pin")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "user_id": h.admin_id, "pin": "0000" }).to_string(),
+        ))
+        .unwrap();
+    fifth_fail_req.extensions_mut().insert(ConnectInfo(peer));
+    let fifth_fail_res = h.app.clone().oneshot(fifth_fail_req).await.unwrap();
+    assert_eq!(fifth_fail_res.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Subsequent attempt from `peer` MUST be locked out with 429 RATE_LIMITED
+    let mut locked_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/pin")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "user_id": h.admin_id, "pin": "1234" }).to_string(),
+        ))
+        .unwrap();
+    locked_req.extensions_mut().insert(ConnectInfo(peer));
+    let locked_res = h.app.clone().oneshot(locked_req).await.unwrap();
+    assert_eq!(locked_res.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(locked_res.headers().get("Retry-After").is_some());
+    let locked_bytes = to_bytes(locked_res.into_body(), 1024 * 16).await.unwrap();
+    let locked_json: Value = serde_json::from_slice(&locked_bytes).unwrap();
+    assert_eq!(locked_json["code"], "RATE_LIMITED");
+}

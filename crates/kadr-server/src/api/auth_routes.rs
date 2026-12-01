@@ -181,7 +181,6 @@ pub async fn profile_pin_auth(
                 .into_response();
         }
 
-        limiter.record_success(&client_ip).await;
         if let Some(Extension(ref tracker)) = tracker {
             tracker.upsert(&user);
         }

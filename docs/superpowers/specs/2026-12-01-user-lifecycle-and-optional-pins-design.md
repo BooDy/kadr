@@ -211,7 +211,7 @@ Returns `ProfileCard[]` ordered by `username ASC` (`COLLATE NOCASE`):
   2. Lookup `user_repo.get_by_id(&payload.user_id)`: if `None`, record failure and return `401`.
   3. **PIN-less fast path:** If `!user.has_pin()`:
      - If `user.role != UserRole::Standard`: return `401` (`ADMIN_PIN_REQUIRED` defense-in-depth).
-     - Otherwise `limiter.record_success(&client_ip)`, `tracker.upsert(&user)`, mint JWT (carrying `user.token_version`), and return `200 OK` `AuthResponse` (where `AuthUserSummary` carries `{ id, username, role, has_pin, avatar_color }`, omitting `avatar_color` when `None`).
+     - Otherwise leave `RateLimiter` state untouched (neither `record_failure` nor `record_success`, so unauthenticated PIN-less logins cannot reset IP failure counters accumulated against PIN-protected profiles), call `tracker.upsert(&user)`, mint JWT (carrying `user.token_version`), and return `200 OK` `AuthResponse` (where `AuthUserSummary` carries `{ id, username, role, has_pin, avatar_color }`, omitting `avatar_color` when `None`).
   4. **PIN-protected path:** Verify `payload.pin` via `verify_pin(&payload.pin, &user.pin_hash)`. On match, `limiter.record_success`, `tracker.upsert(&user)`, and return `200 OK` `AuthResponse`; on mismatch, `limiter.record_failure` and return `401`.
 
 #### 3. `GET /api/v1/auth/me` (`AuthUser`)

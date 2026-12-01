@@ -913,7 +913,7 @@ Expected: FAIL (`404` / `405` on `/api/v1/users/me` and `/api/v1/users/{id}`, PI
    - Make `PinAuthRequest.pin` `#[serde(default)] pub pin: String`.
    - Extend `AuthUserSummary` with `pub has_pin: bool` and `#[serde(default, skip_serializing_if = "Option::is_none")] pub avatar_color: Option<String>`.
    - Inject `OptionalExtension` / `Option<Extension<UserAuthTracker>>` (or `Extension<UserAuthTracker>` via router middleware):
-     - When `!user.has_pin()`: if `user.role != UserRole::Standard`, return `401` `{ "error": "Administrator profiles require a PIN", "code": "ADMIN_PIN_REQUIRED" }`; otherwise record limiter success, `tracker.upsert(&user)`, mint token, and return `AuthResponse`.
+     - When `!user.has_pin()`: if `user.role != UserRole::Standard`, return `401` `{ "error": "Administrator profiles require a PIN", "code": "ADMIN_PIN_REQUIRED" }`; otherwise leave `RateLimiter` state untouched (do NOT call `limiter.record_success(&client_ip)` so PIN-less logins cannot reset IP failure counters), `tracker.upsert(&user)`, mint token, and return `AuthResponse`.
      - When `user.has_pin()`: verify PIN as before, calling `tracker.upsert(&user)` on success.
    - Update `get_current_user` (`GET /api/v1/auth/me`) to load `user_repo.get_by_id(&auth_user.id)` and return `{ id, username, role, has_pin, avatar_color }` (falling back to `has_pin: true, avatar_color: None` if synthetic test user is not in DB).
 
