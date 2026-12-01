@@ -51,7 +51,7 @@ impl UserAuthTracker {
         guard.seeded = true;
     }
 
-    pub fn upsert(&self, user: &User) {
+    pub fn register_created(&self, user: &User) {
         let mut guard = self.inner.write().expect("auth tracker lock poisoned");
         guard.revoked_ids.remove(&user.id);
         guard.snapshots.insert(
@@ -62,6 +62,27 @@ impl UserAuthTracker {
                 token_version: user.token_version,
             },
         );
+    }
+
+    pub fn upsert(&self, user: &User) -> bool {
+        let mut guard = self.inner.write().expect("auth tracker lock poisoned");
+        if guard.revoked_ids.contains(&user.id) {
+            return false;
+        }
+        if let Some(existing) = guard.snapshots.get(&user.id) {
+            if existing.token_version > user.token_version {
+                return false;
+            }
+        }
+        guard.snapshots.insert(
+            user.id.clone(),
+            UserAuthSnapshot {
+                username: user.username.clone(),
+                role: user.role,
+                token_version: user.token_version,
+            },
+        );
+        true
     }
 
     pub fn revoke(&self, user_id: &str) {
@@ -108,7 +129,23 @@ impl UserAuthTracker {
             LookupState::UnseededMiss => {
                 if let Some(repo) = user_repo {
                     if let Ok(Some(db_user)) = repo.get_by_id(&claims.sub).await {
-                        self.upsert(&db_user);
+                        if !self.upsert(&db_user) {
+                            let guard = self.inner.read().expect("auth tracker lock poisoned");
+                            if guard.revoked_ids.contains(&claims.sub) {
+                                return Err("Session has been revoked");
+                            }
+                            if let Some(snap) = guard.snapshots.get(&claims.sub) {
+                                if snap.token_version != claims.token_version {
+                                    return Err("Session token has been superseded");
+                                }
+                                return Ok(AuthUser {
+                                    id: claims.sub.clone(),
+                                    username: snap.username.clone(),
+                                    role: snap.role,
+                                });
+                            }
+                            return Err("Session token has been superseded");
+                        }
                         if db_user.token_version != claims.token_version {
                             return Err("Session token has been superseded");
                         }

@@ -374,7 +374,7 @@ All three endpoints require an authenticated `admin` token (`RequireAdmin`, retu
    - **Safety Guards**: Rejects self-deletion with `409 CANNOT_DELETE_SELF` and deleting the sole remaining administrator with `409 LAST_ADMIN` (`404 NOT_FOUND` if unknown).
    - **Cascade & Immediate Session Revocation (`token_version` & `UserAuthTracker`)**:
      - Any mutation to `role` or `pin_hash` (via `PATCH /api/v1/users/me` or `PATCH /api/v1/users/{id}`) atomically increments `users.token_version` in SQLite and updates the in-memory `UserAuthTracker`. Existing JWTs carrying an older `token_version` are immediately rejected with `401 Unauthorized` (`{"error": "Session token has been superseded"}`), and updated `role` / `username` snapshots take effect immediately across all authenticated routes without per-request DB queries.
-     - Deleting a user cascades across `playback_states`, `user_favorites`, owned `playlists` (`playlist_items`), and `layout_overrides`, evicts cached per-user layouts and active playback sessions, and marks the user ID revoked in `UserAuthTracker` (`401 {"error": "Session has been revoked"}`).
+     - Deleting a user cascades across `user_playback_states`, `user_favorites`, owned `playlists` (`playlist_items`), and `layout_overrides`, evicts cached per-user layouts and active playback sessions, and marks the user ID revoked in `UserAuthTracker` (`401 {"error": "Session has been revoked"}`).
 
 ### 3.4 Private Libraries & Unlock Tokens
 

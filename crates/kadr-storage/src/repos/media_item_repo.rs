@@ -839,8 +839,11 @@ impl MediaItemRepository {
                         continue;
                     }
 
-                    let outside_configured_roots = !existing_roots.is_empty()
-                        && !existing_roots.iter().any(|er| item_path.starts_with(er));
+                    let has_configured_roots =
+                        !existing_roots.is_empty() || !missing_roots.is_empty();
+                    let outside_configured_roots = has_configured_roots
+                        && !existing_roots.iter().any(|er| item_path.starts_with(er))
+                        && !missing_roots.iter().any(|mr| item_path.starts_with(mr));
 
                     if !item_path.exists() || outside_configured_roots {
                         to_delete.push((id, item_path.to_path_buf()));

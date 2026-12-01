@@ -227,7 +227,7 @@ pub async fn create_user(
     match user_repo.create_strict(&new_user).await {
         Ok(()) => {
             if let Some(Extension(ref tracker)) = tracker {
-                tracker.upsert(&new_user);
+                tracker.register_created(&new_user);
             }
             (StatusCode::CREATED, Json(ProfileCard::from(&new_user))).into_response()
         }

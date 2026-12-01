@@ -704,4 +704,40 @@ async fn test_reconcile_library_preserves_unmounted_missing_root() {
         "must NOT wipe catalog when configured library root itself is unmounted/missing"
     );
     assert_eq!(repo.list_by_library("nas", 10, 0).await.unwrap().len(), 1);
+
+    // If an active secondary root was removed from configured_roots while `mounted_root` is unmounted,
+    // items under the removed root ARE pruned while items under `mounted_root` remain protected.
+    let removed_root = dir.path().join("detached_drive");
+    std::fs::create_dir_all(&removed_root).unwrap();
+    let detached_film = removed_root.join("Solaris.1972.1080p.mkv");
+    std::fs::write(&detached_film, [0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00]).unwrap();
+    let canon_detached = std::fs::canonicalize(&detached_film).unwrap();
+
+    repo.upsert_batch(&[MediaItem {
+        id: None,
+        library_id: "nas".to_string(),
+        item_type: MediaType::Movie,
+        title: "Solaris".to_string(),
+        original_title: None,
+        release_year: Some(1972),
+        added_at: 1700000001,
+        file_path: canon_detached.clone(),
+        file_name: "Solaris.1972.1080p.mkv".to_string(),
+        file_size: 6,
+        technical: Default::default(),
+        metadata: Default::default(),
+        locked_fields: Vec::new(),
+    }])
+    .await
+    .unwrap();
+    assert_eq!(repo.list_by_library("nas", 10, 0).await.unwrap().len(), 2);
+
+    let pruned_detached = repo
+        .prune_missing_for_library("nas", std::slice::from_ref(&mounted_root))
+        .await
+        .unwrap();
+    assert_eq!(pruned_detached, vec![canon_detached]);
+    let remaining = repo.list_by_library("nas", 10, 0).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].title, "Stalker");
 }

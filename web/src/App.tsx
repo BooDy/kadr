@@ -186,6 +186,14 @@ export const App: FC = () => {
     refreshLibraries();
   };
 
+  const handleCurrentUserUpdated = useCallback((updated: User) => {
+    setCurrentUser(updated);
+    if (updated.role !== 'admin') {
+      setCurrentView((prev) => (prev === 'admin' ? 'home' : prev));
+      setPreviousView((prev) => (prev === 'admin' ? 'home' : prev));
+    }
+  }, []);
+
   const handleLogout = () => {
     api.logout();
     setCurrentUser(null);
@@ -561,7 +569,7 @@ export const App: FC = () => {
             {currentView === 'admin' && currentUser?.role === 'admin' && (
               <AdminDashboard
                 currentUser={currentUser}
-                onCurrentUserUpdated={setCurrentUser}
+                onCurrentUserUpdated={handleCurrentUserUpdated}
                 onPlayItem={handlePlayItem}
                 onLibrariesChange={refreshLibraries}
               />
@@ -618,7 +626,7 @@ export const App: FC = () => {
           <ProfileSettingsModal
             user={currentUser}
             onClose={() => setIsProfileSettingsOpen(false)}
-            onUpdated={(updated) => setCurrentUser(updated)}
+            onUpdated={handleCurrentUserUpdated}
           />
         )}
 

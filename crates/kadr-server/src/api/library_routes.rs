@@ -821,7 +821,7 @@ pub async fn remove_library_path(
                 if let Some(Extension(ref registry)) = watcher_registry {
                     if !kadr_core::plugin::is_plugin_path(&updated_lib.path) {
                         let debounce_ms = config.read().await.scanner.debounce_millis;
-                        if let Ok(watcher) = start_library_watcher(
+                        match start_library_watcher(
                             updated_lib.clone(),
                             pipeline.clone(),
                             ingest_tx.clone(),
@@ -829,7 +829,27 @@ pub async fn remove_library_path(
                         )
                         .await
                         {
-                            registry.insert(updated_lib.id.clone(), watcher).await;
+                            Ok(watcher) => {
+                                registry.insert(updated_lib.id.clone(), watcher).await;
+                            }
+                            Err(e) => {
+                                error!(
+                                    library = %updated_lib.name,
+                                    error = %e,
+                                    "Failed to restart filesystem watcher after path removal; falling back to reconciliation"
+                                );
+                                registry.remove(&updated_lib.id).await;
+                                let tx_clone = ingest_tx.clone();
+                                let lib_id_clone = id.clone();
+                                tokio::spawn(async move {
+                                    let _ = tx_clone
+                                        .send(IngestMessage::ReconcileLibrary {
+                                            library_id: lib_id_clone,
+                                            roots: remaining_roots,
+                                        })
+                                        .await;
+                                });
+                            }
                         }
                     }
                 } else {

@@ -650,3 +650,199 @@ async fn test_user_cache_eviction_in_layout_and_session_registries() {
     assert!(session_reg.get("sess-keep-1").await.is_some());
     assert_eq!(session_reg.len().await, 1);
 }
+
+#[tokio::test]
+async fn test_user_auth_tracker_upsert_is_monotonic_and_does_not_unrevoke_deleted_user() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::{get, post},
+        Extension, Router,
+    };
+    use kadr_core::models::{User, UserRole};
+    use kadr_server::api::auth_routes::profile_pin_auth;
+    use kadr_server::auth::pin::hash_pin;
+    use kadr_server::auth::rate_limiter::RateLimiter;
+    use kadr_server::auth::{AuthUser, JwtService, UserAuthTracker};
+    use kadr_storage::pool::{create_in_memory_pool, initialize_database};
+    use kadr_storage::repos::UserRepository;
+    use tower::ServiceExt;
+
+    let jwt = JwtService::new("secret-key-at-least-32-bytes-long!!", 3600);
+    let pin_hash = hash_pin("1234").unwrap();
+
+    let v1_user = User {
+        id: "u-race".to_string(),
+        username: "Racer V1".to_string(),
+        pin_hash: pin_hash.clone(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 1,
+    };
+    let v2_user = User {
+        username: "Racer V2".to_string(),
+        token_version: 2,
+        ..v1_user.clone()
+    };
+
+    let tracker = UserAuthTracker::seeded(std::slice::from_ref(&v1_user));
+    let token_v1 = jwt.generate_token(&v1_user).unwrap();
+    let token_v2 = jwt.generate_token(&v2_user).unwrap();
+
+    let app = Router::new()
+        .route(
+            "/whoami",
+            get(|u: AuthUser| async move { format!("{}:{:?}", u.username, u.role) }),
+        )
+        .layer(Extension(jwt.clone()))
+        .layer(Extension(tracker.clone()));
+
+    // 1. Monotonic token_version: v2 followed by out-of-order v1 returns false and preserves v2
+    assert!(tracker.upsert(&v2_user));
+    assert!(!tracker.upsert(&v1_user));
+
+    let res_v1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v1))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_v1.status(), StatusCode::UNAUTHORIZED);
+
+    let res_v2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v2))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_v2.status(), StatusCode::OK);
+    let v2_body = to_bytes(res_v2.into_body(), 1024).await.unwrap();
+    assert_eq!(&v2_body[..], b"Racer V2:Standard");
+
+    // 2. Non-resurrecting revoke: upsert after revoke returns false and keeps user revoked (401)
+    tracker.revoke(&v2_user.id);
+    assert!(!tracker.upsert(&v2_user));
+    let v3_user = User {
+        token_version: 3,
+        ..v2_user.clone()
+    };
+    assert!(!tracker.upsert(&v3_user));
+
+    let res_revoked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v2))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_revoked.status(), StatusCode::UNAUTHORIZED);
+
+    // Explicit register_created clears revoked_ids when creating a user profile
+    tracker.register_created(&v2_user);
+    let res_recreated = app
+        .oneshot(
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {}", token_v2))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_recreated.status(), StatusCode::OK);
+
+    // 3. profile_pin_auth rejects stale/revoked logins on both PIN and PIN-less paths
+    let pool = create_in_memory_pool().unwrap();
+    initialize_database(&pool).await.unwrap();
+    let user_repo = UserRepository::new(pool);
+
+    let pinless_v0 = User {
+        id: "u-pinless".to_string(),
+        username: "Pinless".to_string(),
+        pin_hash: String::new(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+    };
+    let pinned_v0 = User {
+        id: "u-pinned".to_string(),
+        username: "Pinned".to_string(),
+        pin_hash,
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+    };
+    user_repo.create(&pinless_v0).await.unwrap();
+    user_repo.create(&pinned_v0).await.unwrap();
+
+    // Simulate concurrent deletion of pinless_v0 and concurrent token_version bump of pinned_v0
+    let login_tracker = UserAuthTracker::seeded(&[
+        pinless_v0.clone(),
+        User {
+            token_version: 1,
+            ..pinned_v0.clone()
+        },
+    ]);
+    login_tracker.revoke(&pinless_v0.id);
+
+    let auth_app = Router::new()
+        .route("/api/v1/auth/pin", post(profile_pin_auth))
+        .layer(Extension(user_repo))
+        .layer(Extension(jwt))
+        .layer(Extension(RateLimiter::new(
+            10,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(60),
+        )))
+        .layer(Extension(login_tracker));
+
+    let res_pinless = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/pin")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"user_id":"u-pinless","pin":""}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pinless.status(), StatusCode::UNAUTHORIZED);
+    let pinless_err: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_pinless.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(pinless_err["code"], "SESSION_SUPERSEDED");
+
+    let res_pinned = auth_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/pin")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"user_id":"u-pinned","pin":"1234"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pinned.status(), StatusCode::UNAUTHORIZED);
+    let pinned_err: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_pinned.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(pinned_err["code"], "SESSION_SUPERSEDED");
+}

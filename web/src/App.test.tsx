@@ -936,6 +936,92 @@ describe('App Shell', () => {
       expect(screen.getByText('Layla Updated')).toBeInTheDocument();
     });
   });
+
+  it('redirects back to Home view instead of rendering a blank viewport when active admin demotes themselves in AdminDashboard', async () => {
+    api.setUser({
+      id: 'admin-1',
+      username: 'Boody',
+      role: 'admin',
+      has_pin: true,
+    });
+    api.setToken('admin-jwt');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getSystemConfig').mockResolvedValue({
+      name: 'Kadr Media Server',
+      host: '0.0.0.0',
+      port: 8492,
+      data_dir: '/data',
+      database_path: '/data/kadr.db',
+      max_readers: 4,
+      debounce_millis: 500,
+      use_ffprobe: true,
+    });
+    vi.spyOn(api, 'getProfiles').mockResolvedValue([
+      { id: 'admin-1', username: 'Boody', role: 'admin', has_pin: true },
+      { id: 'admin-2', username: 'SecondAdmin', role: 'admin', has_pin: true },
+    ]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({
+      id: 'home',
+      title: 'Home',
+      widgets: [
+        {
+          type: 'carousel',
+          id: 'cw',
+          title: 'Home Spotlight Row',
+          binding: { macro_type: 'continue_watching', limit: 10 },
+          items: [{ id: 88, title: 'Nights of Cabiria', media_type: 'movie' }],
+        },
+      ],
+    });
+    vi.spyOn(api, 'updateUser').mockResolvedValueOnce({
+      profile: {
+        id: 'admin-1',
+        username: 'Boody',
+        role: 'standard',
+        has_pin: true,
+      },
+      token: 'demoted-jwt',
+      user: {
+        id: 'admin-1',
+        username: 'Boody',
+        role: 'standard',
+        has_pin: true,
+      },
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Home Spotlight Row')).toBeInTheDocument();
+    });
+
+    // Navigate to Admin view -> User Profiles tab
+    fireEvent.click(screen.getByRole('button', { name: /^Admin$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Administration & Settings/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Users \/ User Profiles/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Edit Boody/i })).toBeInTheDocument();
+    });
+
+    // Demote self from admin -> standard
+    fireEvent.click(screen.getByRole('button', { name: /Edit Boody/i }));
+    fireEvent.change(screen.getByLabelText(/^Role$/i), {
+      target: { value: 'standard' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    // App redirects to 'home' view, hides Admin tab, and renders Home content (not blank <main>)
+    await waitFor(() => {
+      expect(screen.queryByText(/Administration & Settings/i)).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Admin$/i })).toBeNull();
+      expect(screen.getByRole('button', { name: /^Home$/i })).toHaveAttribute('aria-current', 'page');
+      expect(screen.getByText('Home Spotlight Row')).toBeInTheDocument();
+    });
+  });
 });
 
 

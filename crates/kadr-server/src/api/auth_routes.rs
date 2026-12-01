@@ -182,7 +182,16 @@ pub async fn profile_pin_auth(
         }
 
         if let Some(Extension(ref tracker)) = tracker {
-            tracker.upsert(&user);
+            if !tracker.upsert(&user) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": "Invalid user or PIN",
+                        "code": "SESSION_SUPERSEDED"
+                    })),
+                )
+                    .into_response();
+            }
         }
         return mint_auth_response(&jwt_svc, &user);
     }
@@ -191,7 +200,16 @@ pub async fn profile_pin_auth(
         Ok(true) => {
             limiter.record_success(&client_ip).await;
             if let Some(Extension(ref tracker)) = tracker {
-                tracker.upsert(&user);
+                if !tracker.upsert(&user) {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "error": "Invalid user or PIN",
+                            "code": "SESSION_SUPERSEDED"
+                        })),
+                    )
+                        .into_response();
+                }
             }
             mint_auth_response(&jwt_svc, &user)
         }
