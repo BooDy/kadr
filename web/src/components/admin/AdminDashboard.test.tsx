@@ -451,6 +451,46 @@ describe('AdminDashboard Component', () => {
     });
   });
 
+  it('forwards onCurrentUserUpdated from UsersPanel when admin edits their own profile', async () => {
+    const updatedSelf: User = {
+      id: 'u1',
+      username: 'HeadAdmin',
+      role: 'admin',
+      has_pin: true,
+      avatar_color: '#E50914',
+    };
+    vi.spyOn(api, 'updateUser').mockResolvedValueOnce({
+      profile: updatedSelf,
+      token: 'rotated-jwt',
+      user: updatedSelf,
+    });
+    const onCurrentUserUpdated = vi.fn();
+
+    render(
+      <AdminDashboard
+        currentUser={mockUsers[0]}
+        onCurrentUserUpdated={onCurrentUserUpdated}
+        initialTab="users"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'admin' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit admin' }));
+    fireEvent.change(screen.getByLabelText(/Profile Name/i), {
+      target: { value: 'HeadAdmin' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(api.updateUser).toHaveBeenCalledWith('u1', { username: 'HeadAdmin' });
+      expect(onCurrentUserUpdated).toHaveBeenCalledWith(updatedSelf);
+      expect(screen.getByRole('heading', { name: 'HeadAdmin' })).toBeInTheDocument();
+    });
+  });
+
   it('renders all expanded media type options in Add Library modal and allows selecting anime', async () => {
     render(<AdminDashboard />);
 

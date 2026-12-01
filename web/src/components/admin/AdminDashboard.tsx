@@ -30,6 +30,7 @@ import { LayoutStudio } from '../studio/LayoutStudio';
 import { TelemetryDashboard } from '../telemetry/TelemetryDashboard';
 import { PluginsPanel } from './PluginsPanel';
 import { MetadataSettingsPanel } from './MetadataSettingsPanel';
+import { UsersPanel } from './UsersPanel';
 
 export type AdminTab =
   | 'libraries'
@@ -42,6 +43,7 @@ export type AdminTab =
 
 export interface AdminDashboardProps {
   currentUser?: User | null;
+  onCurrentUserUpdated?: (user: User) => void;
   onClose?: () => void;
   onPlayItem?: (itemId: number) => void;
   onLibrariesChange?: () => void;
@@ -50,6 +52,7 @@ export interface AdminDashboardProps {
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   currentUser,
+  onCurrentUserUpdated,
   onClose,
   onPlayItem,
   onLibrariesChange,
@@ -78,13 +81,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isPrivate, setIsPrivate] = useState(false);
   const [libPin, setLibPin] = useState('');
   const [isSubmittingLib, setIsSubmittingLib] = useState(false);
-
-  // Add User Modal state
-  const [isAddUserOpen, setIsAddUserOpen] = useState(false);
-  const [newUsername, setNewUsername] = useState('');
-  const [newPin, setNewPin] = useState('');
-  const [newRole, setNewRole] = useState<'admin' | 'standard'>('standard');
-  const [isSubmittingUser, setIsSubmittingUser] = useState(false);
 
   // Config edit state
   const [editName, setEditName] = useState('Kadr Media Server');
@@ -329,33 +325,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       showStatus('error', msg);
     } finally {
       setIsSavingConfig(false);
-    }
-  };
-
-  const handleCreateUser = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newUsername.trim() || newPin.length !== 4) {
-      showStatus('error', 'PIN must be exactly 4 digits.');
-      return;
-    }
-
-    setIsSubmittingUser(true);
-    try {
-      const created = await api.createUser({
-        username: newUsername.trim(),
-        pin: newPin,
-        role: newRole,
-      });
-      setUsers((prev) => [...prev, created]);
-      setIsAddUserOpen(false);
-      setNewUsername('');
-      setNewPin('');
-      showStatus('success', `User profile "${created.username}" created successfully.`);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to create user profile';
-      showStatus('error', msg);
-    } finally {
-      setIsSubmittingUser(false);
     }
   };
 
@@ -706,44 +675,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Tab 2: User Management */}
       {activeTab === 'users' && (
-        <div className="mt-8 space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-xl font-semibold text-text-main">Registered User Profiles</h2>
-              <p className="text-muted text-sm mt-0.5">
-                Profiles can sign in via 4-digit PIN to track watch history and access media.
-              </p>
-            </div>
-            <button
-              onClick={() => setIsAddUserOpen(true)}
-              className="flex items-center gap-2 px-4 py-2 bg-cta hover:bg-cta-hover text-white font-semibold rounded-xl text-sm transition-colors shadow-md cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
-            >
-              <Plus className="w-4 h-4" />
-              Add User Profile
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            {users.map((u) => (
-              <div
-                key={u.id}
-                className="bg-panel border border-border-subtle rounded-xl p-5 flex items-center justify-between hover:bg-panel-hover transition-colors shadow-sm"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-canvas border border-border-subtle flex items-center justify-center font-bold text-accent">
-                    {u.username.slice(0, 2).toUpperCase()}
-                  </div>
-                  <div>
-                    <h3 className="font-semibold text-text-main">{u.username}</h3>
-                    <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-canvas text-muted border border-border-subtle">
-                      {u.role.toUpperCase()}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <UsersPanel
+          users={users}
+          currentUser={currentUser}
+          onUsersChanged={setUsers}
+          onCurrentUserUpdated={onCurrentUserUpdated}
+          onStatusMessage={showStatus}
+        />
       )}
 
       {/* Tab 3: Layout Studio */}
@@ -1077,83 +1015,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="px-4 py-2 bg-cta hover:bg-cta-hover text-white font-semibold rounded-xl text-sm transition-colors shadow-md disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
                 >
                   {isSubmittingLib ? 'Creating...' : 'Create Library'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Add User Profile Modal */}
-      {isAddUserOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-panel border border-border-subtle rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-border-subtle">
-              <h3 className="text-lg font-bold text-text-main flex items-center gap-2">
-                <Users className="w-5 h-5 text-accent" />
-                Add User Profile
-              </h3>
-              <button
-                onClick={() => setIsAddUserOpen(false)}
-                className="p-1 text-muted hover:text-text-main rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateUser} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-text-main mb-1">Profile Name</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. John, Kids"
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  className="w-full bg-canvas border border-border-subtle rounded-xl px-3 py-2 text-sm text-text-main placeholder:text-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-text-main mb-1">Role</label>
-                <select
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as 'admin' | 'standard')}
-                  className="w-full bg-canvas border border-border-subtle rounded-xl px-3 py-2 text-sm text-text-main focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
-                >
-                  <option value="standard">Standard User</option>
-                  <option value="admin">Administrator</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-text-main mb-1">4-Digit Security PIN</label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  required
-                  placeholder="••••"
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  className="w-full bg-canvas border border-border-subtle rounded-xl px-3 py-2 text-sm font-mono text-center tracking-widest text-text-main placeholder:text-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
-                />
-                <p className="text-xs text-muted mt-1">Must be exactly 4 numeric digits.</p>
-              </div>
-
-              <div className="pt-4 border-t border-border-subtle flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsAddUserOpen(false)}
-                  className="px-4 py-2 bg-panel-hover hover:bg-canvas text-text-main border border-border-subtle rounded-xl text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingUser}
-                  className="px-4 py-2 bg-cta hover:bg-cta-hover text-white font-semibold rounded-xl text-sm transition-colors shadow-md disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
-                >
-                  {isSubmittingUser ? 'Creating...' : 'Create Profile'}
                 </button>
               </div>
             </form>

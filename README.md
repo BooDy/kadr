@@ -39,7 +39,8 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
 - **Inline Metadata & Artwork Editor + Opt-In TMDb Scraper**: Edit titles, credits, genres, tags, ratings, and cached local posters/backdrops directly from Item Details (`PATCH /api/v1/items/:id/metadata`) with per-field lock protection (`locked_fields`) that survives filesystem rescans, paired with an opt-in TMDb v3/v4 scraper (`Identify` modal, per-library `Fetch Missing Metadata`, and optional `auto_fetch_on_scan` ingest enrichment) that caches artwork locally under `<data_dir>/artwork/` for offline operation.
 - **Playlists & Queue Playback**: Manual ordered playlists with per-user ownership and server-wide multi-user sharing (`is_public`), 1-step Create & Add, batch TV Show / Season / sandboxed Folder expansion, fail-closed PIN-locked library isolation (`locked_item_count`), `playlist_items` Declarative Widget AST rails, and multi-track queue playback (auto-advance, Prev/Next, shuffle, and interactive queue popover) in Cinema Player and native clients.
 - **Per-User Favorites & Watchlist**: Strictly per-profile isolated favorites (`user_favorites`) across movies, TV shows, episodes, anime, music, home videos, audiobooks, and live channels, with zero-extra-roundtrip `is_favorite` card hydration, optimistic heart toggles across every browse surface, a dedicated `Favorites` screen with type filters, sorting, and `Play All` / `Shuffle` queue playback, a factory-default `Home` `"My Favorites"` rail (`"favorites"` macro), and `"is_favorite"` Declarative Filter AST rules.
-- **Embedded SQLite Storage Engine**: High-concurrency WAL mode (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA busy_timeout = 5000`) with connection pooling and automated schema migrations (`001–016`).
+- **Household User Lifecycle & Optional PINs**: Full admin profile CRUD (`POST /api/v1/users`, `PATCH /api/v1/users/:id`, `DELETE /api/v1/users/:id` with last-admin & self-delete guards) and self-service profile customization (`PATCH /api/v1/users/me`), `#RRGGBB` avatar color swatches, optional PINs for `Standard` profiles (`has_pin: false` 1-click sign-in while `Admin` always requires a 4-digit PIN), and instant `token_version` / `UserAuthTracker` session invalidation on PIN, role, or account deletion.
+- **Embedded SQLite Storage Engine**: High-concurrency WAL mode (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA busy_timeout = 5000`) with connection pooling and automated schema migrations (`001–018`).
 - **Network Autodiscovery & Server Identity**: Zero-conf unauthenticated `/api/v1/discovery` endpoint and persistent server identity configuration for instantaneous client detection across local networks.
 - **Declarative Widget AST, Per-User/Device Scoped Layouts & Time-Window Shelves**: Single-roundtrip screen hydration (`Home`, `Movies`, `Shows`, library screens, and custom screens) powering hero spotlights, horizontal card carousels, catalog grids, and compact **`DenseList` (`dense_list`)** cinema rows (with zero-extra-roundtrip `CardViewModel.duration_seconds`, `is_favorite`, and `RESUME` progress hydration). Supports **Per-User & Per-Device Scoped Overrides** (`(user_id, target_device)` across `all`, `tv`, `web`, `mobile` with deterministic 4-tier fallback resolution: `user+device` $\to$ `user+all` $\to$ `global+device` $\to$ `global+all` cached in memory) and **Time-Window Shelf Schedules** (`time_window: { start: "HH:MM", end: "HH:MM" }` supporting same-day and overnight windows evaluated against viewer local time).
 - **TV Shows & Seasons Grouping**: Automated TV episode filename and directory cue parsing (`S01E02`), parent series aggregation, season tabs navigation, and 1-click episode playback.
@@ -88,7 +89,7 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
                |                           |                          |
 +--------------v---------------------------|-----------+              |
 |        kadr-storage                      |           |              |
-| (SQLite WAL Pool, Migrations 001-016)    |           |              |
+| (SQLite WAL Pool, Migrations 001-018)    |           |              |
 +--------------+---------------------------+-----------+              |
                |                           |                          |
 +--------------v-----------+   +-----------+-----------+              |
@@ -113,7 +114,7 @@ The project is organized as a Cargo workspace with four focused crates, a fronte
 | Directory | Crate / Component | Description |
 |:---|:---|:---|
 | `crates/kadr-core` | `kadr-core` | Shared domain models (`locked_fields`, metadata overrides), unified video container definitions (`video_formats`), Declarative Widget & Filter AST definitions (`TargetDevice`, `TimeWindow`, `WidgetNode::DenseList`, `ResolvedLayoutScope`, `favorites`, `playlist_items`, `is_favorite`, recursive filter rules), search, favorites, plugin & playlist domain types, transcoding decision engine & `ffmpeg` builder, pure-Rust SRT $\to$ WebVTT transcoder, and domain events. |
-| `crates/kadr-storage` | `kadr-storage` | Embedded SQLite WAL storage engine, connection pooling, migrations (`001–016`, including FTS5 full-text index, audio tracks, filter AST indexes, `user_favorites` & `layout_overrides`), and repositories (`User`, `Library`, `MediaItem`, `Search`, `Playback`, `Favorites`, `LayoutOverride`, `Subtitle`, `Playlist`, `Plugin`, `Settings`). |
+| `crates/kadr-storage` | `kadr-storage` | Embedded SQLite WAL storage engine, connection pooling, migrations (`001–018`, including FTS5 full-text index, audio tracks, filter AST indexes, `user_favorites`, `layout_overrides`, `playback_errors` & user lifecycle `avatar_color`/`token_version`), and repositories (`User`, `Library`, `MediaItem`, `Search`, `Playback`, `Favorites`, `LayoutOverride`, `Subtitle`, `Playlist`, `Plugin`, `Settings`). |
 | `crates/kadr-ingest` | `kadr-ingest` | Filesystem watcher (`notify`), media scanner, 256-byte pure-Rust container inspector, `ffprobe` technical & embedded subtitle stream parser, sidecar subtitle detector, background `ffmpeg` thumbnail extractor, and batch ingestion worker. |
 | `crates/kadr-server` | `kadr-server` | Axum HTTP server, JWT/PIN authentication, HTTP 206 Direct Play & HLS fallback streaming, storyboard seek-preview service, managed Git plugin installer & supervisor + HTTP plugin framework, global FTS5 search, inline metadata & opt-in TMDb scraper, per-user favorites, ordered playlists, 4-tier scoped `LayoutRegistry` & time-window AST widget resolver, embedded/sidecar/OpenSubtitles WebVTT delivery, SSE event bus, and static web serving. |
 | `web/` | `kadr-web` | Modern single-page web app built with React 19, TypeScript, Vite 6, Tailwind CSS, and Lucide React (Browse, `DenseListWidget`, Global Search, Cinema Player, Playlists, Favorites, Metadata & TMDb Editor, Personal & Admin Layout Studio, Plugins Admin, and Telemetry Dashboard). |
@@ -375,7 +376,7 @@ The server will start at `http://localhost:8492` (or configured host/port).
 Kadr maintains a 100% passing test suite across all crates, frontend suites, and end-to-end integration tests:
 
 ```bash
-# Run all Rust workspace unit, integration, and E2E tests (567 tests across 97 suites in 4 crates)
+# Run all Rust workspace unit, integration, and E2E tests (622 tests across 101 suites in 4 crates)
 cargo test --workspace
 
 # Run end-to-end user journey test suites specifically
@@ -399,7 +400,7 @@ cargo test --test plugin_admin_test --test plugin_settings_test --test plugin_pu
   --test plugin_health_test --test plugin_client_test --test plugin_auth_test --test plugin_url_guard_test \
   --test plugin_forge_test --test plugin_installer_test --test plugin_supervisor_test --test plugin_install_test
 
-# Run frontend tests (Vitest — 369 tests across 33 test suites)
+# Run frontend tests (Vitest — 411 tests across 35 test suites)
 cd web
 npm test -- --run
 cd ..
@@ -436,10 +437,13 @@ All protected user/admin endpoints require an `Authorization: Bearer <token>` he
 - `GET /api/v1/system/fs?path=...` — Server-side filesystem directory picker with mount shortcuts for library creation/editing (admin).
 
 ### Authentication & Profiles
-- `GET /api/v1/auth/profiles` (or `/api/v1/users/profiles`) — List selectable user profiles (`id`, `username`, `role`, `has_pin`, optional `avatar_color`).
-- `POST /api/v1/auth/pin` (or `/api/v1/auth/login`, `/api/v1/auth/profile-pin`) — Authenticate with PIN. Returns JWT token and user info.
-- `GET /api/v1/auth/me` — Retrieve authenticated user profile.
-- `POST /api/v1/users` — Create a new user profile with PIN and role (admin).
+- `GET /api/v1/auth/profiles` (or `/api/v1/users/profiles`) — List selectable household user profiles (`id`, `username`, `role`, `has_pin`, optional `#RRGGBB` `avatar_color`). `Admin` profiles always require a 4-digit PIN (`has_pin: true`), while `Standard` profiles support optional PINs (`has_pin: false` for 1-click sign-in).
+- `POST /api/v1/auth/pin` (or `/api/v1/auth/login`, `/api/v1/auth/profile-pin`) — Authenticate with a 4-digit PIN (or `{"user_id": "...", "pin": ""}` for PIN-less `Standard` profiles), returning a JWT session token and `user` summary.
+- `GET /api/v1/auth/me` — Retrieve the authenticated user's profile (`id`, `username`, `role`, `has_pin`, optional `avatar_color`).
+- `PATCH /api/v1/users/me` — Self-service profile update (`username`, `#RRGGBB` or `null` `avatar_color`, and PIN set/change/clear via `current_pin` + `new_pin` / `clear_pin`), returning `{ profile, token, user }` with rotated JWT on `token_version` changes.
+- `POST /api/v1/users` — Create a new user profile with `username`, `role` (`admin` or `standard`), optional `#RRGGBB` `avatar_color`, and 4-digit `pin` (optional for `standard`, mandatory for `admin`) (admin).
+- `PATCH /api/v1/users/:id` — Admin update of `username`, `role`, `avatar_color`, or PIN (`pin` / `clear_pin`), bumping `token_version` to immediately invalidate stale sessions on role/PIN changes and guarding the last remaining administrator (`409 LAST_ADMIN`) (admin).
+- `DELETE /api/v1/users/:id` — Delete a user profile with cascading cleanup (watch states, favorites, playlists, scoped layouts) and immediate `UserAuthTracker` session revocation (`409 CANNOT_DELETE_SELF`, `409 LAST_ADMIN`) (admin).
 
 ### Libraries & Hierarchical Folder Browser
 - `GET /api/v1/libraries` — List configured local and virtual plugin media libraries (`id`, `name`, `path`, `paths`, `media_type`, `is_private`, `created_at`; virtual plugin libraries carry `plugin://<plugin_id>/library/<id>` paths).

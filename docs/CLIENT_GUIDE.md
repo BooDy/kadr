@@ -157,15 +157,21 @@ sequenceDiagram
     Client->>Server: GET /api/v1/auth/profiles
     Server-->>Client: 200 OK (Array of ProfileCard objects)
     Client->>User: Renders 10-foot profile avatar cards
-    User->>Client: Selects profile & enters 4-digit PIN
-    Client->>Server: POST /api/v1/auth/login {"user_id": "...", "pin": "1234"}
-    alt PIN valid
+    alt Standard profile with has_pin == false
+        User->>Client: Selects profile (1-click sign-in)
+        Client->>Server: POST /api/v1/auth/pin {"user_id": "...", "pin": ""}
         Server-->>Client: 200 OK {"token": "<jwt>", "user": {...}}
-        Client->>Client: Persist token to secure storage
-    else PIN invalid
-        Server-->>Client: 401 Unauthorized {"error": "Invalid user or PIN"}
-    else Rate limited (>5 attempts)
-        Server-->>Client: 429 Too Many Requests (Retry-After: 30)
+    else Profile with has_pin == true (all Admin + PIN-protected Standard)
+        User->>Client: Selects profile & enters 4-digit PIN
+        Client->>Server: POST /api/v1/auth/pin {"user_id": "...", "pin": "1234"}
+        alt PIN valid
+            Server-->>Client: 200 OK {"token": "<jwt>", "user": {...}}
+            Client->>Client: Persist token & user to storage
+        else PIN invalid
+            Server-->>Client: 401 Unauthorized {"error": "Invalid user or PIN", "code": "INVALID_PIN"}
+        else Rate limited (>5 failed attempts)
+            Server-->>Client: 429 Too Many Requests (Retry-After: 300)
+        end
     end
 ```
 
@@ -173,7 +179,7 @@ sequenceDiagram
 
 - **Method & Route**: `GET /api/v1/auth/profiles` (alias: `GET /api/v1/users/profiles`)
 - **Authentication**: None
-- **Response**: `200 OK`
+- **Response**: `200 OK` (ordered case-insensitively by `username`)
 
 ```json
 [
@@ -188,25 +194,36 @@ sequenceDiagram
     "id": "b2c3d4e5-0000-0000-0000-000000000002",
     "username": "Kids",
     "role": "standard",
-    "has_pin": true
+    "has_pin": false,
+    "avatar_color": "#0EA5E9"
   }
 ]
 ```
 
 > [!NOTE]
-> All users in Kadr have a PIN configured (`has_pin` is always `true`). Note that `avatar_color` is optional and omitted when unset; clients can deterministically generate profile avatar background gradients from the `username` string or profile index when not provided.
+> - **PIN Policy (`has_pin`)**: Every `admin` profile MUST always have a 4-digit numeric PIN (`has_pin: true`). Only `standard` profiles may opt out of a PIN (`has_pin: false`) for instant one-click living-room sign-in.
+> - **Avatar Colors (`avatar_color`)**: Optional uppercase 6-digit hex color (`#RRGGBB`, omitted when unset). When `avatar_color` is omitted, clients can fall back to deterministic profile avatar gradients.
 
-### 3.2 Logging In with Profile PIN
+### 3.2 Logging In with Profile PIN (or One-Click Sign-In)
 
-- **Method & Route**: `POST /api/v1/auth/login` (aliases: `POST /api/v1/auth/pin`, `POST /api/v1/auth/profile-pin`)
+- **Method & Route**: `POST /api/v1/auth/pin` (aliases: `POST /api/v1/auth/login`, `POST /api/v1/auth/profile-pin`)
 - **Authentication**: None
 
 #### Request Body
 
+For PIN-protected profiles (`has_pin: true`):
 ```json
 {
   "user_id": "a1b2c3d4-0000-0000-0000-000000000001",
   "pin": "1234"
+}
+```
+
+For PIN-less `standard` profiles (`has_pin: false`), pass an empty string (or omit `pin`) without prompting for a keypad:
+```json
+{
+  "user_id": "b2c3d4e5-0000-0000-0000-000000000002",
+  "pin": ""
 }
 ```
 
@@ -221,26 +238,32 @@ sequenceDiagram
   "user": {
     "id": "a1b2c3d4-0000-0000-0000-000000000001",
     "username": "Admin",
-    "role": "admin"
+    "role": "admin",
+    "has_pin": true,
+    "avatar_color": "#E50914"
   }
 }
 ```
 
 #### Rate Limiting & Lockout Protection
 
-Kadr features an IP-based brute-force protector. After **5 consecutive failed PIN attempts**, the IP is locked out:
+Kadr features an IP-based brute-force protector (`RateLimiter`). After **5 consecutive failed PIN attempts** within a 300-second window, the client IP is locked out for 300 seconds:
 
 - **Status Code**: `429 Too Many Requests`
-- **Response Header**: `Retry-After: 30`
+- **Response Header**: `Retry-After: 300`
 - **Response Payload**:
   ```json
   {
     "error": "Too many failed attempts. Try again later.",
-    "retry_after_seconds": 30
+    "code": "RATE_LIMITED",
+    "retry_after_seconds": 300
   }
   ```
+- **PIN-less `standard` Login & RateLimiter Isolation**: Signing into a PIN-less `standard` profile (`has_pin: false`) still honors an active IP lockout (`429 RATE_LIMITED`), but on success it leaves the IP `RateLimiter` state untouched — it neither records a failure nor resets prior failed PIN attempt counters accumulated against PIN-protected accounts on that IP.
 
-### 3.3 Verifying Authentication Session
+### 3.3 Verifying Session, Self-Service Profile Updates & Admin User Lifecycle
+
+#### Verifying Active Session — `GET /api/v1/auth/me`
 
 - **Method & Route**: `GET /api/v1/auth/me`
 - **Headers**: `Authorization: Bearer <token>`
@@ -249,9 +272,109 @@ Kadr features an IP-based brute-force protector. After **5 consecutive failed PI
   {
     "id": "a1b2c3d4-0000-0000-0000-000000000001",
     "username": "Admin",
-    "role": "admin"
+    "role": "admin",
+    "has_pin": true,
+    "avatar_color": "#E50914"
   }
   ```
+  *(Note: `avatar_color` is omitted when unset.)*
+
+#### Self-Service Profile Update — `PATCH /api/v1/users/me`
+
+Any authenticated `standard` or `admin` user can rename their own display name, set or clear their `#RRGGBB` avatar color, and manage their own 4-digit PIN.
+
+- **Method & Route**: `PATCH /api/v1/users/me`
+- **Headers**: `Authorization: Bearer <token>`
+- **Request Body** (all fields optional):
+  ```json
+  {
+    "username": "Layla",
+    "avatar_color": "#0EA5E9",
+    "current_pin": "1234",
+    "new_pin": "5678",
+    "clear_pin": false
+  }
+  ```
+  - `username` *(optional)*: Trimmed `1..=64` characters with no control characters; enforced case-insensitively unique across all profiles (`400 INVALID_USERNAME`, `409 USERNAME_TAKEN`).
+  - `avatar_color` *(optional)*: 6-digit hex color (`"#RRGGBB"`, normalized to uppercase) or `null` / `""` to reset to the default gradient (`400 INVALID_AVATAR_COLOR`).
+  - `current_pin` *(conditional)*: Required (`400 CURRENT_PIN_REQUIRED`) whenever the caller currently has `has_pin: true` and submits `new_pin` or `clear_pin: true`. Verified against the caller's existing PIN under the IP `RateLimiter` (`401 INVALID_CURRENT_PIN` on mismatch, `429 RATE_LIMITED` when locked out). Omitted when the caller currently has `has_pin: false` or when only updating `username` / `avatar_color`.
+  - `new_pin` *(optional)*: Exactly 4 ASCII digits (`0000..9999`, `400 INVALID_PIN`). Cannot be combined with `clear_pin: true` (`400 CONFLICTING_PIN_ACTION`).
+  - `clear_pin` *(optional boolean)*: When `true`, removes the PIN on a `standard` profile (`has_pin` becomes `false`). Rejected with `400 ADMIN_REQUIRES_PIN` for `admin` profiles.
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "profile": {
+      "id": "b2c3d4e5-0000-0000-0000-000000000002",
+      "username": "Layla",
+      "role": "standard",
+      "has_pin": true,
+      "avatar_color": "#0EA5E9"
+    },
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "user": {
+      "id": "b2c3d4e5-0000-0000-0000-000000000002",
+      "username": "Layla",
+      "role": "standard",
+      "has_pin": true,
+      "avatar_color": "#0EA5E9"
+    }
+  }
+  ```
+- **Client Token Rotation & `INVALID_CURRENT_PIN` Handling**:
+  - Changing or clearing a PIN increments the user's `token_version`, invalidating older JWTs. Clients **must** replace their stored bearer `token` and cached `user` with the fresh `token` and `user` returned by `PATCH /api/v1/users/me`.
+  - Do **not** auto-logout the active session on `401` responses carrying `"code": "INVALID_CURRENT_PIN"` (or `"INVALID_PIN"`); surface the inline error so the user can re-enter their current PIN.
+
+#### Admin User Lifecycle — `POST /api/v1/users`, `PATCH /api/v1/users/{id}` & `DELETE /api/v1/users/{id}`
+
+All three endpoints require an authenticated `admin` token (`RequireAdmin`, returning `403 Forbidden` for `standard` users).
+
+1. **Create User Profile — `POST /api/v1/users`**
+   - **Request Body**:
+     ```json
+     {
+       "username": "Kids",
+       "role": "standard",
+       "pin": "",
+       "avatar_color": "#0EA5E9"
+     }
+     ```
+     - `pin` may be omitted or `""` when `role` is `"standard"` (creates a PIN-less `has_pin: false` profile), and **must** be 4 numeric digits when `role` is `"admin"` (`400 ADMIN_REQUIRES_PIN`, `400 INVALID_PIN`).
+   - **Response (`201 Created`)**: Returns the newly created `ProfileCard` (`{ id, username, role, has_pin, avatar_color? }`) or `409 USERNAME_TAKEN`.
+
+2. **Update User Profile — `PATCH /api/v1/users/{id}`**
+   - **Request Body** (admin override — no `current_pin` required):
+     ```json
+     {
+       "username": "Kids Room",
+       "role": "standard",
+       "avatar_color": "#10B981",
+       "pin": "4321",
+       "clear_pin": false
+     }
+     ```
+     - Omit `pin` to leave the existing PIN unchanged; pass 4 digits in `pin` to set/reset the PIN; pass `clear_pin: true` to clear the PIN on a `standard` profile (`400 CONFLICTING_PIN_ACTION` if both `pin` and `clear_pin: true` are sent).
+     - Promoting a PIN-less `standard` profile to `"admin"` without supplying a 4-digit `pin`, or clearing the PIN on an `"admin"`, fails with `400 ADMIN_REQUIRES_PIN`.
+     - Demoting the sole remaining `"admin"` fails with `409 LAST_ADMIN`.
+   - **Response (`200 OK`)**:
+     ```json
+     {
+       "profile": {
+         "id": "b2c3d4e5-0000-0000-0000-000000000002",
+         "username": "Kids Room",
+         "role": "standard",
+         "has_pin": true,
+         "avatar_color": "#10B981"
+       }
+     }
+     ```
+     When an administrator updates **their own** profile (`id == auth_user.id`), the response additionally includes replacement `"token"` and `"user"` fields so the client can immediately rotate its active session token.
+
+3. **Delete User Profile — `DELETE /api/v1/users/{id}`**
+   - **Response (`200 OK`)**: `{"deleted": true, "id": "<user_id>"}`
+   - **Safety Guards**: Rejects self-deletion with `409 CANNOT_DELETE_SELF` and deleting the sole remaining administrator with `409 LAST_ADMIN` (`404 NOT_FOUND` if unknown).
+   - **Cascade & Immediate Session Revocation (`token_version` & `UserAuthTracker`)**:
+     - Any mutation to `role` or `pin_hash` (via `PATCH /api/v1/users/me` or `PATCH /api/v1/users/{id}`) atomically increments `users.token_version` in SQLite and updates the in-memory `UserAuthTracker`. Existing JWTs carrying an older `token_version` are immediately rejected with `401 Unauthorized` (`{"error": "Session token has been superseded"}`), and updated `role` / `username` snapshots take effect immediately across all authenticated routes without per-request DB queries.
+     - Deleting a user cascades across `playback_states`, `user_favorites`, owned `playlists` (`playlist_items`), and `layout_overrides`, evicts cached per-user layouts and active playback sessions, and marks the user ID revoked in `UserAuthTracker` (`401 {"error": "Session has been revoked"}`).
 
 ### 3.4 Private Libraries & Unlock Tokens
 
@@ -2992,14 +3115,17 @@ try {
 | `400 Bad Request` | `{"error": "Invalid target_device '...'"}` / `{"error": "Invalid local_time '...'"}` / `{"error": "Invalid time_window in widget '...': ..."}` | Unknown `target_device`, malformed `local_time` (`HH:MM`), or `time_window` with invalid `HH:MM` or `start == end`. | Pass `all\|tv\|web\|mobile`, 24-hour `00:00..23:59` timestamps, and distinct `start` / `end` bounds. |
 | `400 Bad Request` | `{"error": "Invalid audio_track index"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called with `?audio_track=<n>` not present in `AudioStreamInfo[]`. | Select `audio_index` values returned by `GET /api/v1/items/{id}/audio-tracks`. |
 | `400 Bad Request` | `{"error": "Live items do not support watch state"}` / `{"error": "item_ids must contain 1..=500 items"}` | `PUT /api/v1/playback/states/{id}` called on a `live_channel` item, or `PUT /api/v1/playback/states` called with `0` or `> 500` unique `item_ids`. | Hide Mark Watched on `live_channel` items and chunk batch watch-state updates into slices of `<= 500` unique IDs. |
+| `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | User creation or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep modal state intact. |
 | `400 Bad Request` | `{"error": "TMDB_NOT_CONFIGURED", "message": "..."}` / `"INVALID_TITLE"` / `"INVALID_RATING"` / `"BLOCKED_URL"` / `"UNSUPPORTED_IMAGE"` / `"ARTWORK_TOO_LARGE"` | TMDb disabled or missing API key on `/tmdb/*`, empty title or out-of-range rating (`0.0..=10.0`) on `PATCH /api/v1/items/{id}/metadata`, or rejected custom artwork URL. | Prompt admin to configure TMDb under `Administration > Metadata & TMDb` or validate form inputs. |
-| `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / Invalid PIN | Missing, invalid, or expired JWT (`Authorization: Bearer` / `?token=`), or incorrect profile PIN. | Prompt user for profile PIN or re-login. |
+| `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT, or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
+| `401 Unauthorized` | `{"error": "Current PIN is incorrect", "code": "INVALID_CURRENT_PIN"}` | Incorrect `current_pin` supplied to `PATCH /api/v1/users/me`. | Keep user signed in and display an inline error on the Current PIN input. |
 | `403 Forbidden` | `{"error": "Forbidden"}` | Non-owner, non-admin caller attempting to update, add/remove/reorder items, or delete another user's public playlist; or `Standard` user attempting to read/save/reset `scope_user_id=global` or another user's scoped screen layout. | Hide edit/reorder/delete controls whenever `summary.is_editable == false`, and lock non-admin Layout Studio sessions to `scope_user_id=me`. |
 | `403 Forbidden` | `{"error": "LIBRARY_LOCKED"}` | Request accesses `/stream/{id}`, `/hls/*`, `/storyboard*`, `/frame`, `/items/{id}`, `/items/{id}/audio-tracks`, `/playback/states*`, `/favorites/{id}`, `/libraries/{id}/folders`, or adds/removes a locked private-library item in a playlist without a valid unlock token. | Present 4-digit Library PIN dialog, call `POST /api/v1/libraries/{id}/unlock`, attach `X-Kadr-Unlocked` / `X-Library-Unlock-Token` (or `?unlocked=`), and retry. |
 | `404 Not Found` | `{"error": "Playlist not found"}` | Playlist UUID does not exist, or playlist is private (`is_public == false`) and owned by another user. | Remove stale playlist reference and navigate back to Playlists overview. |
 | `404 Not Found` | `{"error": "Media item not found"}` / `{"error": "Item not found in playlist"}` / `{"error": "Media file missing from disk"}` | Referenced `media_item_id`, `library_id`, folder, subtitle, HLS session, or underlying media file does not exist. | Display a friendly error state; refresh playlist or catalog view. |
 | `404 Not Found` | `{"error": "Media item has no video stream"}` / `{"error": "Storyboard sheet index out of range"}` / `{"error": "Storyboard sheet not found"}` / `{"error": "Frame not found"}` | Storyboard or `/frame` requested for a plugin item, `LiveChannel`, audio/container item, `duration_seconds <= 0`, `.novideo` file, or out-of-range sheet index. | Disable visual scrub thumbnails for the active session and show timestamp pill only. |
 | `404 Not Found` | `{"error": "Library path not found on disk"}` | `GET /api/v1/libraries/{id}/folders` (or `/thumbnail`, `/image`) called on a virtual plugin library (`path` starting with `"plugin://"`). | Hide Folder Explorer navigation whenever `library.path.startsWith("plugin://")`. |
+| `409 Conflict` | `{"error": "...", "code": "USERNAME_TAKEN"}` / `"LAST_ADMIN"` / `"CANNOT_DELETE_SELF"` | Case-insensitive duplicate username on create/rename, attempting to delete or demote the sole remaining `admin`, or attempting to `DELETE /api/v1/users/{id}` on the caller's own active profile. | Display server conflict message (`USERNAME_TAKEN`, `LAST_ADMIN`, `CANNOT_DELETE_SELF`) and disable self-delete / sole-admin demotion in admin UIs. |
 | `409 Conflict` | `{"error": "PLAYBACK_REQUIRES_TRANSCODE", "hls_url": "/api/v1/media/{id}/hls/master.m3u8"}` | `GET /api/v1/stream/{id}` resolved a `"transcode"`-mode plugin item that cannot be raw-streamed. | Switch player to `hls_url` (appending `video_codec`, `audio_codec`, optional `max_height`, and `?token=` / `&unlocked=`). |
 | `409 Conflict` | `{"error": "PLAYBACK_DIRECT_ONLY", "url": "<external_url>"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called on a `"direct"`-mode plugin item (never passed to server `ffmpeg`). | Open `url` directly in the client media player (or play `/api/v1/stream/{id}`). |
 | `416 Range Not Satisfiable` | Unsatisfiable Range | Video seek requested a byte offset beyond the file's or upstream proxy resource's total size. | Clamp seek offset to `[0, total_size - 1]`. |
