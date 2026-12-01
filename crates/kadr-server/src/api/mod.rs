@@ -119,6 +119,7 @@ pub fn create_router_with_ingest(
         media_repo.clone(),
         event_bus.clone(),
     ));
+    let auth_tracker = crate::auth::UserAuthTracker::new();
 
     let router = Router::new()
         .merge(hls_routes::hls_routes())
@@ -141,6 +142,11 @@ pub fn create_router_with_ingest(
         .route("/api/v1/auth/login", post(auth_routes::profile_pin_auth))
         .route("/api/v1/auth/me", get(auth_routes::get_current_user))
         .route("/api/v1/users", post(user_routes::create_user))
+        .route("/api/v1/users/me", patch(user_routes::update_my_profile))
+        .route(
+            "/api/v1/users/{id}",
+            patch(user_routes::update_user_by_admin).delete(user_routes::delete_user_by_admin),
+        )
         // Media streaming direct-play route
         .route(
             "/api/v1/stream/{item_id}",
@@ -323,6 +329,7 @@ pub fn create_router_with_ingest(
                 let default_meta = metadata_service.clone();
                 let default_audio_probe = audio_probe_service.clone();
                 let default_playback_errors = playback_error_service.clone();
+                let default_auth_tracker = auth_tracker.clone();
                 async move {
                     if req
                         .extensions()
@@ -365,6 +372,13 @@ pub fn create_router_with_ingest(
                         .is_none()
                     {
                         req.extensions_mut().insert(default_playback_errors);
+                    }
+                    if req
+                        .extensions()
+                        .get::<crate::auth::UserAuthTracker>()
+                        .is_none()
+                    {
+                        req.extensions_mut().insert(default_auth_tracker);
                     }
                     next.run(req).await
                 }

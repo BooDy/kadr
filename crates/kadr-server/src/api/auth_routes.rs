@@ -1,12 +1,13 @@
 use crate::auth::jwt::{AuthUser, JwtService};
 use crate::auth::pin::verify_pin;
 use crate::auth::rate_limiter::{RateLimitStatus, RateLimiter};
+use crate::auth::UserAuthTracker;
 use axum::{
     extract::{ConnectInfo, Extension, FromRequestParts, Json},
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
-use kadr_core::models::UserRole;
+use kadr_core::models::{User, UserRole};
 use kadr_storage::repos::UserRepository;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -61,6 +62,7 @@ where
 #[derive(Deserialize)]
 pub struct PinAuthRequest {
     pub user_id: String,
+    #[serde(default)]
     pub pin: String,
 }
 
@@ -69,6 +71,21 @@ pub struct AuthUserSummary {
     pub id: String,
     pub username: String,
     pub role: UserRole,
+    pub has_pin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+}
+
+impl From<&User> for AuthUserSummary {
+    fn from(u: &User) -> Self {
+        Self {
+            id: u.id.clone(),
+            username: u.username.clone(),
+            role: u.role,
+            has_pin: u.has_pin(),
+            avatar_color: u.avatar_color.clone(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -80,10 +97,35 @@ pub struct AuthResponse {
     pub user: AuthUserSummary,
 }
 
+fn mint_auth_response(jwt_svc: &JwtService, user: &User) -> Response {
+    match jwt_svc.generate_token(user) {
+        Ok(token) => (
+            StatusCode::OK,
+            Json(AuthResponse {
+                token,
+                user_id: user.id.clone(),
+                username: user.username.clone(),
+                role: user.role,
+                user: AuthUserSummary::from(user),
+            }),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "Failed to create session token",
+                "code": "INTERNAL_ERROR"
+            })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn profile_pin_auth(
     Extension(user_repo): Extension<UserRepository>,
     Extension(jwt_svc): Extension<JwtService>,
     Extension(limiter): Extension<RateLimiter>,
+    tracker: Option<Extension<UserAuthTracker>>,
     ClientIp(client_ip): ClientIp,
     Json(payload): Json<PinAuthRequest>,
 ) -> Response {
@@ -94,6 +136,7 @@ pub async fn profile_pin_auth(
             [("Retry-After", retry_after_secs.to_string())],
             Json(serde_json::json!({
                 "error": "Too many failed attempts. Try again later.",
+                "code": "RATE_LIMITED",
                 "retry_after_seconds": retry_after_secs
             })),
         )
@@ -106,7 +149,10 @@ pub async fn profile_pin_auth(
             limiter.record_failure(&client_ip).await;
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Invalid user or PIN" })),
+                Json(serde_json::json!({
+                    "error": "Invalid user or PIN",
+                    "code": "INVALID_PIN"
+                })),
             )
                 .into_response();
         }
@@ -114,53 +160,84 @@ pub async fn profile_pin_auth(
             tracing::error!(error = %e, "Database error retrieving user during auth");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Internal server error" })),
+                Json(serde_json::json!({
+                    "error": "Internal server error",
+                    "code": "INTERNAL_ERROR"
+                })),
             )
                 .into_response();
         }
     };
 
+    if !user.has_pin() {
+        if user.role != UserRole::Standard {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": "Administrator profiles require a PIN",
+                    "code": "ADMIN_PIN_REQUIRED"
+                })),
+            )
+                .into_response();
+        }
+
+        limiter.record_success(&client_ip).await;
+        if let Some(Extension(ref tracker)) = tracker {
+            tracker.upsert(&user);
+        }
+        return mint_auth_response(&jwt_svc, &user);
+    }
+
     match verify_pin(&payload.pin, &user.pin_hash) {
         Ok(true) => {
             limiter.record_success(&client_ip).await;
-            match jwt_svc.generate_token(&user) {
-                Ok(token) => (
-                    StatusCode::OK,
-                    Json(AuthResponse {
-                        token,
-                        user_id: user.id.clone(),
-                        username: user.username.clone(),
-                        role: user.role,
-                        user: AuthUserSummary {
-                            id: user.id,
-                            username: user.username,
-                            role: user.role,
-                        },
-                    }),
-                )
-                    .into_response(),
-                Err(_) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": "Failed to create session token" })),
-                )
-                    .into_response(),
+            if let Some(Extension(ref tracker)) = tracker {
+                tracker.upsert(&user);
             }
+            mint_auth_response(&jwt_svc, &user)
         }
         _ => {
             limiter.record_failure(&client_ip).await;
             (
                 StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Invalid user or PIN" })),
+                Json(serde_json::json!({
+                    "error": "Invalid user or PIN",
+                    "code": "INVALID_PIN"
+                })),
             )
                 .into_response()
         }
     }
 }
 
-pub async fn get_current_user(auth_user: AuthUser) -> impl IntoResponse {
-    Json(serde_json::json!({
-        "id": auth_user.id,
-        "username": auth_user.username,
-        "role": auth_user.role,
-    }))
+pub async fn get_current_user(
+    auth_user: AuthUser,
+    user_repo: Option<Extension<UserRepository>>,
+) -> Response {
+    if let Some(Extension(repo)) = user_repo {
+        match repo.get_by_id(&auth_user.id).await {
+            Ok(Some(u)) => return Json(AuthUserSummary::from(&u)).into_response(),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(error = %e, "Database error retrieving current user");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": "Internal server error",
+                        "code": "INTERNAL_ERROR"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    Json(AuthUserSummary {
+        id: auth_user.id,
+        username: auth_user.username,
+        role: auth_user.role,
+        has_pin: true,
+        avatar_color: None,
+    })
+    .into_response()
 }
