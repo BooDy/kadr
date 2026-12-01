@@ -646,6 +646,8 @@ mod tests {
             pin_hash: "unused".to_string(),
             role: UserRole::Standard,
             created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
         };
         let admin_user = User {
             id: "user-adm-1".to_string(),
@@ -653,6 +655,8 @@ mod tests {
             pin_hash: "unused".to_string(),
             role: UserRole::Admin,
             created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
         };
         user_repo.create(&standard_user).await.unwrap();
         user_repo.create(&admin_user).await.unwrap();

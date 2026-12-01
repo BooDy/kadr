@@ -57,6 +57,8 @@ async fn setup_test_app() -> TestContext {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user).await.expect("create user failed");
 
@@ -269,6 +271,8 @@ async fn setup_test_app() -> TestContext {
         pin_hash: "adminhash".to_string(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&admin_user)
@@ -1277,6 +1281,8 @@ async fn test_get_item_details_includes_library_and_folder_path() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user).await.unwrap();
 

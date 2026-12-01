@@ -79,6 +79,8 @@ async fn setup_test_context(mock_base_url: Option<String>) -> TestContext {
         pin_hash: hash_pin("1234").expect("hash pin"),
         role: UserRole::Standard,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user).await.expect("create user");
 

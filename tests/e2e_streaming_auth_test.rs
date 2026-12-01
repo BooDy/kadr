@@ -86,6 +86,8 @@ async fn test_full_milestone_2_user_stream_and_scrobble_journey() {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin_user).await.unwrap();
 

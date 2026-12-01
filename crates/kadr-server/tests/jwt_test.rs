@@ -18,6 +18,8 @@ fn test_jwt_encode_and_decode() {
         pin_hash: "hash".to_string(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 2,
     };
 
     let token = service.generate_token(&user).unwrap();
@@ -26,6 +28,7 @@ fn test_jwt_encode_and_decode() {
     assert_eq!(claims.sub, "u1");
     assert_eq!(claims.username, "boody");
     assert_eq!(claims.role, UserRole::Admin);
+    assert_eq!(claims.token_version, 2);
 }
 
 #[test]
@@ -38,6 +41,8 @@ fn test_jwt_invalid_signature() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
 
     let token = service1.generate_token(&user).unwrap();
@@ -53,6 +58,8 @@ async fn test_auth_user_extractor_bearer_header() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let token = service.generate_token(&user).unwrap();
 
@@ -82,6 +89,8 @@ async fn test_auth_user_extractor_query_param() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let token = service.generate_token(&user).unwrap();
 
@@ -145,6 +154,8 @@ async fn test_require_admin_extractor() {
         pin_hash: "hash".to_string(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let standard_user = User {
         id: "std-1".to_string(),
@@ -152,6 +163,8 @@ async fn test_require_admin_extractor() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
 
     let admin_token = service.generate_token(&admin_user).unwrap();
@@ -201,6 +214,7 @@ fn test_jwt_expired_token() {
         role: UserRole::Admin,
         exp: 10,
         iat: 0,
+        token_version: 0,
     };
     let expired_token = encode(
         &Header::default(),
@@ -237,6 +251,8 @@ async fn test_auth_user_extractor_query_param_with_non_bearer_header() {
         pin_hash: "hash".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let token = service.generate_token(&user).unwrap();
 

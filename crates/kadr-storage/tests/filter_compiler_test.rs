@@ -33,6 +33,8 @@ async fn test_sql_compiler_parity_with_rust_evaluator_and_private_library_isolat
             pin_hash: "hash".to_string(),
             role: UserRole::Admin,
             created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();
@@ -447,6 +449,8 @@ async fn test_preset_for_user_queries_sort_options_indexes_and_full_operator_par
             pin_hash: "hash".to_string(),
             role: UserRole::Admin,
             created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();
@@ -896,6 +900,8 @@ async fn test_explain_query_plan_uses_filter_ast_indexes_and_negated_null_groups
             pin_hash: "hash".to_string(),
             role: UserRole::Admin,
             created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();

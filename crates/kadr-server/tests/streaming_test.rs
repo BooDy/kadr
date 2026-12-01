@@ -84,6 +84,8 @@ async fn test_http_206_range_streaming() {
             pin_hash: "hash".to_string(),
             role: UserRole::Standard,
             created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
         })
         .unwrap();
 
@@ -198,6 +200,8 @@ async fn test_range_edge_cases_and_416() {
             pin_hash: "hash".to_string(),
             role: UserRole::Standard,
             created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
         })
         .unwrap();
 
@@ -376,6 +380,8 @@ async fn test_streaming_mime_types_for_all_video_containers() {
             pin_hash: "hash".to_string(),
             role: UserRole::Standard,
             created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
         })
         .unwrap();
 

@@ -24,6 +24,8 @@ fn map_user_row(row: &rusqlite::Row) -> rusqlite::Result<User> {
         pin_hash,
         role,
         created_at,
+        avatar_color: None,
+        token_version: 0,
     })
 }
 

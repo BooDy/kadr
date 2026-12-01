@@ -42,6 +42,7 @@ impl JwtService {
             role: user.role,
             exp: now + self.ttl_seconds,
             iat: now,
+            token_version: user.token_version,
         };
         encode(&Header::default(), &claims, &self.encoding_key)
     }

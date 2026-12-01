@@ -65,6 +65,8 @@ async fn test_milestone_5_web_serving_and_api_integration_e2e() {
         pin_hash: hash_pin(admin_pin).expect("Failed to hash admin PIN"),
         role: UserRole::Admin,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&admin_user)

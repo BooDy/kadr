@@ -219,6 +219,8 @@ async fn setup_test_environment_with_pool(
             pin_hash: "hash".to_string(),
             role: UserRole::Standard,
             created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();

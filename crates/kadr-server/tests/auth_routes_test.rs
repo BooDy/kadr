@@ -35,6 +35,8 @@ async fn test_auth_profile_flow_and_rate_limiting() {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -130,6 +132,8 @@ async fn test_rate_limiting_lockout_and_headers() {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -191,6 +195,8 @@ async fn test_user_creation_admin_and_forbidden() {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -200,6 +206,8 @@ async fn test_user_creation_admin_and_forbidden() {
         pin_hash: hash_pin("5678").unwrap(),
         role: UserRole::Standard,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&standard).await.unwrap();
 
@@ -320,6 +328,8 @@ async fn test_ip_spoofing_protection_ignores_forwarded_headers_from_external_pee
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -393,6 +403,8 @@ async fn test_trusted_proxy_forwarded_headers_honored() {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 

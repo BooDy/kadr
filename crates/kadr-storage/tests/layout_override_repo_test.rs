@@ -34,6 +34,8 @@ async fn seed_users(user_repo: &UserRepository) {
                 pin_hash: "pin-hash".to_string(),
                 role: UserRole::Standard,
                 created_at: 100,
+                avatar_color: None,
+                token_version: 0,
             })
             .await
             .unwrap();

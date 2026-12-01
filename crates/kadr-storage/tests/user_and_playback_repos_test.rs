@@ -24,6 +24,8 @@ async fn test_user_and_playback_repositories() {
         pin_hash: "argon2id_hash_sample".to_string(),
         role: UserRole::Standard,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user).await.unwrap();
 
@@ -163,6 +165,8 @@ async fn test_get_states_for_items_batch() {
             pin_hash: "hash1".to_string(),
             role: UserRole::Standard,
             created_at: 1700000000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();
@@ -174,6 +178,8 @@ async fn test_get_states_for_items_batch() {
             pin_hash: "hash2".to_string(),
             role: UserRole::Standard,
             created_at: 1700000000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();
@@ -326,6 +332,8 @@ async fn test_set_watch_states_batch() {
             pin_hash: "hash1".to_string(),
             role: UserRole::Standard,
             created_at: 1700000000,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();

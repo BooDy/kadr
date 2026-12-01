@@ -86,6 +86,8 @@ pub async fn create_user(
         pin_hash,
         role: payload.role,
         created_at: now,
+        avatar_color: None,
+        token_version: 0,
     };
 
     match user_repo.create(&new_user).await {

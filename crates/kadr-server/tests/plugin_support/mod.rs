@@ -220,6 +220,8 @@ pub async fn build(settings: PluginSettings) -> Harness {
         pin_hash: String::new(),
         role,
         created_at: 0,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&mk(UserRole::Admin, "admin"))

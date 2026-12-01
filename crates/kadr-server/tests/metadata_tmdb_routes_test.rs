@@ -298,6 +298,8 @@ async fn setup_env(allow_loopback_artwork: bool) -> TestEnv {
         pin_hash: pin_hash.clone(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let standard = User {
         id: "user-1".to_string(),
@@ -305,6 +307,8 @@ async fn setup_env(allow_loopback_artwork: bool) -> TestEnv {
         pin_hash: pin_hash.clone(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
     user_repo.create(&standard).await.unwrap();

@@ -99,9 +99,12 @@ fn test_auth_and_user_models_serialization_roundtrip() {
         pin_hash: "$argon2id$...".to_string(),
         role: UserRole::Admin,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
 
     let serialized = serde_json::to_string(&user).expect("serialization failed");
+    assert!(!serialized.contains("avatar_color"));
     let deserialized: User = serde_json::from_str(&serialized).expect("deserialization failed");
     assert_eq!(user, deserialized);
 
@@ -124,6 +127,7 @@ fn test_auth_and_user_models_serialization_roundtrip() {
         role: user.role,
         exp: 1700086400,
         iat: 1700000000,
+        token_version: 0,
     };
     let claims_json = serde_json::to_string(&claims).expect("serialization failed");
     let deserialized_claims: AuthClaims =
@@ -171,4 +175,59 @@ fn test_playback_models_serialization_roundtrip() {
     let deserialized_session: PlaybackSession =
         serde_json::from_str(&session_json).expect("deserialization failed");
     assert_eq!(session, deserialized_session);
+}
+
+#[test]
+fn test_user_has_pin_and_legacy_deserialization() {
+    use kadr_core::models::{AuthClaims, User};
+
+    // Legacy JSON without avatar_color or token_version deserializes cleanly
+    let legacy_user_json = r##"{
+        "id": "u-1",
+        "username": "Kids",
+        "pin_hash": "",
+        "role": "standard",
+        "created_at": 1700000000
+    }"##;
+    let user: User = serde_json::from_str(legacy_user_json).unwrap();
+    assert!(!user.has_pin());
+    assert_eq!(user.avatar_color, None);
+    assert_eq!(user.token_version, 0);
+
+    let pinned = User {
+        pin_hash: "$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
+        avatar_color: Some("#E50914".to_string()),
+        token_version: 3,
+        ..user
+    };
+    assert!(pinned.has_pin());
+
+    // Legacy JWT claims without token_version default to 0
+    let legacy_claims_json = r#"{
+        "sub": "u-1",
+        "username": "Kids",
+        "role": "standard",
+        "exp": 2000000000,
+        "iat": 1999990000
+    }"#;
+    let claims: AuthClaims = serde_json::from_str(legacy_claims_json).unwrap();
+    assert_eq!(claims.token_version, 0);
+}
+
+#[test]
+fn test_validate_avatar_color_and_username() {
+    use kadr_core::models::{validate_avatar_color, validate_username};
+
+    assert_eq!(validate_avatar_color(" #e50914 ").unwrap(), "#E50914");
+    assert_eq!(validate_avatar_color("#0EA5E9").unwrap(), "#0EA5E9");
+    assert!(validate_avatar_color("e50914").is_err());
+    assert!(validate_avatar_color("#FFF").is_err());
+    assert!(validate_avatar_color("#GGGGGG").is_err());
+    assert!(validate_avatar_color("").is_err());
+
+    assert_eq!(validate_username("  Cinema Kids  ").unwrap(), "Cinema Kids");
+    assert_eq!(validate_username("كادر").unwrap(), "كادر");
+    assert!(validate_username("   ").is_err());
+    assert!(validate_username(&"a".repeat(65)).is_err());
+    assert!(validate_username("bad\nname").is_err());
 }

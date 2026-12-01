@@ -66,6 +66,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         pin_hash: hash_pin("1111").unwrap(),
         role: UserRole::Admin,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     let alice_user = User {
         id: "u-alice".into(),
@@ -73,6 +75,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         pin_hash: hash_pin("2222").unwrap(),
         role: UserRole::Standard,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     let bob_user = User {
         id: "u-bob".into(),
@@ -80,6 +84,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         pin_hash: hash_pin("3333").unwrap(),
         role: UserRole::Standard,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin_user).await.unwrap();
     user_repo.create(&alice_user).await.unwrap();

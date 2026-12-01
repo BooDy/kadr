@@ -60,6 +60,8 @@ async fn setup_filter_test_env() -> FilterTestEnv {
         pin_hash: hash_pin("1111").unwrap(),
         role: UserRole::Admin,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     let standard_user = User {
         id: "u-standard".into(),
@@ -67,6 +69,8 @@ async fn setup_filter_test_env() -> FilterTestEnv {
         pin_hash: hash_pin("2222").unwrap(),
         role: UserRole::Standard,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin_user).await.unwrap();
     user_repo.create(&standard_user).await.unwrap();

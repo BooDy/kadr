@@ -273,6 +273,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pin_hash,
             role: UserRole::Admin,
             created_at: now,
+            avatar_color: None,
+            token_version: 0,
         };
         user_repo.create(&admin).await?;
         info!(

@@ -63,6 +63,8 @@ async fn patch_metadata_updates_fts_immediately_and_survives_upsert_batch_rescan
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 

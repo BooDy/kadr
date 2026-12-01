@@ -363,6 +363,39 @@ pub struct User {
     pub pin_hash: String,
     pub role: UserRole,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub token_version: u32,
+}
+
+impl User {
+    pub fn has_pin(&self) -> bool {
+        !self.pin_hash.is_empty()
+    }
+}
+
+pub fn validate_avatar_color(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Avatar color must be a 6-digit hex code like #E50914".to_string());
+    }
+    Ok(trimmed.to_ascii_uppercase())
+}
+
+pub fn validate_username(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Username cannot be empty or whitespace only".to_string());
+    }
+    if trimmed.chars().count() > 64 {
+        return Err("Username cannot exceed 64 characters".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Username cannot contain control characters".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +434,8 @@ pub struct AuthClaims {
     pub role: UserRole,
     pub exp: usize,
     pub iat: usize,
+    #[serde(default)]
+    pub token_version: u32,
 }
 
 #[cfg(test)]

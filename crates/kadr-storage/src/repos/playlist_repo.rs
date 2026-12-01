@@ -715,6 +715,8 @@ mod tests {
                 pin_hash: "h".to_string(),
                 role: UserRole::Standard,
                 created_at: 100,
+                avatar_color: None,
+                token_version: 0,
             })
             .await
             .unwrap();
@@ -725,6 +727,8 @@ mod tests {
                 pin_hash: "h".to_string(),
                 role: UserRole::Standard,
                 created_at: 100,
+                avatar_color: None,
+                token_version: 0,
             })
             .await
             .unwrap();
@@ -956,6 +960,8 @@ mod tests {
                 pin_hash: "h".to_string(),
                 role: UserRole::Standard,
                 created_at: 100,
+                avatar_color: None,
+                token_version: 0,
             })
             .await
             .unwrap();

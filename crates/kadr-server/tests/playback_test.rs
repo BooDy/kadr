@@ -57,6 +57,8 @@ async fn setup_test_context() -> (
         pin_hash: "hash1".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user1).await.unwrap();
 
@@ -66,6 +68,8 @@ async fn setup_test_context() -> (
         pin_hash: "hash2".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&user2).await.unwrap();
 

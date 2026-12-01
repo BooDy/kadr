@@ -35,6 +35,8 @@ async fn setup_search_router() -> (axum::Router, String) {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Standard,
         created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&alice_user).await.unwrap();
 

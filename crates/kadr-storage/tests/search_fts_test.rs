@@ -425,6 +425,8 @@ async fn bm25_ranking_media_types_playback_progress_and_artwork_hydration() {
             pin_hash: "hash".into(),
             role: UserRole::Standard,
             created_at: 100,
+            avatar_color: None,
+            token_version: 0,
         })
         .await
         .unwrap();

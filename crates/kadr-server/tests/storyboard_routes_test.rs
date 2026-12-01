@@ -220,6 +220,8 @@ async fn setup_ctx(storyboard_enabled: bool) -> Option<TestCtx> {
             pin_hash: String::new(),
             role: UserRole::Standard,
             created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
         })
         .unwrap();
 

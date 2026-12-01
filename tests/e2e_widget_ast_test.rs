@@ -215,6 +215,8 @@ async fn test_milestone_3_end_to_end_widget_ast_user_journey() {
         pin_hash: hash_pin("1234").expect("Failed to hash PIN"),
         role: UserRole::Admin,
         created_at: now,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&admin_user)

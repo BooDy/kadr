@@ -42,6 +42,8 @@ fn test_auth_and_playback_models() {
         pin_hash: "hash".to_string(),
         role,
         created_at: 1700000000,
+        avatar_color: None,
+        token_version: 0,
     };
     let watch_state = WatchState::InProgress;
     let playback_state = PlaybackState {
@@ -67,6 +69,7 @@ fn test_auth_and_playback_models() {
         role: user.role,
         exp: 2000000000,
         iat: 1700000000,
+        token_version: 0,
     };
 
     assert_eq!(user.role, UserRole::Admin);

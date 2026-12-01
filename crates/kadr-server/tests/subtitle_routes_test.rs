@@ -69,6 +69,8 @@ async fn setup_test_context(mock_base_url: Option<String>) -> TestContext {
         pin_hash: hash_pin("1234").unwrap(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&admin).await.unwrap();
 

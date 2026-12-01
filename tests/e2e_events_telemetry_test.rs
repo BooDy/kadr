@@ -111,6 +111,8 @@ async fn test_milestone_5a_realtime_events_and_telemetry_e2e() {
         pin_hash: hash_pin("1234").expect("Failed to hash admin PIN"),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&admin_user)
@@ -124,6 +126,8 @@ async fn test_milestone_5a_realtime_events_and_telemetry_e2e() {
         pin_hash: hash_pin("5678").expect("Failed to hash viewer PIN"),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&viewer_user)

@@ -114,6 +114,8 @@ async fn test_milestone_4_subtitles_end_to_end_journey() {
         pin_hash: hash_pin("1234").expect("Failed to hash pin"),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo
         .create(&admin_user)

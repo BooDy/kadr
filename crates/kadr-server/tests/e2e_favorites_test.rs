@@ -127,6 +127,8 @@ async fn setup_env() -> TestEnv {
         pin_hash: "h".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let bob = User {
         id: "u-bob".to_string(),
@@ -134,6 +136,8 @@ async fn setup_env() -> TestEnv {
         pin_hash: "h".to_string(),
         role: UserRole::Standard,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     let admin = User {
         id: "u-admin".to_string(),
@@ -141,6 +145,8 @@ async fn setup_env() -> TestEnv {
         pin_hash: "h".to_string(),
         role: UserRole::Admin,
         created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
     };
     user_repo.create(&alice).await.unwrap();
     user_repo.create(&bob).await.unwrap();
