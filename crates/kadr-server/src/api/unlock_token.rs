@@ -138,19 +138,8 @@ impl UnlockedLibraries {
         self.1.get(library_id).map(String::as_str)
     }
 
-    pub fn raw_tokens_csv(&self) -> Option<String> {
-        if self.1.is_empty() {
-            return None;
-        }
-        let mut pairs: Vec<(&String, &String)> = self.1.iter().collect();
-        pairs.sort_by(|a, b| a.0.cmp(b.0));
-        Some(
-            pairs
-                .into_iter()
-                .map(|(_, tok)| urlencoding::encode(tok).into_owned())
-                .collect::<Vec<_>>()
-                .join(","),
-        )
+    pub fn has_raw_tokens(&self) -> bool {
+        !self.1.is_empty()
     }
 
     pub fn decorate_private_asset_url(&self, library_id: &str, url: String) -> String {
@@ -162,17 +151,6 @@ impl UnlockedLibraries {
         }
         let sep = if url.contains('?') { '&' } else { '?' };
         format!("{url}{sep}unlocked={}", urlencoding::encode(tok))
-    }
-
-    pub fn decorate_any_unlocked_asset_url(&self, url: String) -> String {
-        let Some(csv) = self.raw_tokens_csv() else {
-            return url;
-        };
-        if !url.starts_with("/api/v1/") || url.contains("unlocked=") {
-            return url;
-        }
-        let sep = if url.contains('?') { '&' } else { '?' };
-        format!("{url}{sep}unlocked={csv}")
     }
 }
 

@@ -9,7 +9,7 @@ use axum::{
 use kadr_core::models::{AudioStreamInfo, MediaItem, TechnicalInfo};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 
-use crate::api::access_guard::{check_user_library_access, LibraryDenial};
+use crate::api::access_guard::verify_library_id_access;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 
@@ -172,24 +172,14 @@ pub async fn list_audio_tracks(
         }
     };
 
-    match lib_repo.get_by_id(&item.library_id).await {
-        Ok(Some(lib)) => {
-            check_user_library_access(&auth_user, &lib, &unlocked)
-                .map_err(LibraryDenial::into_api_error)?;
-        }
-        Ok(None) => {
-            if !auth_user.can_access_library(&item.library_id) {
-                return Err(LibraryDenial::Forbidden.into_api_error());
-            }
-        }
-        Err(err) => {
-            tracing::error!("Database error fetching library for item {item_id}: {err}");
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
-            ));
-        }
-    }
+    verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await?;
 
     let tracks = audio_probe
         .list_or_probe_audio_tracks(&media_repo, &item)

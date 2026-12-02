@@ -171,15 +171,20 @@ async fn load_item_checked(
         }
     };
 
+    if !auth_user.can_access_library(&item.library_id) {
+        return Err(LibraryDenial::Forbidden.into_api_error());
+    }
+
     match lib_repo.get_by_id(&item.library_id).await {
         Ok(Some(lib)) => {
             check_user_library_access(auth_user, &lib, unlocked)
                 .map_err(LibraryDenial::into_api_error)?;
         }
         Ok(None) => {
-            if !auth_user.can_access_library(&item.library_id) {
-                return Err(LibraryDenial::Forbidden.into_api_error());
-            }
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Item not found" })),
+            ));
         }
         Err(err) => {
             tracing::error!("Failed to fetch library for item {item_id}: {err}");
@@ -677,15 +682,29 @@ pub async fn auto_enrich_batch_handler(
     let allowed_ids = if candidate_ids.is_empty() {
         Vec::new()
     } else {
-        let items_map = media_repo
-            .get_by_ids(&candidate_ids)
-            .await
-            .unwrap_or_default();
-        let libs_map: std::collections::HashMap<String, kadr_core::models::Library> = lib_repo
-            .get_all()
-            .await
-            .map(|libs| libs.into_iter().map(|l| (l.id.clone(), l)).collect())
-            .unwrap_or_default();
+        let items_map = match media_repo.get_by_ids(&candidate_ids).await {
+            Ok(m) => m,
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to load items for auto-enrich batch");
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DB_ERROR",
+                    "Database error",
+                );
+            }
+        };
+        let libs_map: std::collections::HashMap<String, kadr_core::models::Library> =
+            match lib_repo.get_all().await {
+                Ok(libs) => libs.into_iter().map(|l| (l.id.clone(), l)).collect(),
+                Err(err) => {
+                    tracing::error!(error = %err, "Failed to load libraries for auto-enrich batch");
+                    return err_json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DB_ERROR",
+                        "Database error",
+                    );
+                }
+            };
 
         candidate_ids
             .into_iter()

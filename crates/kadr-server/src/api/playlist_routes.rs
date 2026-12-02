@@ -152,13 +152,49 @@ async fn load_editable_playlist(
     Ok((pl, owner_username))
 }
 
-fn decorate_summary_urls(summary: &mut PlaylistSummary, unlocked: &UnlockedLibraries) {
-    if unlocked.raw_tokens_csv().is_some() {
-        for url in &mut summary.cover_poster_urls {
-            let cur = std::mem::take(url);
-            *url = unlocked.decorate_any_unlocked_asset_url(cur);
+fn parse_artwork_media_id(url: &str) -> Option<i64> {
+    let rest = url.strip_prefix("/api/v1/artwork/")?;
+    let id_part = rest.split('/').next()?;
+    id_part.parse::<i64>().ok()
+}
+
+async fn decorate_summaries_urls(
+    summaries: &mut [PlaylistSummary],
+    unlocked: &UnlockedLibraries,
+    playlist_repo: &PlaylistRepository,
+) -> Result<(), ApiErr> {
+    if !unlocked.has_raw_tokens() {
+        return Ok(());
+    }
+    let mut ids_set = HashSet::new();
+    let mut ids = Vec::new();
+    for summary in summaries.iter() {
+        for url in &summary.cover_poster_urls {
+            if let Some(id) = parse_artwork_media_id(url) {
+                if ids_set.insert(id) {
+                    ids.push(id);
+                }
+            }
         }
     }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let items_map = MediaItemRepository::new(playlist_repo.pool().clone())
+        .get_by_ids(&ids)
+        .await
+        .map_err(|e| internal_err(e, "Failed to load cover media items"))?;
+    for summary in summaries.iter_mut() {
+        for url in &mut summary.cover_poster_urls {
+            if let Some(id) = parse_artwork_media_id(url) {
+                if let Some(item) = items_map.get(&id) {
+                    let cur = std::mem::take(url);
+                    *url = unlocked.decorate_private_asset_url(&item.library_id, cur);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn load_summary_or_500(
@@ -180,7 +216,7 @@ async fn load_summary_or_500(
         .await
         .map_err(|e| internal_err(e, "Failed to load playlist summary"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Playlist not found"))?;
-    decorate_summary_urls(&mut summary, unlocked);
+    decorate_summaries_urls(std::slice::from_mut(&mut summary), unlocked, playlist_repo).await?;
     Ok(summary)
 }
 
@@ -266,9 +302,7 @@ pub async fn list_playlists(
         .await
         .map_err(|e| internal_err(e, "Failed to list playlists"))?;
 
-    for pl in &mut playlists {
-        decorate_summary_urls(pl, &unlocked);
-    }
+    decorate_summaries_urls(&mut playlists, &unlocked, &playlist_repo).await?;
 
     Ok(Json(PlaylistsListResponse { playlists }))
 }
@@ -633,6 +667,46 @@ async fn expand_items_request(
         ));
     }
 
+    // First pass: enforce `LIBRARY_FORBIDDEN` across ALL requested specs/items before any
+    // private-library lock (`LIBRARY_LOCKED`) or item-type checks.
+    if let Some(ref folder_spec) = req.folder {
+        if !auth_user.can_access_library(&folder_spec.library_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+
+    let mut precheck_ids = Vec::new();
+    let mut precheck_seen = HashSet::new();
+    if let Some(ref ids) = req.item_ids {
+        for &id in ids {
+            if precheck_seen.insert(id) {
+                precheck_ids.push(id);
+            }
+        }
+    }
+    if let Some(ref show_spec) = req.show {
+        if precheck_seen.insert(show_spec.show_id) {
+            precheck_ids.push(show_spec.show_id);
+        }
+    }
+
+    let precheck_map = if precheck_ids.is_empty() {
+        HashMap::new()
+    } else {
+        media_repo
+            .get_by_ids(&precheck_ids)
+            .await
+            .map_err(|e| internal_err(e, "Failed to query media items"))?
+    };
+
+    for id in &precheck_ids {
+        if let Some(item) = precheck_map.get(id) {
+            if !auth_user.can_access_library(&item.library_id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
+            }
+        }
+    }
+
     let all_libs = lib_repo
         .get_all()
         .await
@@ -646,10 +720,8 @@ async fn expand_items_request(
     // 1. Expand item_ids in order
     if let Some(ref ids) = req.item_ids {
         for &item_id in ids {
-            let item = media_repo
-                .get_by_id(item_id)
-                .await
-                .map_err(|e| internal_err(e, "Failed to query media item"))?
+            let item = precheck_map
+                .get(&item_id)
                 .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Media item not found"))?;
 
             ensure_library_accessible(&item.library_id, &libs_map, auth_user, unlocked)?;
@@ -663,7 +735,7 @@ async fn expand_items_request(
                 }
                 MediaType::Show => {
                     let ep_ids = expand_show_episodes(
-                        &item, None, &libs_map, auth_user, unlocked, media_repo,
+                        item, None, &libs_map, auth_user, unlocked, media_repo,
                     )
                     .await?;
                     if ep_ids.is_empty() {
@@ -687,10 +759,8 @@ async fn expand_items_request(
         season_number,
     }) = req.show
     {
-        let show_item = media_repo
-            .get_by_id(show_id)
-            .await
-            .map_err(|e| internal_err(e, "Failed to query show item"))?
+        let show_item = precheck_map
+            .get(&show_id)
             .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Media item not found"))?;
 
         ensure_library_accessible(&show_item.library_id, &libs_map, auth_user, unlocked)?;
@@ -703,7 +773,7 @@ async fn expand_items_request(
         }
 
         let ep_ids = expand_show_episodes(
-            &show_item,
+            show_item,
             season_number,
             &libs_map,
             auth_user,

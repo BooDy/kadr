@@ -39,7 +39,9 @@ use tower::ServiceExt;
 
 struct RbacTestEnv {
     _temp_dir: TempDir,
+    pool: kadr_storage::StoragePool,
     app: axum::Router,
+    jwt_svc: JwtService,
     event_bus: Arc<EventBus>,
     admin_token: String,
     family_token: String,
@@ -376,7 +378,7 @@ async fn setup_rbac_env() -> RbacTestEnv {
         playback_repo,
         media_repo,
         lib_repo,
-        jwt_svc,
+        jwt_svc.clone(),
         limiter,
         session_registry,
         layout_registry,
@@ -389,7 +391,9 @@ async fn setup_rbac_env() -> RbacTestEnv {
 
     RbacTestEnv {
         _temp_dir: temp_dir,
+        pool,
         app,
+        jwt_svc,
         event_bus,
         admin_token,
         family_token,
@@ -1052,6 +1056,66 @@ async fn test_kids_item_favorites_playlists_playback_dynamic_libraries_and_url_d
     .await;
     assert_eq!(fam_pl_unlocked["summary"]["visible_item_count"], 3);
     assert_eq!(fam_pl_unlocked["summary"]["locked_item_count"], 0);
+    let cover_urls: Vec<&str> = fam_pl_unlocked["summary"]["cover_poster_urls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert_eq!(cover_urls.len(), 3);
+    assert_eq!(
+        cover_urls[0],
+        format!("/api/v1/artwork/{}/poster", env.kids_item_id),
+        "Public kids cover URL in playlist detail summary must NOT have unlocked="
+    );
+    assert_eq!(
+        cover_urls[1],
+        format!("/api/v1/artwork/{}/poster", env.adult_item_id),
+        "Public adult cover URL in playlist detail summary must NOT have unlocked="
+    );
+    assert!(
+        cover_urls[2].starts_with(&format!(
+            "/api/v1/artwork/{}/poster?unlocked=",
+            env.vault_item_id
+        )),
+        "Private vault cover URL in playlist detail summary must include unlocked token: {}",
+        cover_urls[2]
+    );
+
+    let (_, fam_pl_list_unlocked) = send_req(
+        &env.app,
+        "GET",
+        "/api/v1/playlists",
+        Some(&env.family_token),
+        Some(vault_tok),
+        None,
+    )
+    .await;
+    let fam_shared_summary = fam_pl_list_unlocked["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == env.shared_playlist_id)
+        .expect("shared playlist present in unlocked list");
+    let list_cover_urls: Vec<&str> = fam_shared_summary["cover_poster_urls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        list_cover_urls[0],
+        format!("/api/v1/artwork/{}/poster", env.kids_item_id)
+    );
+    assert_eq!(
+        list_cover_urls[1],
+        format!("/api/v1/artwork/{}/poster", env.adult_item_id)
+    );
+    assert!(list_cover_urls[2].starts_with(&format!(
+        "/api/v1/artwork/{}/poster?unlocked=",
+        env.vault_item_id
+    )));
+
     let fam_items = fam_pl_unlocked["items"].as_array().unwrap();
     let kids_card_poster = fam_items[0]["card"]["poster_url"].as_str().unwrap();
     let vault_card_poster = fam_items[2]["card"]["poster_url"].as_str().unwrap();
@@ -1268,4 +1332,328 @@ async fn test_sse_events_filter_disallowed_libraries_and_admin_only_events() {
         admin_text.contains("\"library_id\":\"lib-adult\""),
         "Expected Admin to receive lib-adult event, got: {admin_text}"
     );
+}
+
+#[tokio::test]
+async fn test_mixed_batch_and_playlist_mutations_prioritize_library_forbidden_over_locked() {
+    let env = setup_rbac_env().await;
+
+    // Create Teen user with access to ["lib-kids", "lib-vault"] (`lib-vault` is allowed-but-locked; `lib-adult` is disallowed)
+    let user_repo = UserRepository::new(env.pool.clone());
+    let playlist_repo = PlaylistRepository::new(env.pool.clone());
+    let teen_user = User {
+        id: "u-teen".to_string(),
+        username: "Teen".to_string(),
+        pin_hash: hash_pin("5555").unwrap(),
+        role: UserRole::Standard,
+        created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-kids".to_string(), "lib-vault".to_string()],
+    };
+    user_repo.create(&teen_user).await.unwrap();
+    let teen_token = env.jwt_svc.generate_token(&teen_user).unwrap();
+
+    let teen_pl_id = "pl-teen-own".to_string();
+    playlist_repo
+        .create_playlist(&teen_pl_id, "u-teen", "Teen Queue", None, false)
+        .await
+        .unwrap();
+
+    // Baseline: allowed-but-locked item alone returns 403 LIBRARY_LOCKED
+    let (st_locked_batch, body_locked_batch) = send_req(
+        &env.app,
+        "PUT",
+        "/api/v1/playback/states",
+        Some(&teen_token),
+        None,
+        Some(json!({ "item_ids": [env.vault_item_id], "watched": true })),
+    )
+    .await;
+    assert_eq!(st_locked_batch, StatusCode::FORBIDDEN);
+    assert_eq!(body_locked_batch["error"], "LIBRARY_LOCKED");
+
+    let (st_locked_pl, body_locked_pl) = send_req(
+        &env.app,
+        "POST",
+        &format!("/api/v1/playlists/{teen_pl_id}/items"),
+        Some(&teen_token),
+        None,
+        Some(json!({ "item_ids": [env.vault_item_id] })),
+    )
+    .await;
+    assert_eq!(st_locked_pl, StatusCode::FORBIDDEN);
+    assert_eq!(body_locked_pl["error"], "LIBRARY_LOCKED");
+
+    // Mixed `[allowed_locked_item, disallowed_item]` AND `[disallowed_item, allowed_locked_item]`
+    // MUST deterministically return 403 LIBRARY_FORBIDDEN (never LIBRARY_LOCKED)
+    for pair in [
+        vec![env.vault_item_id, env.adult_item_id],
+        vec![env.adult_item_id, env.vault_item_id],
+    ] {
+        let (st_pb, body_pb) = send_req(
+            &env.app,
+            "PUT",
+            "/api/v1/playback/states",
+            Some(&teen_token),
+            None,
+            Some(json!({ "item_ids": pair, "watched": true })),
+        )
+        .await;
+        assert_library_forbidden(
+            st_pb,
+            &body_pb,
+            &format!("PUT /api/v1/playback/states mixed {pair:?}"),
+        );
+
+        let (st_pl, body_pl) = send_req(
+            &env.app,
+            "POST",
+            &format!("/api/v1/playlists/{teen_pl_id}/items"),
+            Some(&teen_token),
+            None,
+            Some(json!({ "item_ids": pair })),
+        )
+        .await;
+        assert_library_forbidden(
+            st_pl,
+            &body_pl,
+            &format!("POST /api/v1/playlists/{teen_pl_id}/items mixed {pair:?}"),
+        );
+    }
+
+    // Mixed allowed-but-locked item_ids + disallowed folder spec also returns 403 LIBRARY_FORBIDDEN
+    let (st_pl_folder, body_pl_folder) = send_req(
+        &env.app,
+        "POST",
+        &format!("/api/v1/playlists/{teen_pl_id}/items"),
+        Some(&teen_token),
+        None,
+        Some(json!({
+            "item_ids": [env.vault_item_id],
+            "folder": { "library_id": "lib-adult", "path": "", "recursive": true }
+        })),
+    )
+    .await;
+    assert_library_forbidden(
+        st_pl_folder,
+        &body_pl_folder,
+        "POST /playlists/items locked item + disallowed folder",
+    );
+}
+
+#[tokio::test]
+async fn test_missing_library_row_fails_closed_across_item_metadata_and_playback_routes() {
+    let env = setup_rbac_env().await;
+
+    let lib_repo = LibraryRepository::new(env.pool.clone());
+    let media_repo = MediaItemRepository::new(env.pool.clone());
+    let playback_repo = PlaybackRepository::new(env.pool.clone());
+
+    lib_repo
+        .insert(&Library {
+            id: "lib-orphan".to_string(),
+            name: "Orphan Private".to_string(),
+            path: env.horror_dir.clone(),
+            paths: vec![env.horror_dir.clone()],
+            media_type: MediaType::Movie,
+            is_private: true,
+            pin_hash: Some(hash_pin("9999").unwrap()),
+            created_at: 1_700_000_050,
+        })
+        .await
+        .unwrap();
+
+    let orphan_file = env.horror_dir.join("Orphan.mp4");
+    std::fs::write(&orphan_file, b"orphan-video").unwrap();
+    media_repo
+        .upsert_batch(&[MediaItem {
+            id: None,
+            library_id: "lib-orphan".to_string(),
+            item_type: MediaType::Movie,
+            title: "Orphan Classified Film".to_string(),
+            original_title: None,
+            release_year: Some(2025),
+            added_at: 1_700_004_000,
+            file_path: orphan_file,
+            file_name: "Orphan.mp4".to_string(),
+            file_size: 4000,
+            technical: TechnicalInfo {
+                duration_seconds: 3000,
+                ..Default::default()
+            },
+            metadata: MediaMetadata::default(),
+            locked_fields: Vec::new(),
+        }])
+        .await
+        .unwrap();
+
+    let orphan_item_id = media_repo
+        .list_by_library("lib-orphan", 1, 0)
+        .await
+        .unwrap()[0]
+        .id
+        .unwrap();
+
+    // Seed in-progress playback states for Family (`LibraryAccessMode::All`) on kids, locked vault, and orphan
+    for id in [env.kids_item_id, env.vault_item_id, orphan_item_id] {
+        playback_repo
+            .upsert_progress("u-family", id, 500, WatchState::InProgress, 1_700_006_000)
+            .await
+            .unwrap();
+    }
+
+    // Remove ONLY the `libraries` row with foreign keys temporarily disabled to simulate an orphaned media_item
+    let conn = env.pool.get().await.unwrap();
+    conn.interact(|conn| {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DELETE FROM libraries WHERE id = 'lib-orphan';
+             PRAGMA foreign_keys = ON;",
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    // 1. Restricted user (`Kids`) still receives 403 LIBRARY_FORBIDDEN first before missing-library 404
+    for (method, uri, body) in [
+        ("GET", format!("/api/v1/items/{orphan_item_id}"), None),
+        (
+            "GET",
+            format!("/api/v1/playback/states/{orphan_item_id}"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("/api/v1/playback/states/{orphan_item_id}"),
+            Some(json!({ "watched": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/playback/errors".to_string(),
+            Some(json!({
+                "media_item_id": orphan_item_id,
+                "error_code": "ERR_ORPHAN",
+                "message": "probe"
+            })),
+        ),
+    ] {
+        let (st, resp_body) =
+            send_req(&env.app, method, &uri, Some(&env.kids_token), None, body).await;
+        assert_library_forbidden(st, &resp_body, &format!("Kids orphan {method} {uri}"));
+    }
+
+    // 2. `Family` (`LibraryAccessMode::All`) fails CLOSED (`404 Not Found`) on all item, metadata, and playback endpoints
+    for (method, uri, body) in [
+        ("GET", format!("/api/v1/items/{orphan_item_id}"), None),
+        (
+            "GET",
+            format!("/api/v1/items/{orphan_item_id}/audio-tracks"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/items/{orphan_item_id}/auto-enrich"),
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/playback/sessions".to_string(),
+            Some(json!({ "media_item_id": orphan_item_id })),
+        ),
+        (
+            "GET",
+            format!("/api/v1/playback/states/{orphan_item_id}"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("/api/v1/playback/states/{orphan_item_id}"),
+            Some(json!({ "watched": true })),
+        ),
+        (
+            "PUT",
+            "/api/v1/playback/states".to_string(),
+            Some(json!({ "item_ids": [orphan_item_id], "watched": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/playback/errors".to_string(),
+            Some(json!({
+                "media_item_id": orphan_item_id,
+                "error_code": "ERR_ORPHAN",
+                "message": "probe"
+            })),
+        ),
+    ] {
+        let (st, resp_body) =
+            send_req(&env.app, method, &uri, Some(&env.family_token), None, body).await;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "Expected 404 fail-closed for Family on {method} {uri}, got {st}: {resp_body}"
+        );
+    }
+
+    // Locked private library playback error report also fails closed with 403 LIBRARY_LOCKED
+    let (st_vault_err, body_vault_err) = send_req(
+        &env.app,
+        "POST",
+        "/api/v1/playback/errors",
+        Some(&env.family_token),
+        None,
+        Some(json!({
+            "media_item_id": env.vault_item_id,
+            "error_code": "ERR_LOCKED",
+            "message": "probe locked"
+        })),
+    )
+    .await;
+    assert_eq!(st_vault_err, StatusCode::FORBIDDEN);
+    assert_eq!(body_vault_err["error"], "LIBRARY_LOCKED");
+
+    // 3. `GET /api/v1/playback/continue-watching` and `GET /api/v1/screens/home` for `Family`
+    // omit BOTH locked `vault_item_id` AND orphaned `orphan_item_id`!
+    let (st_cw, cw_body) = send_req(
+        &env.app,
+        "GET",
+        "/api/v1/playback/continue-watching",
+        Some(&env.family_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_cw, StatusCode::OK);
+    let cw_ids: Vec<i64> = cw_body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["media_item_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(cw_ids, vec![env.kids_item_id]);
+
+    let (st_home, home_val) = send_req(
+        &env.app,
+        "GET",
+        "/api/v1/screens/home",
+        Some(&env.family_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_home, StatusCode::OK);
+    let home_screen: ScreenLayout = serde_json::from_value(home_val).unwrap();
+    for w in &home_screen.widgets {
+        if let WidgetNode::Carousel {
+            items: Some(cards), ..
+        } = w
+        {
+            for c in cards {
+                assert_ne!(c.id, orphan_item_id, "home screen leaked orphan_item_id");
+                assert_ne!(c.id, env.vault_item_id, "home screen leaked vault_item_id");
+            }
+        }
+    }
 }

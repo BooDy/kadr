@@ -1,4 +1,4 @@
-use crate::api::access_guard::{check_user_library_access, LibraryDenial};
+use crate::api::access_guard::verify_library_id_access;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
@@ -302,14 +302,34 @@ pub async fn report_client_playback_error(
     Json(payload): Json<ClientPlaybackErrorRequest>,
 ) -> Response {
     if let Some(item_id) = payload.media_item_id {
-        if let Ok(Some(item)) = media_repo.get_by_id(item_id).await {
-            if !auth_user.can_access_library(&item.library_id) {
-                return LibraryDenial::Forbidden.into_response();
-            }
-            if let Ok(Some(lib)) = lib_repo.get_by_id(&item.library_id).await {
-                if let Err(denial) = check_user_library_access(&auth_user, &lib, &unlocked) {
-                    return denial.into_response();
+        match media_repo.get_by_id(item_id).await {
+            Ok(Some(item)) => {
+                if let Err(err_resp) = verify_library_id_access(
+                    &auth_user,
+                    &item.library_id,
+                    &unlocked,
+                    &lib_repo,
+                    "Media item not found",
+                )
+                .await
+                {
+                    return err_resp.into_response();
                 }
+            }
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "Media item not found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to load media item for playback error report");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "Database error" })),
+                )
+                    .into_response();
             }
         }
     }

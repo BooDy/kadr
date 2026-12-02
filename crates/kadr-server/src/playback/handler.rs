@@ -1,4 +1,4 @@
-use crate::api::access_guard::{check_user_library_access, LibraryDenial};
+use crate::api::access_guard::{verify_library_id_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::events::EventBus;
@@ -53,16 +53,24 @@ pub fn evaluate_scrobble(position: i64, duration: i64) -> WatchState {
 pub async fn create_session(
     auth_user: AuthUser,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(playback_repo): Extension<PlaybackRepository>,
     Extension(sessions): Extension<Arc<SessionRegistry>>,
     Json(payload): Json<CreateSessionRequest>,
 ) -> impl IntoResponse {
     let item = match media_repo.get_by_id(payload.media_item_id).await {
         Ok(Some(i)) => i,
-        _ => {
+        Ok(None) => {
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "Media item not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
             )
                 .into_response();
         }
@@ -70,6 +78,24 @@ pub async fn create_session(
 
     if !auth_user.can_access_library(&item.library_id) {
         return LibraryDenial::Forbidden.into_response();
+    }
+
+    match lib_repo.get_by_id(&item.library_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Media item not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
     }
 
     let resume_pos = if item.is_live() {
@@ -189,11 +215,52 @@ pub async fn get_playback_state(
     auth_user: AuthUser,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(playback_repo): Extension<PlaybackRepository>,
 ) -> impl IntoResponse {
-    if let Ok(Some(item)) = media_repo.get_by_id(item_id).await {
-        if !auth_user.can_access_library(&item.library_id) {
-            return LibraryDenial::Forbidden.into_response();
+    match media_repo.get_by_id(item_id).await {
+        Ok(Some(item)) => {
+            if !auth_user.can_access_library(&item.library_id) {
+                return LibraryDenial::Forbidden.into_response();
+            }
+            match lib_repo.get_by_id(&item.library_id).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({ "error": "Media item not found" })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "user_id": auth_user.id,
+                    "media_item_id": item_id,
+                    "playback_position_seconds": 0,
+                    "watch_state": "unwatched",
+                    "last_watched_at": 0,
+                    "play_count": 0
+                })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
         }
     }
 
@@ -236,23 +303,38 @@ pub async fn list_continue_watching(
             }
             let access = auth_user.access_envelope(&unlocked);
             let ids: Vec<i64> = list.iter().map(|s| s.media_item_id).collect();
-            let items_map = media_repo.get_by_ids(&ids).await.unwrap_or_default();
-            let libs_map: std::collections::HashMap<String, kadr_core::models::Library> = lib_repo
-                .get_all()
-                .await
-                .map(|libs| libs.into_iter().map(|l| (l.id.clone(), l)).collect())
-                .unwrap_or_default();
+            let items_map = match media_repo.get_by_ids(&ids).await {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+            };
+            let libs_map: std::collections::HashMap<String, kadr_core::models::Library> =
+                match lib_repo.get_all().await {
+                    Ok(libs) => libs.into_iter().map(|l| (l.id.clone(), l)).collect(),
+                    Err(e) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": e.to_string() })),
+                        )
+                            .into_response();
+                    }
+                };
 
             let filtered: Vec<_> = list
                 .into_iter()
                 .filter(|s| {
                     let Some(item) = items_map.get(&s.media_item_id) else {
-                        return access.allowed_library_ids.is_none();
+                        return false;
                     };
-                    match libs_map.get(&item.library_id) {
-                        Some(lib) => access.is_library_visible(&lib.id, lib.is_private),
-                        None => access.can_access_library(&item.library_id),
-                    }
+                    let Some(lib) = libs_map.get(&item.library_id) else {
+                        return false;
+                    };
+                    access.is_library_visible(&lib.id, lib.is_private)
                 })
                 .collect();
             Json(filtered).into_response()
@@ -296,22 +378,16 @@ async fn check_library_accessible(
     unlocked: &UnlockedLibraries,
     library_id: &str,
 ) -> Option<Response> {
-    if !auth_user.can_access_library(library_id) {
-        return Some(LibraryDenial::Forbidden.into_response());
-    }
-    match lib_repo.get_by_id(library_id).await {
-        Ok(Some(lib)) => check_user_library_access(auth_user, &lib, unlocked)
-            .err()
-            .map(IntoResponse::into_response),
-        Ok(None) => None,
-        Err(e) => Some(
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response(),
-        ),
-    }
+    verify_library_id_access(
+        auth_user,
+        library_id,
+        unlocked,
+        lib_repo,
+        "Media item not found",
+    )
+    .await
+    .err()
+    .map(IntoResponse::into_response)
 }
 
 fn publish_home_layout_changed(event_bus: Option<&Extension<Arc<EventBus>>>, timestamp: i64) {
@@ -439,13 +515,26 @@ pub async fn set_playback_states_batch(
         }
     };
 
+    // First pass: deterministically enforce `LIBRARY_FORBIDDEN` across all target items
+    // before checking private-library lock state (`LIBRARY_LOCKED`).
+    for id in &unique_ids {
+        if let Some(item) = items_map.get(id) {
+            if !auth_user.can_access_library(&item.library_id) {
+                return LibraryDenial::Forbidden.into_response();
+            }
+        }
+    }
+
     let mut checked_libs = HashSet::new();
-    for item in items_map.values() {
-        if checked_libs.insert(item.library_id.clone()) {
-            if let Some(resp) =
-                check_library_accessible(&auth_user, &lib_repo, &unlocked, &item.library_id).await
-            {
-                return resp;
+    for id in &unique_ids {
+        if let Some(item) = items_map.get(id) {
+            if checked_libs.insert(item.library_id.clone()) {
+                if let Some(resp) =
+                    check_library_accessible(&auth_user, &lib_repo, &unlocked, &item.library_id)
+                        .await
+                {
+                    return resp;
+                }
             }
         }
     }

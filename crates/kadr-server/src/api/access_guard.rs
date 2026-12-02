@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use kadr_core::models::Library;
+use kadr_storage::repos::LibraryRepository;
 
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
@@ -69,4 +70,41 @@ pub fn check_optional_user_asset_access(
         return Err(LibraryDenial::Locked);
     }
     Ok(())
+}
+
+/// Verifies `user` can access `library_id` (`403 LIBRARY_FORBIDDEN` checked first), loads the
+/// library from `lib_repo` (propagating DB errors as `500` and failing closed with `404` when
+/// missing), and enforces private-library unlock tokens (`403 LIBRARY_LOCKED`).
+pub async fn verify_library_id_access(
+    user: &AuthUser,
+    library_id: &str,
+    unlocked: &UnlockedLibraries,
+    lib_repo: &LibraryRepository,
+    not_found_msg: &'static str,
+) -> Result<Library, (StatusCode, Json<serde_json::Value>)> {
+    if !user.can_access_library(library_id) {
+        return Err(LibraryDenial::Forbidden.into_api_error());
+    }
+    match lib_repo.get_by_id(library_id).await {
+        Ok(Some(lib)) => {
+            check_user_library_access(user, &lib, unlocked)
+                .map_err(LibraryDenial::into_api_error)?;
+            Ok(lib)
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": not_found_msg })),
+        )),
+        Err(err) => {
+            tracing::error!(
+                library_id = %library_id,
+                error = %err,
+                "Database error loading library for access check"
+            );
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ))
+        }
+    }
 }

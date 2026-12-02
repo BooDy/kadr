@@ -299,7 +299,7 @@ impl WidgetResolver {
         }
         match self.lib_repo.get_by_id(&item.library_id).await {
             Ok(Some(lib)) => access.is_library_visible(&lib.id, lib.is_private),
-            Ok(None) => access.allowed_library_ids.is_none(),
+            Ok(None) => false,
             Err(err) => {
                 tracing::error!(
                     "Failed to fetch library {} for item visibility check: {err}",
@@ -866,11 +866,7 @@ impl WidgetResolver {
                 let states = self.playback_repo.get_continue_watching(user_id).await?;
                 let accessible_states = if access.allowed_library_ids.is_some() {
                     let all_ids: Vec<i64> = states.iter().map(|s| s.media_item_id).collect();
-                    let all_items = self
-                        .media_repo
-                        .get_by_ids(&all_ids)
-                        .await
-                        .unwrap_or_default();
+                    let all_items = self.media_repo.get_by_ids(&all_ids).await?;
                     states
                         .into_iter()
                         .filter(|s| {
@@ -892,11 +888,7 @@ impl WidgetResolver {
                 let has_more = page_states.len() == binding.limit as usize;
 
                 let page_ids: Vec<i64> = page_states.iter().map(|s| s.media_item_id).collect();
-                let items_map = self
-                    .media_repo
-                    .get_by_ids(&page_ids)
-                    .await
-                    .unwrap_or_default();
+                let items_map = self.media_repo.get_by_ids(&page_ids).await?;
                 let favorited_ids = self
                     .favorites_repo
                     .get_favorited_ids(user_id, &page_ids)
