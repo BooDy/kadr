@@ -356,6 +356,61 @@ pub enum UserRole {
     Standard,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryAccessMode {
+    #[default]
+    #[serde(alias = "All", alias = "ALL")]
+    All,
+    #[serde(alias = "Selected", alias = "SELECTED")]
+    Selected,
+}
+
+impl LibraryAccessMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Selected => "selected",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "selected" => Self::Selected,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryAccessEnvelope {
+    pub unlocked_private_ids: Vec<String>,
+    /// `None` = unrestricted (`Admin` or `Standard` with `All`);
+    /// `Some(ids)` = strict allowlist (`Some([])` denies all libraries).
+    pub allowed_library_ids: Option<Vec<String>>,
+}
+
+impl LibraryAccessEnvelope {
+    pub fn unrestricted(unlocked_private_ids: Vec<String>) -> Self {
+        Self {
+            unlocked_private_ids,
+            allowed_library_ids: None,
+        }
+    }
+
+    pub fn can_access_library(&self, library_id: &str) -> bool {
+        match &self.allowed_library_ids {
+            None => true,
+            Some(allowed) => allowed.iter().any(|id| id == library_id),
+        }
+    }
+
+    pub fn is_library_visible(&self, library_id: &str, is_private: bool) -> bool {
+        self.can_access_library(library_id)
+            && (!is_private || self.unlocked_private_ids.iter().any(|id| id == library_id))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
@@ -367,11 +422,24 @@ pub struct User {
     pub avatar_color: Option<String>,
     #[serde(default)]
     pub token_version: u32,
+    #[serde(default)]
+    pub library_access_mode: LibraryAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_library_ids: Vec<String>,
 }
 
 impl User {
     pub fn has_pin(&self) -> bool {
         !self.pin_hash.is_empty()
+    }
+
+    pub fn has_unrestricted_library_access(&self) -> bool {
+        self.role == UserRole::Admin || self.library_access_mode == LibraryAccessMode::All
+    }
+
+    pub fn can_access_library(&self, library_id: &str) -> bool {
+        self.has_unrestricted_library_access()
+            || self.allowed_library_ids.iter().any(|id| id == library_id)
     }
 }
 

@@ -49,6 +49,8 @@ async fn setup_app_with_private_item() -> (axum::Router, String, i64, String) {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.expect("create admin");
 

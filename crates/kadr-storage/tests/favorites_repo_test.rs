@@ -93,6 +93,8 @@ async fn per_user_isolation_idempotent_add_batch_lookup_and_remove() {
                 created_at: 100,
                 avatar_color: None,
                 token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
             })
             .await
             .unwrap();
@@ -240,6 +242,8 @@ async fn foreign_key_cascade_on_user_and_media_item_delete() {
                 created_at: 100,
                 avatar_color: None,
                 token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
             })
             .await
             .unwrap();
@@ -333,6 +337,8 @@ async fn list_favorites_sorting_item_types_episodes_and_private_library_isolatio
             created_at: 100,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -656,6 +662,8 @@ async fn is_favorite_filter_sql_vs_rust_parity_and_privacy_isolation() {
                 created_at: 100,
                 avatar_color: None,
                 token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
             })
             .await
             .unwrap();
@@ -1000,6 +1008,8 @@ async fn search_repository_populates_per_user_is_favorite() {
                 created_at: 100,
                 avatar_color: None,
                 token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
             })
             .await
             .unwrap();
@@ -1094,6 +1104,8 @@ async fn deduplicate_media_items_preserves_and_merges_user_favorites() {
                 created_at: 100,
                 avatar_color: None,
                 token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
             })
             .await
             .unwrap();

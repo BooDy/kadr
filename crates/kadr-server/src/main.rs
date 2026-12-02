@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use kadr_core::models::{Library, User, UserRole};
+use kadr_core::models::{Library, LibraryAccessMode, User, UserRole};
 use kadr_ingest::watcher::{start_library_watcher, IngestPipeline, IngestWorker};
 use kadr_server::api::{create_router_with_ingest, mount_web_serving};
 use kadr_server::auth::jwt::JwtService;
@@ -275,6 +275,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             created_at: now,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: LibraryAccessMode::All,
+            allowed_library_ids: Vec::new(),
         };
         user_repo.create(&admin).await?;
         info!(

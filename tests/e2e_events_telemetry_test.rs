@@ -113,6 +113,8 @@ async fn test_milestone_5a_realtime_events_and_telemetry_e2e() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo
         .create(&admin_user)
@@ -128,6 +130,8 @@ async fn test_milestone_5a_realtime_events_and_telemetry_e2e() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo
         .create(&viewer_user)

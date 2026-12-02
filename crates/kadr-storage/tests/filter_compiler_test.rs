@@ -35,6 +35,8 @@ async fn test_sql_compiler_parity_with_rust_evaluator_and_private_library_isolat
             created_at: 1_700_000_000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -451,6 +453,8 @@ async fn test_preset_for_user_queries_sort_options_indexes_and_full_operator_par
             created_at: 1_700_000_000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -902,6 +906,8 @@ async fn test_explain_query_plan_uses_filter_ast_indexes_and_negated_null_groups
             created_at: 1_700_000_000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();

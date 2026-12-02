@@ -57,6 +57,8 @@ async fn setup_harness() -> TestHarness {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create_strict(&admin).await.unwrap();
 
@@ -203,6 +205,8 @@ async fn test_e2e_user_lifecycle_and_pinless_auth() {
         created_at: 1_700_000_001,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     h.user_repo.create(&legacy_corrupt_admin).await.unwrap();
     let (status, err) = send_json(
@@ -828,6 +832,8 @@ async fn test_synthetic_auth_me_fallback_and_outer_seeded_tracker_precedence() {
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let synth_token = jwt.generate_token(&synth_user).unwrap();
     let (status, me) = send_json(
@@ -853,6 +859,8 @@ async fn test_synthetic_auth_me_fallback_and_outer_seeded_tracker_precedence() {
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create_strict(&admin).await.unwrap();
     let outer_tracker = kadr_server::auth::UserAuthTracker::seeded(std::slice::from_ref(&admin));

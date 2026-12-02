@@ -20,6 +20,8 @@ fn test_jwt_encode_and_decode() {
         created_at: 1000,
         avatar_color: None,
         token_version: 2,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
 
     let token = service.generate_token(&user).unwrap();
@@ -43,6 +45,8 @@ fn test_jwt_invalid_signature() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
 
     let token = service1.generate_token(&user).unwrap();
@@ -60,6 +64,8 @@ async fn test_auth_user_extractor_bearer_header() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let token = service.generate_token(&user).unwrap();
 
@@ -91,6 +97,8 @@ async fn test_auth_user_extractor_query_param() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let token = service.generate_token(&user).unwrap();
 
@@ -156,6 +164,8 @@ async fn test_require_admin_extractor() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let standard_user = User {
         id: "std-1".to_string(),
@@ -165,6 +175,8 @@ async fn test_require_admin_extractor() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
 
     let admin_token = service.generate_token(&admin_user).unwrap();
@@ -253,6 +265,8 @@ async fn test_auth_user_extractor_query_param_with_non_bearer_header() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let token = service.generate_token(&user).unwrap();
 
@@ -295,6 +309,8 @@ async fn test_seeded_user_auth_tracker_revokes_stale_token_and_deleted_user() {
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
 
     let tracker = UserAuthTracker::seeded(std::slice::from_ref(&alice));
@@ -352,6 +368,8 @@ async fn test_seeded_user_auth_tracker_revokes_stale_token_and_deleted_user() {
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let ghost_token = jwt.generate_token(&ghost).unwrap();
     let res_unknown = app
@@ -451,6 +469,8 @@ async fn test_unseeded_user_auth_tracker_hydrates_from_db_and_allows_synthetic_e
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let synth_token = jwt.generate_token(&synth).unwrap();
     let res_synth = app
@@ -477,6 +497,8 @@ async fn test_unseeded_user_auth_tracker_hydrates_from_db_and_allows_synthetic_e
         created_at: 200,
         avatar_color: None,
         token_version: 1,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let bob_stale_token = jwt.generate_token(&stale_bob_claims_user).unwrap();
 
@@ -488,6 +510,8 @@ async fn test_unseeded_user_auth_tracker_hydrates_from_db_and_allows_synthetic_e
         created_at: 200,
         avatar_color: None,
         token_version: 2,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&db_bob).await.unwrap();
 
@@ -679,6 +703,8 @@ async fn test_user_auth_tracker_upsert_is_monotonic_and_does_not_unrevoke_delete
         created_at: 100,
         avatar_color: None,
         token_version: 1,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let v2_user = User {
         username: "Racer V2".to_string(),
@@ -779,6 +805,8 @@ async fn test_user_auth_tracker_upsert_is_monotonic_and_does_not_unrevoke_delete
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let pinned_v0 = User {
         id: "u-pinned".to_string(),
@@ -788,6 +816,8 @@ async fn test_user_auth_tracker_upsert_is_monotonic_and_does_not_unrevoke_delete
         created_at: 100,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&pinless_v0).await.unwrap();
     user_repo.create(&pinned_v0).await.unwrap();

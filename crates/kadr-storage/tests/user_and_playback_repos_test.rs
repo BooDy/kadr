@@ -26,6 +26,8 @@ async fn test_user_and_playback_repositories() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&user).await.unwrap();
 
@@ -167,6 +169,8 @@ async fn test_get_states_for_items_batch() {
             created_at: 1700000000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -180,6 +184,8 @@ async fn test_get_states_for_items_batch() {
             created_at: 1700000000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -334,6 +340,8 @@ async fn test_set_watch_states_batch() {
             created_at: 1700000000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();

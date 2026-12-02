@@ -32,6 +32,8 @@ fn sample_user(id: &str, username: &str, pin_hash: &str, role: UserRole) -> User
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     }
 }
 

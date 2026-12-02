@@ -131,6 +131,8 @@ async fn setup_env() -> TestEnv {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let bob = User {
         id: "u-bob".to_string(),
@@ -140,6 +142,8 @@ async fn setup_env() -> TestEnv {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let admin = User {
         id: "u-admin".to_string(),
@@ -149,6 +153,8 @@ async fn setup_env() -> TestEnv {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&alice).await.unwrap();
     user_repo.create(&bob).await.unwrap();

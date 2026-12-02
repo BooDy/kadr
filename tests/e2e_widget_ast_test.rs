@@ -217,6 +217,8 @@ async fn test_milestone_3_end_to_end_widget_ast_user_journey() {
         created_at: now,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo
         .create(&admin_user)

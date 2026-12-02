@@ -88,6 +88,8 @@ async fn test_full_milestone_2_user_stream_and_scrobble_journey() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.unwrap();
 

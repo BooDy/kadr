@@ -86,6 +86,8 @@ async fn test_http_206_range_streaming() {
             created_at: 1000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .unwrap();
 
@@ -202,6 +204,8 @@ async fn test_range_edge_cases_and_416() {
             created_at: 1000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .unwrap();
 
@@ -382,6 +386,8 @@ async fn test_streaming_mime_types_for_all_video_containers() {
             created_at: 1000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .unwrap();
 

@@ -221,6 +221,8 @@ async fn setup_test_environment_with_pool(
             created_at: 1000,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();

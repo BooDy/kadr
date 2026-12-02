@@ -59,6 +59,8 @@ async fn setup_test_app() -> TestContext {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&user).await.expect("create user failed");
 
@@ -273,6 +275,8 @@ async fn setup_test_app() -> TestContext {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo
         .create(&admin_user)
@@ -1283,6 +1287,8 @@ async fn test_get_item_details_includes_library_and_folder_path() {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&user).await.unwrap();
 

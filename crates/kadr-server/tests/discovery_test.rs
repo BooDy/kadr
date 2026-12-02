@@ -108,6 +108,8 @@ async fn test_discovery_setup_completed_when_user_exists() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&user).await.unwrap();
 
@@ -163,6 +165,8 @@ async fn test_discovery_reflects_updated_server_name() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 

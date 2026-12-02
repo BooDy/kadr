@@ -300,6 +300,8 @@ async fn setup_env(allow_loopback_artwork: bool) -> TestEnv {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let standard = User {
         id: "user-1".to_string(),
@@ -309,6 +311,8 @@ async fn setup_env(allow_loopback_artwork: bool) -> TestEnv {
         created_at: 1000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
     user_repo.create(&standard).await.unwrap();

@@ -222,6 +222,8 @@ pub async fn build(settings: PluginSettings) -> Harness {
         created_at: 0,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo
         .create(&mk(UserRole::Admin, "admin"))

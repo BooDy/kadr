@@ -10,7 +10,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use kadr_core::models::{validate_avatar_color, validate_username, User, UserRole};
+use kadr_core::models::{
+    validate_avatar_color, validate_username, LibraryAccessMode, User, UserRole,
+};
 use kadr_storage::repos::{UserMutationError, UserRepository, UserUpdatePatch};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -222,6 +224,8 @@ pub async fn create_user(
         created_at: now,
         avatar_color,
         token_version: 0,
+        library_access_mode: LibraryAccessMode::All,
+        allowed_library_ids: Vec::new(),
     };
 
     match user_repo.create_strict(&new_user).await {

@@ -62,6 +62,8 @@ async fn setup_filter_test_env() -> FilterTestEnv {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let standard_user = User {
         id: "u-standard".into(),
@@ -71,6 +73,8 @@ async fn setup_filter_test_env() -> FilterTestEnv {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.unwrap();
     user_repo.create(&standard_user).await.unwrap();

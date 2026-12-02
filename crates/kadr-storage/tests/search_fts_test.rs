@@ -427,6 +427,8 @@ async fn bm25_ranking_media_types_playback_progress_and_artwork_hydration() {
             created_at: 100,
             avatar_color: None,
             token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
         })
         .await
         .unwrap();

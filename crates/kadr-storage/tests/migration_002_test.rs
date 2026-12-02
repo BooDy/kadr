@@ -44,6 +44,8 @@ fn test_auth_and_playback_models() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let watch_state = WatchState::InProgress;
     let playback_state = PlaybackState {

@@ -68,6 +68,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let alice_user = User {
         id: "u-alice".into(),
@@ -77,6 +79,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let bob_user = User {
         id: "u-bob".into(),
@@ -86,6 +90,8 @@ async fn setup_scoped_test_env() -> ScopedLayoutTestEnv {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.unwrap();
     user_repo.create(&alice_user).await.unwrap();

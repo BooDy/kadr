@@ -50,6 +50,8 @@ fn user_tokens_are_not_plugin_tokens_and_vice_versa() {
         created_at: 0,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     let user_token = jwt.generate_token(&user).unwrap();
     let plugin_token = plugin.issue("iptv").unwrap();

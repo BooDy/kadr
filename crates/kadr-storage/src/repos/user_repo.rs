@@ -1,6 +1,6 @@
 use crate::error::{Result, StorageError};
 use deadpool_sqlite::Pool;
-use kadr_core::models::{User, UserRole};
+use kadr_core::models::{LibraryAccessMode, User, UserRole};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use thiserror::Error;
 
@@ -66,6 +66,8 @@ fn map_user_row(row: &rusqlite::Row) -> rusqlite::Result<User> {
         created_at,
         avatar_color,
         token_version,
+        library_access_mode: LibraryAccessMode::All,
+        allowed_library_ids: Vec::new(),
     })
 }
 
@@ -250,6 +252,8 @@ impl UserRepository {
                         created_at: current.created_at,
                         avatar_color: next_avatar_color,
                         token_version: next_token_version,
+                        library_access_mode: current.library_access_mode,
+                        allowed_library_ids: current.allowed_library_ids,
                     },
                     token_version_bumped,
                 })

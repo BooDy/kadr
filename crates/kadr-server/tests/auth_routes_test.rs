@@ -37,6 +37,8 @@ async fn test_auth_profile_flow_and_rate_limiting() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -134,6 +136,8 @@ async fn test_rate_limiting_lockout_and_headers() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -197,6 +201,8 @@ async fn test_user_creation_admin_and_forbidden() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -208,6 +214,8 @@ async fn test_user_creation_admin_and_forbidden() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&standard).await.unwrap();
 
@@ -330,6 +338,8 @@ async fn test_ip_spoofing_protection_ignores_forwarded_headers_from_external_pee
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 
@@ -405,6 +415,8 @@ async fn test_trusted_proxy_forwarded_headers_honored() {
         created_at: 1700000000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin).await.unwrap();
 

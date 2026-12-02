@@ -48,6 +48,8 @@ async fn test_rename_library_with_named_or_disk_screen() {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.expect("create admin");
 
@@ -216,6 +218,8 @@ async fn test_rename_builtin_movies_library() {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.expect("create admin");
 
@@ -344,6 +348,8 @@ async fn test_delete_library_cleans_up_screen() {
         created_at: 1_700_000_000,
         avatar_color: None,
         token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
     };
     user_repo.create(&admin_user).await.expect("create admin");
 
