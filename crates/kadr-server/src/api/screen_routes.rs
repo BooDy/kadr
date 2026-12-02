@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use kadr_core::ast::{
-    parse_hhmm_minutes, ResolvedLayoutScope, ScreenId, ScreenLayout, TargetDevice,
+    parse_hhmm_minutes, QueryMacro, ResolvedLayoutScope, ScreenId, ScreenLayout, TargetDevice,
 };
 use kadr_core::events::SystemEvent;
 use kadr_core::models::UserRole;
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use kadr_storage::repos::{LayoutOverrideRepository, LibraryRepository, UserRepository};
 
+use crate::api::access_guard::LibraryDenial;
 pub use crate::api::item_routes::get_item_details;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::{AuthUser, RequireAdmin};
@@ -46,7 +47,63 @@ pub struct ScreenQuery {
 #[derive(Debug, Default, Deserialize)]
 pub struct ScopeMutationQuery {
     pub scope_user_id: Option<String>,
+    pub scope: Option<String>,
     pub target_device: Option<String>,
+}
+
+fn effective_scope_param<'a>(
+    scope_user_id: Option<&'a str>,
+    scope_alias: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(uid) = scope_user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(uid);
+    }
+    match scope_alias.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) if s.eq_ignore_ascii_case("user") => Some("me"),
+        other => other,
+    }
+}
+
+pub(crate) async fn ensure_screen_access_for_user(
+    requested_id: &str,
+    auth_user: &AuthUser,
+    registry: &LayoutRegistry,
+    resolver: &WidgetResolver,
+    lib_repo: &LibraryRepository,
+) -> Result<(), ApiError> {
+    let parsed_id: ScreenId = requested_id.parse().unwrap();
+    if parsed_id == ScreenId::Home {
+        return Ok(());
+    }
+
+    if let ScreenId::Custom(ref id_str) = parsed_id {
+        if let Ok(Some(lib)) = lib_repo.get_by_id(id_str).await {
+            if !auth_user.can_access_library(&lib.id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
+            }
+        } else if let Ok(libs) = lib_repo.get_all().await {
+            if let Some(lib) = libs
+                .iter()
+                .find(|l| l.id == *id_str || l.name.eq_ignore_ascii_case(id_str))
+            {
+                if !auth_user.can_access_library(&lib.id) {
+                    return Err(LibraryDenial::Forbidden.into_api_error());
+                }
+            }
+        }
+    }
+
+    let access = auth_user.access_envelope(&UnlockedLibraries::default());
+    if let Some(lib_id) = resolver
+        .resolve_library_id_for_screen_with_registry_for_user(&parsed_id, registry, &access)
+        .await
+    {
+        if !auth_user.can_access_library(&lib_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+
+    Ok(())
 }
 
 fn now_epoch_secs() -> i64 {
@@ -248,11 +305,12 @@ async fn resolve_mutation_scope_user_id(
 }
 
 /// Handler for `GET /api/v1/screens`.
-/// Returns a list of all registered screens with their IDs and titles, deduplicated.
+/// Returns a list of registered screens accessible to the authenticated user, deduplicated.
 pub async fn list_screens(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Extension(registry): Extension<LayoutRegistry>,
     Extension(lib_repo): Extension<LibraryRepository>,
+    Extension(resolver): Extension<Arc<WidgetResolver>>,
 ) -> Json<Vec<ScreenSummary>> {
     if let Ok(libs) = lib_repo.get_all().await {
         for lib in libs {
@@ -265,11 +323,20 @@ pub async fn list_screens(
         }
     }
 
+    let access = auth_user.access_envelope(&UnlockedLibraries::default());
     let mut screens: Vec<ScreenSummary> = Vec::new();
     let mut seen_titles = std::collections::HashSet::new();
     let mut seen_ids = std::collections::HashSet::new();
 
     for (id, title) in registry.list_screens() {
+        if let Some(lib_id) = resolver
+            .resolve_library_id_for_screen_with_registry_for_user(&id, &registry, &access)
+            .await
+        {
+            if !auth_user.can_access_library(&lib_id) {
+                continue;
+            }
+        }
         let id_str = id.to_string();
         let norm_title = title.trim().to_lowercase();
         let norm_id = id_str.trim().to_lowercase();
@@ -320,6 +387,8 @@ pub async fn get_screen(
         ));
     }
 
+    ensure_screen_access_for_user(&screen_id, &auth_user, &registry, &resolver, &lib_repo).await?;
+
     let (target_device, _) =
         parse_requested_target_device(query.target_device.as_deref(), &headers)?;
     let active_minutes = parse_requested_active_minutes(query.local_time.as_deref(), &headers)?;
@@ -340,6 +409,16 @@ pub async fn get_screen(
             )
         })?;
 
+    let access = auth_user.access_envelope(&unlocked);
+    if let Some(lib_id) = resolver
+        .resolve_library_id_for_screen_with_registry_for_user(&canonical_id, &registry, &access)
+        .await
+    {
+        if !auth_user.can_access_library(&lib_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+
     let layout = registry
         .resolve_scoped_screen(&canonical_id, requested_user_id.as_deref(), target_device)
         .ok_or_else(|| {
@@ -353,20 +432,28 @@ pub async fn get_screen(
         Ok(Json(layout))
     } else {
         let parsed_requested_id: ScreenId = screen_id.parse().unwrap();
-        let unlocked_ids = unlocked.to_vec();
         let mut default_library_id = resolver
-            .resolve_library_id_for_screen_with_registry(&parsed_requested_id, &registry)
+            .resolve_library_id_for_screen_with_registry_for_user(
+                &parsed_requested_id,
+                &registry,
+                &access,
+            )
             .await;
         if default_library_id.is_none() && parsed_requested_id != canonical_id {
             default_library_id = resolver
-                .resolve_library_id_for_screen_with_registry(&canonical_id, &registry)
+                .resolve_library_id_for_screen_with_registry_for_user(
+                    &canonical_id,
+                    &registry,
+                    &access,
+                )
                 .await;
         }
         let hydrated = resolver
-            .resolve_screen_with_library_at(
+            .resolve_screen_with_access(
                 layout,
                 &auth_user.id,
-                &unlocked_ids,
+                &access,
+                &unlocked,
                 default_library_id.as_deref(),
                 active_minutes,
             )
@@ -393,6 +480,7 @@ pub async fn save_screen_handler(
     Path(screen_id): Path<String>,
     Query(query): Query<ScopeMutationQuery>,
     Extension(registry): Extension<LayoutRegistry>,
+    Extension(resolver): Extension<Arc<WidgetResolver>>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(user_repo): Extension<UserRepository>,
     Extension(layout_override_repo): Extension<LayoutOverrideRepository>,
@@ -407,11 +495,13 @@ pub async fn save_screen_handler(
         ));
     }
 
+    ensure_screen_access_for_user(&screen_id, &auth_user, &registry, &resolver, &lib_repo).await?;
+
     let (target_device, _) =
         parse_requested_target_device(query.target_device.as_deref(), &headers)?;
+    let scope_param = effective_scope_param(query.scope_user_id.as_deref(), query.scope.as_deref());
     let effective_user_id =
-        resolve_mutation_scope_user_id(query.scope_user_id.as_deref(), &auth_user, &user_repo)
-            .await?;
+        resolve_mutation_scope_user_id(scope_param, &auth_user, &user_repo).await?;
 
     let is_global_all = effective_user_id.is_none() && target_device == TargetDevice::All;
     let canonical_id = match resolve_canonical_screen_id(&screen_id, &registry, &lib_repo).await {
@@ -425,7 +515,36 @@ pub async fn save_screen_handler(
         }
     };
 
+    let access = auth_user.access_envelope(&UnlockedLibraries::default());
+    if let Some(lib_id) = resolver
+        .resolve_library_id_for_screen_with_registry_for_user(&canonical_id, &registry, &access)
+        .await
+    {
+        if !auth_user.can_access_library(&lib_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+
     for widget in &screen.widgets {
+        if let Some(binding) = widget.binding() {
+            if let QueryMacro::LibraryItems { ref library_id } = binding.macro_type {
+                if !auth_user.can_access_library(library_id) {
+                    return Err(LibraryDenial::Forbidden.into_api_error());
+                }
+            }
+            if let Some(ref filters) = binding.filters {
+                if let Some(lid) = filters
+                    .library_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !auth_user.can_access_library(lid) {
+                        return Err(LibraryDenial::Forbidden.into_api_error());
+                    }
+                }
+            }
+        }
         if let Some(tree) = widget
             .binding()
             .and_then(|b| b.filters.as_ref())
@@ -551,6 +670,7 @@ pub async fn delete_screen_handler(
     Path(screen_id): Path<String>,
     Query(query): Query<ScopeMutationQuery>,
     Extension(registry): Extension<LayoutRegistry>,
+    Extension(resolver): Extension<Arc<WidgetResolver>>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(user_repo): Extension<UserRepository>,
     Extension(layout_override_repo): Extension<LayoutOverrideRepository>,
@@ -564,11 +684,13 @@ pub async fn delete_screen_handler(
         ));
     }
 
+    ensure_screen_access_for_user(&screen_id, &auth_user, &registry, &resolver, &lib_repo).await?;
+
     let (target_device, _) =
         parse_requested_target_device(query.target_device.as_deref(), &headers)?;
+    let scope_param = effective_scope_param(query.scope_user_id.as_deref(), query.scope.as_deref());
     let effective_user_id =
-        resolve_mutation_scope_user_id(query.scope_user_id.as_deref(), &auth_user, &user_repo)
-            .await?;
+        resolve_mutation_scope_user_id(scope_param, &auth_user, &user_repo).await?;
 
     let canonical_id = resolve_canonical_screen_id(&screen_id, &registry, &lib_repo)
         .await
@@ -578,6 +700,16 @@ pub async fn delete_screen_handler(
                 Json(serde_json::json!({ "error": "Screen not found" })),
             )
         })?;
+
+    let access = auth_user.access_envelope(&UnlockedLibraries::default());
+    if let Some(lib_id) = resolver
+        .resolve_library_id_for_screen_with_registry_for_user(&canonical_id, &registry, &access)
+        .await
+    {
+        if !auth_user.can_access_library(&lib_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
 
     let now = now_epoch_secs();
     let is_global_all = effective_user_id.is_none() && target_device == TargetDevice::All;

@@ -14,6 +14,7 @@ use kadr_core::models::{MediaItem, MediaType, MetadataUpdate};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 use serde::{Deserialize, Serialize};
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
@@ -147,6 +148,7 @@ pub fn metadata_routes() -> Router {
 
 async fn load_item_checked(
     item_id: i64,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
     lib_repo: &LibraryRepository,
@@ -171,14 +173,14 @@ async fn load_item_checked(
 
     match lib_repo.get_by_id(&item.library_id).await {
         Ok(Some(lib)) => {
-            if lib.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                ));
+            check_user_library_access(auth_user, &lib, unlocked)
+                .map_err(LibraryDenial::into_api_error)?;
+        }
+        Ok(None) => {
+            if !auth_user.can_access_library(&item.library_id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
             }
         }
-        Ok(None) => {}
         Err(err) => {
             tracing::error!("Failed to fetch library for item {item_id}: {err}");
             return Err(err_json(
@@ -275,7 +277,7 @@ pub async fn patch_item_metadata(
     Extension(event_bus): Extension<Arc<EventBus>>,
     Json(body): Json<PatchItemMetadataBody>,
 ) -> Result<Json<ItemDetailsPayload>, ApiError> {
-    let item = load_item_checked(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    let item = load_item_checked(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     if let Some(ref title) = body.title {
         if title.trim().is_empty() {
@@ -365,9 +367,9 @@ pub async fn patch_item_metadata(
 
     emit_library_updated(&event_bus, &media_repo, &item.library_id).await;
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     match resolver
-        .resolve_item_details_with_unlocked(item_id, &auth_user.id, &unlocked_ids)
+        .resolve_item_details_with_access(item_id, &auth_user.id, &access, &unlocked)
         .await
     {
         Ok(Some(payload)) => Ok(Json(payload)),
@@ -409,7 +411,7 @@ pub async fn put_metadata_settings(
 
 /// `GET /api/v1/items/{id}/tmdb/search`
 pub async fn search_item_tmdb(
-    _admin: RequireAdmin,
+    RequireAdmin(auth_user): RequireAdmin,
     unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Query(query): Query<TmdbSearchQuery>,
@@ -417,7 +419,7 @@ pub async fn search_item_tmdb(
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let item = load_item_checked(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    let item = load_item_checked(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let tmdb_type = match query.media_type.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -460,7 +462,7 @@ pub async fn apply_item_tmdb(
     Extension(event_bus): Extension<Arc<EventBus>>,
     Json(body): Json<TmdbApplyBody>,
 ) -> Result<Json<ItemDetailsPayload>, ApiError> {
-    let item = load_item_checked(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    let item = load_item_checked(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let tmdb_type = TmdbMediaType::parse_param(&body.media_type).ok_or_else(|| {
         err_json(
@@ -487,9 +489,9 @@ pub async fn apply_item_tmdb(
 
     emit_library_updated(&event_bus, &media_repo, &item.library_id).await;
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     match resolver
-        .resolve_item_details_with_unlocked(item_id, &auth_user.id, &unlocked_ids)
+        .resolve_item_details_with_access(item_id, &auth_user.id, &access, &unlocked)
         .await
     {
         Ok(Some(payload)) => Ok(Json(payload)),
@@ -580,7 +582,7 @@ pub async fn auto_enrich_item_handler(
         })?
     };
 
-    let item = load_item_checked(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    let item = load_item_checked(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let status = if item.item_type == MediaType::Episode {
         if let Some(series_title) = item
@@ -633,9 +635,9 @@ pub async fn auto_enrich_item_handler(
         emit_library_updated(&event_bus, &media_repo, &item.library_id).await;
     }
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     match resolver
-        .resolve_item_details_with_unlocked(item_id, &auth_user.id, &unlocked_ids)
+        .resolve_item_details_with_access(item_id, &auth_user.id, &access, &unlocked)
         .await
     {
         Ok(Some(details)) => Ok(Json(AutoEnrichItemResponse { status, details })),
@@ -656,13 +658,51 @@ pub async fn auto_enrich_item_handler(
 
 /// `POST /api/v1/items/auto-enrich-batch`
 pub async fn auto_enrich_batch_handler(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Extension(metadata_svc): Extension<Arc<MetadataService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(event_bus): Extension<Arc<EventBus>>,
     Json(body): Json<AutoEnrichBatchBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let mut seen = std::collections::HashSet::new();
+    let candidate_ids: Vec<i64> = body
+        .item_ids
+        .into_iter()
+        .filter(|&id| id > 0 && seen.insert(id))
+        .take(500)
+        .collect();
+
+    let allowed_ids = if candidate_ids.is_empty() {
+        Vec::new()
+    } else {
+        let items_map = media_repo
+            .get_by_ids(&candidate_ids)
+            .await
+            .unwrap_or_default();
+        let libs_map: std::collections::HashMap<String, kadr_core::models::Library> = lib_repo
+            .get_all()
+            .await
+            .map(|libs| libs.into_iter().map(|l| (l.id.clone(), l)).collect())
+            .unwrap_or_default();
+
+        candidate_ids
+            .into_iter()
+            .filter(|id| {
+                let Some(item) = items_map.get(id) else {
+                    return false;
+                };
+                let Some(lib) = libs_map.get(&item.library_id) else {
+                    return false;
+                };
+                check_user_library_access(&auth_user, lib, &unlocked).is_ok()
+            })
+            .collect()
+    };
+
     let queued = metadata_svc
-        .enqueue_auto_enrich_batch(body.item_ids, event_bus)
+        .enqueue_auto_enrich_batch(allowed_ids, event_bus)
         .await;
     (
         StatusCode::ACCEPTED,

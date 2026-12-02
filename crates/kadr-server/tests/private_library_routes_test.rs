@@ -118,6 +118,7 @@ async fn test_create_and_unlock_private_library() {
 
     // 2. Unlock with wrong PIN -> 401 Unauthorized
     let wrong_req = Request::post(format!("/api/v1/libraries/{}/unlock", lib_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("Content-Type", "application/json")
         .body(Body::from(serde_json::json!({"pin": "0000"}).to_string()))
         .unwrap();
@@ -126,6 +127,7 @@ async fn test_create_and_unlock_private_library() {
 
     // 3. Unlock with correct PIN -> 200 OK + token
     let right_req = Request::post(format!("/api/v1/libraries/{}/unlock", lib_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("Content-Type", "application/json")
         .body(Body::from(serde_json::json!({"pin": "4321"}).to_string()))
         .unwrap();
@@ -223,6 +225,7 @@ async fn test_unlock_rate_limiting_lockout() {
     // 5 consecutive wrong PIN attempts -> 401 Unauthorized
     for _ in 0..5 {
         let wrong_req = Request::post(format!("/api/v1/libraries/{}/unlock", lib_id))
+            .header("Authorization", format!("Bearer {}", admin_token))
             .header("Content-Type", "application/json")
             .body(Body::from(serde_json::json!({"pin": "1111"}).to_string()))
             .unwrap();
@@ -232,6 +235,7 @@ async fn test_unlock_rate_limiting_lockout() {
 
     // 6th attempt -> 429 Too Many Requests
     let locked_req = Request::post(format!("/api/v1/libraries/{}/unlock", lib_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("Content-Type", "application/json")
         .body(Body::from(serde_json::json!({"pin": "9999"}).to_string()))
         .unwrap();
@@ -261,6 +265,7 @@ async fn test_get_libraries_includes_privacy_and_hides_pin_hash() {
 
     // GET /api/v1/libraries
     let req = Request::get("/api/v1/libraries")
+        .header("Authorization", format!("Bearer {}", admin_token))
         .body(Body::empty())
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
@@ -279,6 +284,7 @@ async fn test_unlock_non_existent_and_public_library() {
 
     // 1. Non-existent library -> 404
     let req = Request::post("/api/v1/libraries/non-existent-id/unlock")
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("Content-Type", "application/json")
         .body(Body::from(serde_json::json!({"pin": "1234"}).to_string()))
         .unwrap();
@@ -305,6 +311,7 @@ async fn test_unlock_non_existent_and_public_library() {
 
     // 3. Unlock public library -> 400 Bad Request
     let req = Request::post(format!("/api/v1/libraries/{}/unlock", pub_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("Content-Type", "application/json")
         .body(Body::from(serde_json::json!({"pin": "1234"}).to_string()))
         .unwrap();

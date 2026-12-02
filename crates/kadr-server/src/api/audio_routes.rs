@@ -9,6 +9,7 @@ use axum::{
 use kadr_core::models::{AudioStreamInfo, MediaItem, TechnicalInfo};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 
@@ -145,9 +146,9 @@ impl AudioProbeService {
 }
 
 /// Handler for `GET /api/v1/items/{item_id}/audio-tracks`.
-/// Lists audio tracks for a media item, enforcing private-library lock tokens and lazy probing.
+/// Lists audio tracks for a media item, enforcing library RBAC, private-library lock tokens, and lazy probing.
 pub async fn list_audio_tracks(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
@@ -173,14 +174,14 @@ pub async fn list_audio_tracks(
 
     match lib_repo.get_by_id(&item.library_id).await {
         Ok(Some(lib)) => {
-            if lib.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                ));
+            check_user_library_access(&auth_user, &lib, &unlocked)
+                .map_err(LibraryDenial::into_api_error)?;
+        }
+        Ok(None) => {
+            if !auth_user.can_access_library(&item.library_id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
             }
         }
-        Ok(None) => {}
         Err(err) => {
             tracing::error!("Database error fetching library for item {item_id}: {err}");
             return Err((

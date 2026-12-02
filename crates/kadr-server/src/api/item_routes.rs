@@ -8,6 +8,7 @@ use axum::{
 use kadr_core::ast::ItemDetailsPayload;
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::resolver::WidgetResolver;
@@ -41,14 +42,14 @@ pub async fn get_item_details(
 
     match lib_repo.get_by_id(&item.library_id).await {
         Ok(Some(lib)) => {
-            if lib.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                ));
+            check_user_library_access(&auth_user, &lib, &unlocked)
+                .map_err(LibraryDenial::into_api_error)?;
+        }
+        Ok(None) => {
+            if !auth_user.can_access_library(&item.library_id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
             }
         }
-        Ok(None) => {}
         Err(err) => {
             tracing::error!("Failed to fetch library for item details {item_id}: {err}");
             return Err((
@@ -58,9 +59,9 @@ pub async fn get_item_details(
         }
     }
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     match resolver
-        .resolve_item_details_with_unlocked(item_id, &auth_user.id, &unlocked_ids)
+        .resolve_item_details_with_access(item_id, &auth_user.id, &access, &unlocked)
         .await
     {
         Ok(Some(payload)) => Ok(Json(payload)),

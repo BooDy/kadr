@@ -1,3 +1,5 @@
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
+use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
 use axum::{
@@ -11,7 +13,7 @@ use kadr_core::events::{
     PlaybackErrorSource, PlaybackErrorStage, SystemEvent,
 };
 use kadr_core::models::MediaItem;
-use kadr_storage::repos::{MediaItemRepository, PlaybackErrorRepository};
+use kadr_storage::repos::{LibraryRepository, MediaItemRepository, PlaybackErrorRepository};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -293,9 +295,24 @@ pub struct ClientPlaybackErrorRequest {
 
 pub async fn report_client_playback_error(
     auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Extension(service): Extension<Arc<PlaybackErrorService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Json(payload): Json<ClientPlaybackErrorRequest>,
 ) -> Response {
+    if let Some(item_id) = payload.media_item_id {
+        if let Ok(Some(item)) = media_repo.get_by_id(item_id).await {
+            if !auth_user.can_access_library(&item.library_id) {
+                return LibraryDenial::Forbidden.into_response();
+            }
+            if let Ok(Some(lib)) = lib_repo.get_by_id(&item.library_id).await {
+                if let Err(denial) = check_user_library_access(&auth_user, &lib, &unlocked) {
+                    return denial.into_response();
+                }
+            }
+        }
+    }
     let entry = NewPlaybackError {
         created_at: 0,
         severity: payload.severity.unwrap_or(PlaybackErrorSeverity::Error),

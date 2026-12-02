@@ -4,7 +4,7 @@ use base64::prelude::*;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -108,13 +108,18 @@ impl UnlockTokenService {
 
 /// Axum extractor that parses `X-Kadr-Unlocked` header (and optional `unlocked` query param),
 /// verifies all signed HMAC tokens against `UnlockTokenService`,
-/// and returns the set of valid unlocked library IDs.
+/// and returns the set of valid unlocked library IDs alongside their verified raw tokens.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnlockedLibraries(pub HashSet<String>);
+pub struct UnlockedLibraries(pub HashSet<String>, HashMap<String, String>);
 
 impl UnlockedLibraries {
     pub fn new(ids: HashSet<String>) -> Self {
-        Self(ids)
+        Self(ids, HashMap::new())
+    }
+
+    pub fn with_tokens(raw_tokens: HashMap<String, String>) -> Self {
+        let ids = raw_tokens.keys().cloned().collect();
+        Self(ids, raw_tokens)
     }
 
     pub fn is_unlocked(&self, library_id: &str) -> bool {
@@ -127,6 +132,47 @@ impl UnlockedLibraries {
 
     pub fn to_vec(&self) -> Vec<String> {
         self.0.iter().cloned().collect()
+    }
+
+    pub fn raw_token_for(&self, library_id: &str) -> Option<&str> {
+        self.1.get(library_id).map(String::as_str)
+    }
+
+    pub fn raw_tokens_csv(&self) -> Option<String> {
+        if self.1.is_empty() {
+            return None;
+        }
+        let mut pairs: Vec<(&String, &String)> = self.1.iter().collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        Some(
+            pairs
+                .into_iter()
+                .map(|(_, tok)| urlencoding::encode(tok).into_owned())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+
+    pub fn decorate_private_asset_url(&self, library_id: &str, url: String) -> String {
+        let Some(tok) = self.raw_token_for(library_id) else {
+            return url;
+        };
+        if !url.starts_with("/api/v1/") || url.contains("unlocked=") {
+            return url;
+        }
+        let sep = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{sep}unlocked={}", urlencoding::encode(tok))
+    }
+
+    pub fn decorate_any_unlocked_asset_url(&self, url: String) -> String {
+        let Some(csv) = self.raw_tokens_csv() else {
+            return url;
+        };
+        if !url.starts_with("/api/v1/") || url.contains("unlocked=") {
+            return url;
+        }
+        let sep = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{sep}unlocked={csv}")
     }
 }
 
@@ -146,6 +192,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let mut unlocked = HashSet::new();
+        let mut raw_tokens = HashMap::new();
 
         let token_service = parts
             .extensions
@@ -167,6 +214,7 @@ where
                             let token = token.trim();
                             if !token.is_empty() {
                                 if let Ok(claims) = svc.verify_token(token) {
+                                    raw_tokens.insert(claims.library_id.clone(), token.to_string());
                                     unlocked.insert(claims.library_id);
                                 }
                             }
@@ -182,10 +230,13 @@ where
                         .strip_prefix("unlocked=")
                         .or_else(|| pair.strip_prefix("unlock_token="));
                     if let Some(val) = token_param {
-                        for token in val.split(',') {
+                        let decoded =
+                            urlencoding::decode(val).unwrap_or(std::borrow::Cow::Borrowed(val));
+                        for token in decoded.split(',') {
                             let token = token.trim();
                             if !token.is_empty() {
                                 if let Ok(claims) = svc.verify_token(token) {
+                                    raw_tokens.insert(claims.library_id.clone(), token.to_string());
                                     unlocked.insert(claims.library_id);
                                 }
                             }
@@ -195,7 +246,7 @@ where
             }
         }
 
-        Ok(UnlockedLibraries(unlocked))
+        Ok(UnlockedLibraries(unlocked, raw_tokens))
     }
 }
 
@@ -246,5 +297,51 @@ mod tests {
             svc.verify_token("a.b.c"),
             Err(UnlockTokenError::InvalidFormat)
         ));
+    }
+
+    #[test]
+    fn test_decorate_private_asset_url() {
+        let mut raw = HashMap::new();
+        raw.insert("lib-vault".to_string(), "tok.sig".to_string());
+        let unlocked = UnlockedLibraries::with_tokens(raw);
+
+        // Public library URL stays untouched
+        assert_eq!(
+            unlocked
+                .decorate_private_asset_url("lib-public", "/api/v1/artwork/10/poster".to_string()),
+            "/api/v1/artwork/10/poster"
+        );
+
+        // Private library URL without query string appends ?unlocked=
+        assert_eq!(
+            unlocked
+                .decorate_private_asset_url("lib-vault", "/api/v1/artwork/99/poster".to_string()),
+            "/api/v1/artwork/99/poster?unlocked=tok.sig"
+        );
+
+        // Private library URL with existing query string appends &unlocked=
+        assert_eq!(
+            unlocked.decorate_private_asset_url(
+                "lib-vault",
+                "/api/v1/artwork/99/poster?v=123".to_string()
+            ),
+            "/api/v1/artwork/99/poster?v=123&unlocked=tok.sig"
+        );
+
+        // Remote URLs and already-decorated URLs stay untouched
+        assert_eq!(
+            unlocked.decorate_private_asset_url(
+                "lib-vault",
+                "https://image.tmdb.org/t/p/w500/x.jpg".to_string()
+            ),
+            "https://image.tmdb.org/t/p/w500/x.jpg"
+        );
+        assert_eq!(
+            unlocked.decorate_private_asset_url(
+                "lib-vault",
+                "/api/v1/artwork/99/poster?unlocked=existing".to_string()
+            ),
+            "/api/v1/artwork/99/poster?unlocked=existing"
+        );
     }
 }

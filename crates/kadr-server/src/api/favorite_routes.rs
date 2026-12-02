@@ -18,10 +18,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::error;
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::events::EventBus;
-use crate::resolver::to_card_view_model_with_favorite;
+use crate::resolver::to_card_view_model_with_access;
 
 type ApiErr = (StatusCode, Json<Value>);
 
@@ -97,6 +98,7 @@ pub fn favorite_routes() -> Router {
 
 async fn verify_item_accessible(
     item_id: i64,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
     lib_repo: &LibraryRepository,
@@ -107,17 +109,21 @@ async fn verify_item_accessible(
         .map_err(|e| internal_err(e, "Failed to load media item"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Media item not found"))?;
 
+    if !auth_user.can_access_library(&item.library_id) {
+        return Err(LibraryDenial::Forbidden.into_api_error());
+    }
+
     let lib = lib_repo
         .get_by_id(&item.library_id)
         .await
         .map_err(|e| internal_err(e, "Failed to load library"))?;
 
     match lib {
-        Some(lib) => {
-            if lib.is_private && !unlocked.is_unlocked(&lib.id) {
-                return Err(library_locked_err(&lib.id));
-            }
-        }
+        Some(lib) => match check_user_library_access(auth_user, &lib, unlocked) {
+            Ok(()) => {}
+            Err(LibraryDenial::Forbidden) => return Err(LibraryDenial::Forbidden.into_api_error()),
+            Err(LibraryDenial::Locked) => return Err(library_locked_err(&lib.id)),
+        },
         None => {
             return Err(library_locked_err(&item.library_id));
         }
@@ -143,22 +149,27 @@ pub async fn list_favorites(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if let Some(lid) = library_id {
+        if !auth_user.can_access_library(lid) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
     let sort = query
         .sort
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
 
     let (fav_pairs, total_count, locked_item_count) = favorites_repo
-        .list_favorites(
+        .list_favorites_with_access(
             &auth_user.id,
             library_id,
             item_type,
             limit,
             offset,
             sort,
-            &unlocked_ids,
+            &access,
             None,
         )
         .await
@@ -189,7 +200,7 @@ pub async fn list_favorites(
                 favorited_at,
                 duration_seconds: item.technical.duration_seconds.max(0),
                 resume_position_seconds,
-                card: to_card_view_model_with_favorite(&item, state, true),
+                card: to_card_view_model_with_access(&item, state, true, &unlocked),
             }
         })
         .collect();
@@ -210,7 +221,7 @@ pub async fn add_favorite(
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(event_bus): Extension<Arc<EventBus>>,
 ) -> Result<Json<FavoriteStatusResponse>, ApiErr> {
-    verify_item_accessible(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    verify_item_accessible(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let now = now_epoch();
     favorites_repo
@@ -240,7 +251,7 @@ pub async fn remove_favorite(
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(event_bus): Extension<Arc<EventBus>>,
 ) -> Result<Json<FavoriteStatusResponse>, ApiErr> {
-    verify_item_accessible(item_id, &unlocked, &media_repo, &lib_repo).await?;
+    verify_item_accessible(item_id, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let now = now_epoch();
     favorites_repo

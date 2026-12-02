@@ -3,9 +3,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kadr_core::ast::CardViewModel;
 use kadr_core::models::{MediaItem, MediaType, PlaybackState, WatchState};
 
+use crate::api::unlock_token::UnlockedLibraries;
+
 /// Normalizes a `MediaItem` and optional `PlaybackState` into a client-ready `CardViewModel`.
 pub fn to_card_view_model(item: &MediaItem, playback: Option<&PlaybackState>) -> CardViewModel {
     to_card_view_model_with_favorite(item, playback, false)
+}
+
+/// Normalizes a `MediaItem`, optional `PlaybackState`, favorite status, and unlocked private
+/// library tokens into a `CardViewModel` with decorated private artwork URLs when applicable.
+pub fn to_card_view_model_with_access(
+    item: &MediaItem,
+    playback: Option<&PlaybackState>,
+    is_favorite: bool,
+    unlocked: &UnlockedLibraries,
+) -> CardViewModel {
+    let mut card = to_card_view_model_with_favorite(item, playback, is_favorite);
+    card.poster_url = card
+        .poster_url
+        .map(|u| unlocked.decorate_private_asset_url(&item.library_id, u));
+    card.backdrop_url = card
+        .backdrop_url
+        .map(|u| unlocked.decorate_private_asset_url(&item.library_id, u));
+    card
 }
 
 /// Normalizes a `MediaItem`, optional `PlaybackState`, and favorite status into a `CardViewModel`.

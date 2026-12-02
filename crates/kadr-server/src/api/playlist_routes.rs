@@ -25,10 +25,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::error;
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::events::EventBus;
-use crate::resolver::to_card_view_model_with_favorite;
+use crate::resolver::to_card_view_model_with_access;
 
 type ApiErr = (StatusCode, Json<Value>);
 
@@ -151,6 +152,15 @@ async fn load_editable_playlist(
     Ok((pl, owner_username))
 }
 
+fn decorate_summary_urls(summary: &mut PlaylistSummary, unlocked: &UnlockedLibraries) {
+    if unlocked.raw_tokens_csv().is_some() {
+        for url in &mut summary.cover_poster_urls {
+            let cur = std::mem::take(url);
+            *url = unlocked.decorate_any_unlocked_asset_url(cur);
+        }
+    }
+}
+
 async fn load_summary_or_500(
     playlist_id: &str,
     auth_user: &AuthUser,
@@ -158,12 +168,20 @@ async fn load_summary_or_500(
     playlist_repo: &PlaylistRepository,
 ) -> Result<PlaylistSummary, ApiErr> {
     let is_admin = auth_user.role == UserRole::Admin;
-    let unlocked_ids = unlocked.to_vec();
-    playlist_repo
-        .get_playlist_summary_for_user(playlist_id, &auth_user.id, is_admin, &unlocked_ids, None)
+    let access = auth_user.access_envelope(unlocked);
+    let mut summary = playlist_repo
+        .get_playlist_summary_for_user_with_access(
+            playlist_id,
+            &auth_user.id,
+            is_admin,
+            &access,
+            None,
+        )
         .await
         .map_err(|e| internal_err(e, "Failed to load playlist summary"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Playlist not found"))
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Playlist not found"))?;
+    decorate_summary_urls(&mut summary, unlocked);
+    Ok(summary)
 }
 
 async fn hydrate_playlist_detail(
@@ -174,9 +192,9 @@ async fn hydrate_playlist_detail(
     playback_repo: &PlaybackRepository,
 ) -> Result<PlaylistDetail, ApiErr> {
     let summary = load_summary_or_500(playlist_id, auth_user, unlocked, playlist_repo).await?;
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(unlocked);
     let (visible_pairs, _locked_count) = playlist_repo
-        .get_playlist_items_with_privacy(playlist_id, &unlocked_ids)
+        .get_playlist_items_with_access(playlist_id, &access)
         .await
         .map_err(|e| internal_err(e, "Failed to load playlist items"))?;
 
@@ -216,7 +234,7 @@ async fn hydrate_playlist_detail(
                 }
             });
             let is_fav = item.id.is_some_and(|id| favorited_ids.contains(&id));
-            let card = to_card_view_model_with_favorite(&item, state, is_fav);
+            let card = to_card_view_model_with_access(&item, state, is_fav, unlocked);
             PlaylistItemView {
                 position,
                 added_at,
@@ -237,16 +255,20 @@ pub async fn list_playlists(
     Extension(playlist_repo): Extension<PlaylistRepository>,
 ) -> Result<Json<PlaylistsListResponse>, ApiErr> {
     let is_admin = auth_user.role == UserRole::Admin;
-    let unlocked_ids = unlocked.to_vec();
-    let playlists = playlist_repo
-        .list_playlists_for_user(
+    let access = auth_user.access_envelope(&unlocked);
+    let mut playlists = playlist_repo
+        .list_playlists_for_user_with_access(
             &auth_user.id,
             is_admin,
-            &unlocked_ids,
+            &access,
             query.contains_item_id,
         )
         .await
         .map_err(|e| internal_err(e, "Failed to list playlists"))?;
+
+    for pl in &mut playlists {
+        decorate_summary_urls(pl, &unlocked);
+    }
 
     Ok(Json(PlaylistsListResponse { playlists }))
 }
@@ -267,7 +289,7 @@ pub async fn create_playlist(
 
     // Validate and expand initial items BEFORE creating the playlist row so failed checks leave no orphan
     let initial_ids = if let Some(ref items_req) = payload.items {
-        Some(expand_items_request(items_req, &unlocked, &media_repo, &lib_repo).await?)
+        Some(expand_items_request(items_req, &auth_user, &unlocked, &media_repo, &lib_repo).await?)
     } else {
         None
     };
@@ -399,7 +421,8 @@ pub async fn add_playlist_items(
 ) -> Result<Json<AddPlaylistItemsResponse>, ApiErr> {
     load_editable_playlist(&id, &auth_user, &playlist_repo).await?;
 
-    let candidate_ids = expand_items_request(&payload, &unlocked, &media_repo, &lib_repo).await?;
+    let candidate_ids =
+        expand_items_request(&payload, &auth_user, &unlocked, &media_repo, &lib_repo).await?;
 
     let (added_count, skipped_duplicate_count) = playlist_repo
         .add_items(&id, &candidate_ids)
@@ -443,18 +466,20 @@ pub async fn remove_playlist_item(
         .map_err(|e| internal_err(e, "Failed to query media item"))?;
 
     if let Some(item) = item_opt {
+        if !auth_user.can_access_library(&item.library_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
         let lib = lib_repo
             .get_by_id(&item.library_id)
             .await
             .map_err(|e| internal_err(e, "Failed to query library"))?;
         match lib {
             Some(l) => {
-                if l.is_private && !unlocked.is_unlocked(&l.id) {
-                    return Err(api_err(StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
-                }
+                check_user_library_access(&auth_user, &l, &unlocked)
+                    .map_err(LibraryDenial::into_api_error)?;
             }
             None => {
-                return Err(api_err(StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
+                return Err(LibraryDenial::Locked.into_api_error());
             }
         }
     }
@@ -490,9 +515,9 @@ pub async fn reorder_playlist_items(
 ) -> Result<Json<PlaylistSummary>, ApiErr> {
     load_editable_playlist(&id, &auth_user, &playlist_repo).await?;
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     playlist_repo
-        .reorder_visible_items(&id, &payload.item_ids, &unlocked_ids)
+        .reorder_visible_items_with_access(&id, &payload.item_ids, &access)
         .await
         .map_err(|e| match e {
             StorageError::InvalidInput(msg) => api_err(StatusCode::BAD_REQUEST, &msg),
@@ -512,28 +537,30 @@ pub async fn reorder_playlist_items(
     Ok(Json(summary))
 }
 
-fn ensure_library_unlocked(
+fn ensure_library_accessible(
     library_id: &str,
     libs_map: &HashMap<String, Library>,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
 ) -> Result<(), ApiErr> {
-    let Some(lib) = libs_map.get(library_id) else {
-        return Err(api_err(StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
-    };
-    if lib.is_private && !unlocked.is_unlocked(&lib.id) {
-        return Err(api_err(StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
+    if !auth_user.can_access_library(library_id) {
+        return Err(LibraryDenial::Forbidden.into_api_error());
     }
-    Ok(())
+    let Some(lib) = libs_map.get(library_id) else {
+        return Err(LibraryDenial::Locked.into_api_error());
+    };
+    check_user_library_access(auth_user, lib, unlocked).map_err(LibraryDenial::into_api_error)
 }
 
 fn is_episode_lib_visible(
     library_id: &str,
     libs_map: &HashMap<String, Library>,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
 ) -> bool {
     libs_map
         .get(library_id)
-        .is_some_and(|l| !l.is_private || unlocked.is_unlocked(&l.id))
+        .is_some_and(|l| check_user_library_access(auth_user, l, unlocked).is_ok())
 }
 
 fn sort_episodes(episodes: &mut [MediaItem]) {
@@ -557,11 +584,13 @@ async fn expand_show_episodes(
     show_item: &MediaItem,
     season_filter: Option<u32>,
     libs_map: &HashMap<String, Library>,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
 ) -> Result<Vec<i64>, ApiErr> {
+    let access = auth_user.access_envelope(unlocked);
     let raw_episodes = media_repo
-        .find_episodes_by_series(&show_item.title)
+        .find_episodes_by_series_with_access(&show_item.title, &access)
         .await
         .map_err(|e| internal_err(e, "Failed to query episodes for show"))?;
 
@@ -570,7 +599,7 @@ async fn expand_show_episodes(
         .filter(|ep| {
             ep.item_type != MediaType::Show
                 && ep.item_type != MediaType::Season
-                && is_episode_lib_visible(&ep.library_id, libs_map, unlocked)
+                && is_episode_lib_visible(&ep.library_id, libs_map, auth_user, unlocked)
         })
         .collect();
 
@@ -592,6 +621,7 @@ async fn expand_show_episodes(
 
 async fn expand_items_request(
     req: &AddPlaylistItemsRequest,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
     lib_repo: &LibraryRepository,
@@ -622,7 +652,7 @@ async fn expand_items_request(
                 .map_err(|e| internal_err(e, "Failed to query media item"))?
                 .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Media item not found"))?;
 
-            ensure_library_unlocked(&item.library_id, &libs_map, unlocked)?;
+            ensure_library_accessible(&item.library_id, &libs_map, auth_user, unlocked)?;
 
             match item.item_type {
                 MediaType::Season => {
@@ -632,8 +662,10 @@ async fn expand_items_request(
                     ));
                 }
                 MediaType::Show => {
-                    let ep_ids =
-                        expand_show_episodes(&item, None, &libs_map, unlocked, media_repo).await?;
+                    let ep_ids = expand_show_episodes(
+                        &item, None, &libs_map, auth_user, unlocked, media_repo,
+                    )
+                    .await?;
                     if ep_ids.is_empty() {
                         saw_empty_show_in_ids = true;
                     } else {
@@ -661,7 +693,7 @@ async fn expand_items_request(
             .map_err(|e| internal_err(e, "Failed to query show item"))?
             .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Media item not found"))?;
 
-        ensure_library_unlocked(&show_item.library_id, &libs_map, unlocked)?;
+        ensure_library_accessible(&show_item.library_id, &libs_map, auth_user, unlocked)?;
 
         if show_item.item_type != MediaType::Show {
             return Err(api_err(
@@ -670,9 +702,15 @@ async fn expand_items_request(
             ));
         }
 
-        let ep_ids =
-            expand_show_episodes(&show_item, season_number, &libs_map, unlocked, media_repo)
-                .await?;
+        let ep_ids = expand_show_episodes(
+            &show_item,
+            season_number,
+            &libs_map,
+            auth_user,
+            unlocked,
+            media_repo,
+        )
+        .await?;
         if ep_ids.is_empty() {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
@@ -684,7 +722,8 @@ async fn expand_items_request(
 
     // 3. Expand folder spec
     if let Some(ref folder_spec) = req.folder {
-        let folder_ids = expand_folder_items(folder_spec, &libs_map, unlocked, media_repo).await?;
+        let folder_ids =
+            expand_folder_items(folder_spec, &libs_map, auth_user, unlocked, media_repo).await?;
         candidates.extend(folder_ids);
     }
 
@@ -818,16 +857,20 @@ fn collect_media_files_in_dir(
 async fn expand_folder_items(
     spec: &AddFolderItemsSpec,
     libs_map: &HashMap<String, Library>,
+    auth_user: &AuthUser,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
 ) -> Result<Vec<i64>, ApiErr> {
+    if !auth_user.can_access_library(&spec.library_id) {
+        return Err(LibraryDenial::Forbidden.into_api_error());
+    }
+
     let Some(library) = libs_map.get(&spec.library_id) else {
         return Err(api_err(StatusCode::NOT_FOUND, "Library not found"));
     };
 
-    if library.is_private && !unlocked.is_unlocked(&library.id) {
-        return Err(api_err(StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
-    }
+    check_user_library_access(auth_user, library, unlocked)
+        .map_err(LibraryDenial::into_api_error)?;
 
     let clean_path = validate_relative_folder_path(&spec.path)?;
 

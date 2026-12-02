@@ -329,10 +329,23 @@ async fn setup_test_context() -> TestContext {
 async fn test_browse_library_root() {
     let ctx = setup_test_context().await;
 
+    // 0. Unauthenticated GET /api/v1/libraries/{id}/folders returns 401 Unauthorized
+    let unauth_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/libraries/{}/folders", ctx.public_lib_id))
+        .body(Body::empty())
+        .unwrap();
+    let unauth_res = ctx.app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
     // 1. GET /api/v1/libraries/{id}/folders returns root subdirectories and media items
     let req = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/libraries/{}/folders", ctx.public_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -381,6 +394,10 @@ async fn test_browse_library_subfolder_and_nested() {
             "/api/v1/libraries/{}/folders?path=Action",
             ctx.public_lib_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -416,6 +433,10 @@ async fn test_browse_library_subfolder_and_nested() {
             "/api/v1/libraries/{}/folders?path=Action/2020s",
             ctx.public_lib_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -462,6 +483,10 @@ async fn test_browse_library_path_traversal_rejected() {
                 "/api/v1/libraries/{}/folders?path={}",
                 ctx.public_lib_id, path
             ))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", ctx.standard_token),
+            )
             .body(Body::empty())
             .unwrap();
 
@@ -485,6 +510,10 @@ async fn test_browse_library_non_existent_path_returns_404() {
             "/api/v1/libraries/{}/folders?path=NonExistentFolder",
             ctx.public_lib_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -495,6 +524,10 @@ async fn test_browse_library_non_existent_path_returns_404() {
     let req_lib = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries/non-existent-lib-id/folders")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -506,10 +539,14 @@ async fn test_browse_library_non_existent_path_returns_404() {
 async fn test_browse_private_library_auth_and_token() {
     let ctx = setup_test_context().await;
 
-    // 5. Private library without token returns 403 Forbidden
+    // 5. Private library without unlock token returns 403 Forbidden
     let req_locked = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/libraries/{}/folders", ctx.private_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -524,6 +561,10 @@ async fn test_browse_private_library_auth_and_token() {
     let unlock_req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/libraries/{}/unlock", ctx.private_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "pin": "1234" }).to_string()))
         .unwrap();
@@ -538,6 +579,10 @@ async fn test_browse_private_library_auth_and_token() {
     let req_unlocked = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/libraries/{}/folders", ctx.private_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .header("x-kadr-unlocked", unlock_token)
         .body(Body::empty())
         .unwrap();
@@ -647,6 +692,10 @@ async fn test_browse_library_multi_root_aggregates_counts_dedups_and_inherits_me
     let req = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/libraries/{}/folders", tv_lib.id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
 
@@ -829,6 +878,10 @@ async fn test_library_thumbnail_private_library_locked_and_unlocked() {
     let unlock_req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/libraries/{}/unlock", ctx.private_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "pin": "1234" }).to_string()))
         .unwrap();
@@ -1000,6 +1053,10 @@ async fn test_browse_and_stream_library_images() {
     let unlock_req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/libraries/{}/unlock", ctx.private_lib_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "pin": "1234" }).to_string()))
         .unwrap();

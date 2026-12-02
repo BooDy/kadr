@@ -9,6 +9,7 @@ use kadr_core::search::{clamp_search_limit, SearchQuery, SearchResponse, DEFAULT
 use kadr_storage::repos::SearchRepository;
 use serde::Deserialize;
 
+use crate::api::access_guard::LibraryDenial;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 
@@ -60,16 +61,23 @@ pub async fn search_media(
         )
     })?;
 
+    let library_id = params
+        .library_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref lid) = library_id {
+        if !auth_user.can_access_library(lid) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+
     let raw_q = params.q.unwrap_or_default();
     if raw_q.trim().is_empty() {
         return Ok(Json(SearchResponse::empty("")));
     }
 
     let limit = clamp_search_limit(params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT));
-    let library_id = params
-        .library_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
 
     let query = SearchQuery {
         q: raw_q,
@@ -78,12 +86,22 @@ pub async fn search_media(
         limit,
     };
 
-    let unlocked_ids = unlocked.to_vec();
+    let access = auth_user.access_envelope(&unlocked);
     match search_repo
-        .search(&query, &auth_user.id, &unlocked_ids)
+        .search_with_access(&auth_user.id, &query, &access)
         .await
     {
-        Ok(res) => Ok(Json(res)),
+        Ok(mut res) => {
+            for item in &mut res.items {
+                let poster_url = std::mem::take(&mut item.poster_url);
+                item.poster_url = unlocked.decorate_private_asset_url(&item.library_id, poster_url);
+                item.backdrop_url = item
+                    .backdrop_url
+                    .take()
+                    .map(|u| unlocked.decorate_private_asset_url(&item.library_id, u));
+            }
+            Ok(Json(res))
+        }
         Err(err) => {
             tracing::error!("Global FTS5 search failed: {err}");
             Err((

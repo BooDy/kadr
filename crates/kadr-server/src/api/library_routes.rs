@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
 use tracing::{error, info};
 
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::auth_routes::ClientIp;
 use crate::api::unlock_token::{UnlockTokenService, UnlockedLibraries};
 use crate::auth::jwt::{AuthUser, RequireAdmin};
@@ -32,7 +33,7 @@ use crate::auth::rate_limiter::{RateLimitStatus, RateLimiter};
 use crate::config::AppConfig;
 use crate::events::EventBus;
 use crate::layout::{default_library_layout, LayoutRegistry};
-use crate::resolver::{to_card_view_model, to_card_view_model_with_favorite};
+use crate::resolver::{to_card_view_model, to_card_view_model_with_access};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderEntry {
@@ -127,12 +128,16 @@ pub struct UnlockLibraryResponse {
 
 /// Handler for `GET /api/v1/libraries`.
 ///
-/// Returns all registered media libraries.
+/// Returns registered media libraries accessible to the authenticated user.
 pub async fn list_libraries(
+    auth_user: AuthUser,
     Extension(lib_repo): Extension<LibraryRepository>,
 ) -> Result<Json<Vec<Library>>, StatusCode> {
     match lib_repo.get_all().await {
-        Ok(libs) => Ok(Json(libs)),
+        Ok(mut libs) => {
+            libs.retain(|l| auth_user.can_access_library(&l.id));
+            Ok(Json(libs))
+        }
         Err(e) => {
             error!(error = %e, "Failed to list media libraries");
             Err(StatusCode::INTERNAL_SERVER_ERROR)
@@ -292,6 +297,7 @@ pub async fn create_library(
 /// Validates the 4-digit PIN against the library's pin_hash with rate limiting,
 /// and on success returns a signed HMAC unlock token.
 pub async fn unlock_library(
+    auth_user: AuthUser,
     Path(id): Path<String>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(limiter): Extension<RateLimiter>,
@@ -299,22 +305,25 @@ pub async fn unlock_library(
     ClientIp(client_ip): ClientIp,
     Json(payload): Json<UnlockLibraryRequest>,
 ) -> Response {
-    if let RateLimitStatus::LockedOut { retry_after_secs } = limiter.check_attempt(&client_ip).await
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("Retry-After", retry_after_secs.to_string())],
-            Json(serde_json::json!({
-                "error": "Too many failed attempts. Try again later.",
-                "retry_after_seconds": retry_after_secs
-            })),
-        )
-            .into_response();
-    }
-
     let library = match lib_repo.get_by_id(&id).await {
         Ok(Some(lib)) => lib,
         Ok(None) => {
+            if !auth_user.can_access_library(&id) {
+                return LibraryDenial::Forbidden.into_response();
+            }
+            if let RateLimitStatus::LockedOut { retry_after_secs } =
+                limiter.check_attempt(&client_ip).await
+            {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("Retry-After", retry_after_secs.to_string())],
+                    Json(serde_json::json!({
+                        "error": "Too many failed attempts. Try again later.",
+                        "retry_after_seconds": retry_after_secs
+                    })),
+                )
+                    .into_response();
+            }
             limiter.record_failure(&client_ip).await;
             return (
                 StatusCode::NOT_FOUND,
@@ -331,6 +340,23 @@ pub async fn unlock_library(
                 .into_response();
         }
     };
+
+    if !auth_user.can_access_library(&library.id) {
+        return LibraryDenial::Forbidden.into_response();
+    }
+
+    if let RateLimitStatus::LockedOut { retry_after_secs } = limiter.check_attempt(&client_ip).await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", retry_after_secs.to_string())],
+            Json(serde_json::json!({
+                "error": "Too many failed attempts. Try again later.",
+                "retry_after_seconds": retry_after_secs
+            })),
+        )
+            .into_response();
+    }
 
     let pin_hash = match library.pin_hash.as_deref() {
         Some(h) if library.is_private => h,
@@ -908,7 +934,7 @@ fn is_image_file(path: &std::path::Path) -> bool {
 /// Returns sandboxed directory contents, subdirectories with item counts,
 /// and media items enriched with database metadata and playback progress.
 pub async fn browse_library_folders(
-    auth_user: Option<AuthUser>,
+    auth_user: AuthUser,
     unlocked: UnlockedLibraries,
     Path(id): Path<String>,
     Query(query): Query<BrowseFolderQuery>,
@@ -919,6 +945,9 @@ pub async fn browse_library_folders(
     let library = match lib_repo.get_by_id(&id).await {
         Ok(Some(lib)) => lib,
         Ok(None) => {
+            if !auth_user.can_access_library(&id) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
+            }
             return Err((
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "Library not found" })),
@@ -933,12 +962,8 @@ pub async fn browse_library_folders(
         }
     };
 
-    if library.is_private && !unlocked.is_unlocked(&library.id) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-        ));
-    }
+    check_user_library_access(&auth_user, &library, &unlocked)
+        .map_err(LibraryDenial::into_api_error)?;
 
     let raw_roots = if library.paths.is_empty() {
         vec![library.path.clone()]
@@ -1204,28 +1229,20 @@ pub async fn browse_library_folders(
     item_ids.sort_unstable();
     item_ids.dedup();
 
-    let playback_map = if let Some(ref user) = auth_user {
-        if !item_ids.is_empty() {
-            playback_repo
-                .get_states_for_items(&user.id, &item_ids)
-                .await
-                .unwrap_or_default()
-        } else {
-            std::collections::HashMap::new()
-        }
+    let playback_map = if !item_ids.is_empty() {
+        playback_repo
+            .get_states_for_items(&auth_user.id, &item_ids)
+            .await
+            .unwrap_or_default()
     } else {
         std::collections::HashMap::new()
     };
 
-    let favorited_ids = if let Some(ref user) = auth_user {
-        if !item_ids.is_empty() {
-            FavoritesRepository::new(media_repo.pool().clone())
-                .get_favorited_ids(&user.id, &item_ids)
-                .await
-                .unwrap_or_default()
-        } else {
-            std::collections::HashSet::new()
-        }
+    let favorited_ids = if !item_ids.is_empty() {
+        FavoritesRepository::new(media_repo.pool().clone())
+            .get_favorited_ids(&auth_user.id, &item_ids)
+            .await
+            .unwrap_or_default()
     } else {
         std::collections::HashSet::new()
     };
@@ -1235,7 +1252,9 @@ pub async fn browse_library_folders(
         if let Some(item) = item_opt {
             let playback = item.id.and_then(|id| playback_map.get(&id));
             let is_fav = item.id.is_some_and(|id| favorited_ids.contains(&id));
-            items.push(to_card_view_model_with_favorite(&item, playback, is_fav));
+            items.push(to_card_view_model_with_access(
+                &item, playback, is_fav, &unlocked,
+            ));
         } else {
             let file_name = video_path
                 .file_name()
@@ -1266,11 +1285,12 @@ pub async fn browse_library_folders(
                 format!("{}/{}", current_path, file_name)
             };
             let mut card = to_card_view_model(&synthetic, None);
-            card.poster_url = Some(format!(
+            let thumb_url = format!(
                 "/api/v1/libraries/{}/thumbnail?path={}",
                 library.id,
                 urlencoding::encode(&rel_path)
-            ));
+            );
+            card.poster_url = Some(unlocked.decorate_private_asset_url(&library.id, thumb_url));
             items.push(card);
         }
     }
@@ -1286,11 +1306,12 @@ pub async fn browse_library_folders(
             .await
             .map(|m| m.len())
             .unwrap_or(0);
-        let url = format!(
+        let raw_url = format!(
             "/api/v1/libraries/{}/image?path={}",
             library.id,
             urlencoding::encode(&rel_path)
         );
+        let url = unlocked.decorate_private_asset_url(&library.id, raw_url);
         image_entries.push(FolderImageEntry {
             name: img_name,
             path: rel_path,

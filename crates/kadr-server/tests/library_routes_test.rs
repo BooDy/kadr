@@ -133,10 +133,22 @@ async fn setup_test_context() -> TestContext {
 async fn test_libraries_crud_and_auth() {
     let ctx = setup_test_context().await;
 
-    // 1. Initial GET /api/v1/libraries should be empty list
+    // 1. Unauthenticated GET /api/v1/libraries returns 401; authenticated returns empty list
+    let unauth_req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/libraries")
+        .body(Body::empty())
+        .unwrap();
+    let unauth_res = ctx.app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
     let req = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
     let res = ctx.app.clone().oneshot(req).await.unwrap();
@@ -197,6 +209,10 @@ async fn test_libraries_crud_and_auth() {
     let req = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", ctx.standard_token),
+        )
         .body(Body::empty())
         .unwrap();
     let res = ctx.app.clone().oneshot(req).await.unwrap();

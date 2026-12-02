@@ -147,6 +147,7 @@ async fn test_create_library_with_paths_array() {
     let req = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries")
+        .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
         .body(Body::empty())
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
@@ -323,6 +324,7 @@ async fn test_add_and_remove_library_paths() {
     let req = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries")
+        .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
         .body(Body::empty())
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
@@ -347,6 +349,7 @@ async fn test_add_and_remove_library_paths() {
     let req = Request::builder()
         .method("GET")
         .uri("/api/v1/libraries")
+        .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
         .body(Body::empty())
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();

@@ -1,3 +1,4 @@
+use crate::api::access_guard::{check_user_library_access, LibraryDenial};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::events::EventBus;
@@ -66,6 +67,10 @@ pub async fn create_session(
                 .into_response();
         }
     };
+
+    if !auth_user.can_access_library(&item.library_id) {
+        return LibraryDenial::Forbidden.into_response();
+    }
 
     let resume_pos = if item.is_live() {
         0
@@ -183,8 +188,15 @@ pub async fn progress_heartbeat(
 pub async fn get_playback_state(
     auth_user: AuthUser,
     Path(item_id): Path<i64>,
+    Extension(media_repo): Extension<MediaItemRepository>,
     Extension(playback_repo): Extension<PlaybackRepository>,
 ) -> impl IntoResponse {
+    if let Ok(Some(item)) = media_repo.get_by_id(item_id).await {
+        if !auth_user.can_access_library(&item.library_id) {
+            return LibraryDenial::Forbidden.into_response();
+        }
+    }
+
     match playback_repo.get_state(&auth_user.id, item_id).await {
         Ok(Some(s)) => Json(s).into_response(),
         Ok(None) => (
@@ -209,13 +221,42 @@ pub async fn get_playback_state(
 
 pub async fn list_continue_watching(
     auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(playback_repo): Extension<PlaybackRepository>,
 ) -> impl IntoResponse {
     match playback_repo
         .list_user_states(&auth_user.id, Some(WatchState::InProgress), 50)
         .await
     {
-        Ok(list) => Json(list).into_response(),
+        Ok(list) => {
+            if list.is_empty() {
+                return Json(list).into_response();
+            }
+            let access = auth_user.access_envelope(&unlocked);
+            let ids: Vec<i64> = list.iter().map(|s| s.media_item_id).collect();
+            let items_map = media_repo.get_by_ids(&ids).await.unwrap_or_default();
+            let libs_map: std::collections::HashMap<String, kadr_core::models::Library> = lib_repo
+                .get_all()
+                .await
+                .map(|libs| libs.into_iter().map(|l| (l.id.clone(), l)).collect())
+                .unwrap_or_default();
+
+            let filtered: Vec<_> = list
+                .into_iter()
+                .filter(|s| {
+                    let Some(item) = items_map.get(&s.media_item_id) else {
+                        return access.allowed_library_ids.is_none();
+                    };
+                    match libs_map.get(&item.library_id) {
+                        Some(lib) => access.is_library_visible(&lib.id, lib.is_private),
+                        None => access.can_access_library(&item.library_id),
+                    }
+                })
+                .collect();
+            Json(filtered).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -249,20 +290,20 @@ pub struct SetBatchWatchStateRequest {
     pub watched: bool,
 }
 
-async fn check_library_unlocked(
+async fn check_library_accessible(
+    auth_user: &AuthUser,
     lib_repo: &LibraryRepository,
     unlocked: &UnlockedLibraries,
     library_id: &str,
 ) -> Option<Response> {
+    if !auth_user.can_access_library(library_id) {
+        return Some(LibraryDenial::Forbidden.into_response());
+    }
     match lib_repo.get_by_id(library_id).await {
-        Ok(Some(lib)) if lib.is_private && !unlocked.is_unlocked(library_id) => Some(
-            (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-            )
-                .into_response(),
-        ),
-        Ok(_) => None,
+        Ok(Some(lib)) => check_user_library_access(auth_user, &lib, unlocked)
+            .err()
+            .map(IntoResponse::into_response),
+        Ok(None) => None,
         Err(e) => Some(
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -314,16 +355,18 @@ pub async fn set_playback_state(
         }
     };
 
+    if let Some(resp) =
+        check_library_accessible(&auth_user, &lib_repo, &unlocked, &item.library_id).await
+    {
+        return resp;
+    }
+
     if item.is_live() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Live items do not support watch state" })),
         )
             .into_response();
-    }
-
-    if let Some(resp) = check_library_unlocked(&lib_repo, &unlocked, &item.library_id).await {
-        return resp;
     }
 
     let now = SystemTime::now()
@@ -399,7 +442,8 @@ pub async fn set_playback_states_batch(
     let mut checked_libs = HashSet::new();
     for item in items_map.values() {
         if checked_libs.insert(item.library_id.clone()) {
-            if let Some(resp) = check_library_unlocked(&lib_repo, &unlocked, &item.library_id).await
+            if let Some(resp) =
+                check_library_accessible(&auth_user, &lib_repo, &unlocked, &item.library_id).await
             {
                 return resp;
             }

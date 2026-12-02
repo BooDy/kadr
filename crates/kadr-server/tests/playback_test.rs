@@ -842,6 +842,7 @@ async fn test_manual_set_playback_states_batch_and_private_library_guard() {
     let unlock_req = Request::builder()
         .method("POST")
         .uri("/api/v1/libraries/lib-priv-watch/unlock")
+        .header("authorization", format!("Bearer {}", token))
         .header("content-type", "application/json")
         .body(Body::from(r#"{"pin":"1234"}"#))
         .unwrap();

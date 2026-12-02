@@ -3,14 +3,15 @@ use kadr_core::ast::{
     CardViewModel, ItemDetailsPayload, QueryMacro, ScreenId, ScreenLayout, WidgetFilterConfig,
     WidgetNode, WidgetQueryBinding,
 };
-use kadr_core::models::{MediaItem, MediaType, PlaybackState, WatchState};
+use kadr_core::models::{LibraryAccessEnvelope, MediaItem, MediaType, PlaybackState, WatchState};
 use kadr_storage::error::Result;
 use kadr_storage::repos::{
     FavoritesRepository, LibraryRepository, MediaItemRepository, PlaybackRepository,
     PlaylistRepository,
 };
 
-use super::card::to_card_view_model_with_favorite;
+use super::card::to_card_view_model_with_access;
+use crate::api::unlock_token::UnlockedLibraries;
 use crate::layout::LayoutRegistry;
 
 /// Returns the server's current local wall-clock time as minutes since midnight (`0..1440`).
@@ -62,29 +63,69 @@ impl WidgetResolver {
 
     /// Resolves a ScreenId into its associated library UUID if applicable.
     pub async fn resolve_library_id_for_screen(&self, screen_id: &ScreenId) -> Option<String> {
+        self.resolve_library_id_for_screen_for_user(
+            screen_id,
+            &LibraryAccessEnvelope::unrestricted(Vec::new()),
+        )
+        .await
+    }
+
+    /// Resolves a ScreenId into its associated library UUID, preferring libraries accessible
+    /// to `access` when matching built-in `Movies` / `Shows` screens, and falling back to any
+    /// matching library so callers can enforce `LIBRARY_FORBIDDEN` when no accessible library exists.
+    pub async fn resolve_library_id_for_screen_for_user(
+        &self,
+        screen_id: &ScreenId,
+        access: &LibraryAccessEnvelope,
+    ) -> Option<String> {
         match screen_id {
             ScreenId::Home => None,
             ScreenId::Movies => {
                 if let Ok(libs) = self.lib_repo.get_all().await {
-                    libs.iter()
+                    let allowed_match = libs
+                        .iter()
+                        .filter(|l| access.can_access_library(&l.id))
                         .find(|l| l.name.eq_ignore_ascii_case("movies"))
-                        .or_else(|| libs.iter().find(|l| l.media_type == MediaType::Movie))
-                        .map(|l| l.id.clone())
+                        .or_else(|| {
+                            libs.iter()
+                                .filter(|l| access.can_access_library(&l.id))
+                                .find(|l| l.media_type == MediaType::Movie)
+                        })
+                        .map(|l| l.id.clone());
+                    allowed_match.or_else(|| {
+                        libs.iter()
+                            .find(|l| l.name.eq_ignore_ascii_case("movies"))
+                            .or_else(|| libs.iter().find(|l| l.media_type == MediaType::Movie))
+                            .map(|l| l.id.clone())
+                    })
                 } else {
                     None
                 }
             }
             ScreenId::Shows => {
+                let is_shows_name = |name: &str| {
+                    name.eq_ignore_ascii_case("shows")
+                        || name.eq_ignore_ascii_case("tv shows")
+                        || name.eq_ignore_ascii_case("tv_shows")
+                        || name.eq_ignore_ascii_case("tv-shows")
+                };
                 if let Ok(libs) = self.lib_repo.get_all().await {
-                    libs.iter()
-                        .find(|l| {
-                            l.name.eq_ignore_ascii_case("shows")
-                                || l.name.eq_ignore_ascii_case("tv shows")
-                                || l.name.eq_ignore_ascii_case("tv_shows")
-                                || l.name.eq_ignore_ascii_case("tv-shows")
+                    let allowed_match = libs
+                        .iter()
+                        .filter(|l| access.can_access_library(&l.id))
+                        .find(|l| is_shows_name(&l.name))
+                        .or_else(|| {
+                            libs.iter()
+                                .filter(|l| access.can_access_library(&l.id))
+                                .find(|l| l.media_type == MediaType::Show)
                         })
-                        .or_else(|| libs.iter().find(|l| l.media_type == MediaType::Show))
-                        .map(|l| l.id.clone())
+                        .map(|l| l.id.clone());
+                    allowed_match.or_else(|| {
+                        libs.iter()
+                            .find(|l| is_shows_name(&l.name))
+                            .or_else(|| libs.iter().find(|l| l.media_type == MediaType::Show))
+                            .map(|l| l.id.clone())
+                    })
                 } else {
                     None
                 }
@@ -106,10 +147,25 @@ impl WidgetResolver {
     /// Resolves the associated library UUID for a concrete `ScreenLayout`, including canonical
     /// custom screens matched by screen title or `LibraryItems` widget binding.
     pub async fn resolve_library_id_for_layout(&self, screen: &ScreenLayout) -> Option<String> {
+        self.resolve_library_id_for_layout_for_user(
+            screen,
+            &LibraryAccessEnvelope::unrestricted(Vec::new()),
+        )
+        .await
+    }
+
+    pub async fn resolve_library_id_for_layout_for_user(
+        &self,
+        screen: &ScreenLayout,
+        access: &LibraryAccessEnvelope,
+    ) -> Option<String> {
         if screen.id == ScreenId::Home {
             return None;
         }
-        if let Some(lib_id) = self.resolve_library_id_for_screen(&screen.id).await {
+        if let Some(lib_id) = self
+            .resolve_library_id_for_screen_for_user(&screen.id, access)
+            .await
+        {
             return Some(lib_id);
         }
 
@@ -147,6 +203,20 @@ impl WidgetResolver {
         screen_id: &ScreenId,
         registry: &LayoutRegistry,
     ) -> Option<String> {
+        self.resolve_library_id_for_screen_with_registry_for_user(
+            screen_id,
+            registry,
+            &LibraryAccessEnvelope::unrestricted(Vec::new()),
+        )
+        .await
+    }
+
+    pub async fn resolve_library_id_for_screen_with_registry_for_user(
+        &self,
+        screen_id: &ScreenId,
+        registry: &LayoutRegistry,
+        access: &LibraryAccessEnvelope,
+    ) -> Option<String> {
         if *screen_id == ScreenId::Home {
             return None;
         }
@@ -157,12 +227,18 @@ impl WidgetResolver {
             }
         }
 
-        if let Some(lib_id) = self.resolve_library_id_for_screen(screen_id).await {
+        if let Some(lib_id) = self
+            .resolve_library_id_for_screen_for_user(screen_id, access)
+            .await
+        {
             return Some(lib_id);
         }
 
         if let Some(screen) = registry.get_screen(screen_id) {
-            if let Some(lib_id) = self.resolve_library_id_for_layout(&screen).await {
+            if let Some(lib_id) = self
+                .resolve_library_id_for_layout_for_user(&screen, access)
+                .await
+            {
                 return Some(lib_id);
             }
         }
@@ -212,15 +288,18 @@ impl WidgetResolver {
         }
     }
 
-    /// Helper to verify whether an item is visible according to library privacy.
-    async fn is_item_visible(
+    /// Helper to verify whether an item is visible according to library access and privacy.
+    async fn is_item_visible_with_access(
         &self,
         item: &kadr_core::models::MediaItem,
-        unlocked_ids: &[String],
+        access: &LibraryAccessEnvelope,
     ) -> bool {
+        if !access.can_access_library(&item.library_id) {
+            return false;
+        }
         match self.lib_repo.get_by_id(&item.library_id).await {
-            Ok(Some(lib)) => !lib.is_private || unlocked_ids.contains(&item.library_id),
-            Ok(None) => true,
+            Ok(Some(lib)) => access.is_library_visible(&lib.id, lib.is_private),
+            Ok(None) => access.allowed_library_ids.is_none(),
             Err(err) => {
                 tracing::error!(
                     "Failed to fetch library {} for item visibility check: {err}",
@@ -231,16 +310,20 @@ impl WidgetResolver {
         }
     }
 
-    /// Evaluates if a media item matches given widget filters, library privacy, and effective library scope.
-    async fn is_item_matching_filters(
+    /// Evaluates if a media item matches given widget filters, library access/privacy, and effective library scope.
+    async fn is_item_matching_filters_with_access(
         &self,
         item: &MediaItem,
         filters: Option<&WidgetFilterConfig>,
-        unlocked_ids: &[String],
+        access: &LibraryAccessEnvelope,
         effective_library_id: Option<&str>,
         user_id: &str,
         playback_override: Option<&PlaybackState>,
     ) -> bool {
+        if !access.can_access_library(&item.library_id) {
+            return false;
+        }
+
         // Scoping check: if an effective library ID is present, item must belong to it
         if let Some(target_lib) = effective_library_id {
             if item.library_id != target_lib {
@@ -248,7 +331,7 @@ impl WidgetResolver {
             }
         }
 
-        // 1. Private check: if filters.exclude_private is true, item must not be in a private library
+        // 1. Private & allowlist check
         let lib = match self.lib_repo.get_by_id(&item.library_id).await {
             Ok(Some(lib)) => lib,
             Ok(None) => return false,
@@ -257,13 +340,11 @@ impl WidgetResolver {
                 return false; // Fail-closed
             }
         };
-        if lib.is_private {
-            if filters.map(|f| f.exclude_private).unwrap_or(false) {
-                return false;
-            }
-            if !unlocked_ids.contains(&lib.id) {
-                return false;
-            }
+        if lib.is_private && filters.map(|f| f.exclude_private).unwrap_or(false) {
+            return false;
+        }
+        if !access.is_library_visible(&lib.id, lib.is_private) {
+            return false;
         }
 
         if let Some(f) = filters {
@@ -394,6 +475,30 @@ impl WidgetResolver {
         default_library_id: Option<&str>,
         active_minutes: u16,
     ) -> ScreenLayout {
+        let access = LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec());
+        let unlocked = UnlockedLibraries::new(unlocked_ids.iter().cloned().collect());
+        self.resolve_screen_with_access(
+            screen,
+            user_id,
+            &access,
+            &unlocked,
+            default_library_id,
+            active_minutes,
+        )
+        .await
+    }
+
+    /// Resolves an entire screen layout concurrently enforcing `LibraryAccessEnvelope`
+    /// and decorating unlocked private asset URLs via `UnlockedLibraries`.
+    pub async fn resolve_screen_with_access(
+        &self,
+        screen: ScreenLayout,
+        user_id: &str,
+        access: &LibraryAccessEnvelope,
+        unlocked: &UnlockedLibraries,
+        default_library_id: Option<&str>,
+        active_minutes: u16,
+    ) -> ScreenLayout {
         let futures = screen
             .widgets
             .into_iter()
@@ -402,7 +507,15 @@ impl WidgetResolver {
                     .time_window()
                     .is_none_or(|tw| tw.is_active_at_minutes(active_minutes))
             })
-            .map(|widget| self.resolve_widget(widget, user_id, unlocked_ids, default_library_id));
+            .map(|widget| {
+                self.resolve_widget_with_access(
+                    widget,
+                    user_id,
+                    access,
+                    unlocked,
+                    default_library_id,
+                )
+            });
         let widgets = join_all(futures).await;
 
         ScreenLayout {
@@ -413,11 +526,12 @@ impl WidgetResolver {
         }
     }
 
-    async fn resolve_widget(
+    async fn resolve_widget_with_access(
         &self,
         widget: WidgetNode,
         user_id: &str,
-        unlocked_ids: &[String],
+        access: &LibraryAccessEnvelope,
+        unlocked: &UnlockedLibraries,
         default_library_id: Option<&str>,
     ) -> WidgetNode {
         match widget {
@@ -428,7 +542,13 @@ impl WidgetResolver {
                 data: _,
             } => {
                 let card = self
-                    .resolve_hero_banner_data(&binding, user_id, unlocked_ids, default_library_id)
+                    .resolve_hero_banner_data_with_access(
+                        &binding,
+                        user_id,
+                        access,
+                        unlocked,
+                        default_library_id,
+                    )
                     .await;
                 WidgetNode::HeroBanner {
                     id,
@@ -446,11 +566,12 @@ impl WidgetResolver {
                 next_cursor: _,
             } => {
                 let (cards, next_cursor, _) = self
-                    .resolve_widget_data_with_library(
+                    .resolve_widget_data_with_access(
                         &binding,
                         user_id,
                         0,
-                        unlocked_ids,
+                        access,
+                        unlocked,
                         default_library_id,
                     )
                     .await
@@ -479,11 +600,12 @@ impl WidgetResolver {
                 total_count: _,
             } => {
                 let (cards, next_cursor, total_count) = self
-                    .resolve_widget_data_with_library(
+                    .resolve_widget_data_with_access(
                         &binding,
                         user_id,
                         0,
-                        unlocked_ids,
+                        access,
+                        unlocked,
                         default_library_id,
                     )
                     .await
@@ -513,11 +635,12 @@ impl WidgetResolver {
                 total_count: _,
             } => {
                 let (cards, next_cursor, total_count) = self
-                    .resolve_widget_data_with_library(
+                    .resolve_widget_data_with_access(
                         &binding,
                         user_id,
                         0,
-                        unlocked_ids,
+                        access,
+                        unlocked,
                         default_library_id,
                     )
                     .await
@@ -542,7 +665,7 @@ impl WidgetResolver {
                 details: _,
             } => {
                 let details = self
-                    .resolve_item_details_with_unlocked(item_id, user_id, unlocked_ids)
+                    .resolve_item_details_with_access(item_id, user_id, access, unlocked)
                     .await
                     .unwrap_or_else(|err| {
                         tracing::warn!("Failed to resolve item details {id}: {err}");
@@ -558,22 +681,28 @@ impl WidgetResolver {
         }
     }
 
-    async fn resolve_hero_banner_data(
+    async fn resolve_hero_banner_data_with_access(
         &self,
         binding: &WidgetQueryBinding,
         user_id: &str,
-        unlocked_ids: &[String],
+        access: &LibraryAccessEnvelope,
+        unlocked: &UnlockedLibraries,
         default_library_id: Option<&str>,
     ) -> Option<CardViewModel> {
         let effective_library_id = self.determine_effective_library_id(binding, default_library_id);
+        if let Some(target_lib) = effective_library_id {
+            if !access.can_access_library(target_lib) {
+                return None;
+            }
+        }
         let candidate = match binding.macro_type {
             QueryMacro::SpotlightItem { item_id: Some(id) } => {
                 let item = self.media_repo.get_by_id(id).await.ok().flatten()?;
                 if self
-                    .is_item_matching_filters(
+                    .is_item_matching_filters_with_access(
                         &item,
                         binding.filters.as_ref(),
-                        unlocked_ids,
+                        access,
                         effective_library_id,
                         user_id,
                         None,
@@ -587,10 +716,10 @@ impl WidgetResolver {
             }
             QueryMacro::SpotlightItem { item_id: None } => self
                 .media_repo
-                .find_spotlight_candidate_for_user(
+                .find_spotlight_candidate_for_user_with_access(
                     effective_library_id,
                     Some(user_id),
-                    unlocked_ids,
+                    access,
                     binding.filters.as_ref(),
                 )
                 .await
@@ -599,10 +728,10 @@ impl WidgetResolver {
             QueryMacro::ItemDetails { item_id } => {
                 let item = self.media_repo.get_by_id(item_id).await.ok().flatten()?;
                 if self
-                    .is_item_matching_filters(
+                    .is_item_matching_filters_with_access(
                         &item,
                         binding.filters.as_ref(),
-                        unlocked_ids,
+                        access,
                         effective_library_id,
                         user_id,
                         None,
@@ -616,11 +745,12 @@ impl WidgetResolver {
             }
             _ => {
                 let (cards, _, _) = self
-                    .resolve_widget_data_with_library(
+                    .resolve_widget_data_with_access(
                         binding,
                         user_id,
                         0,
-                        unlocked_ids,
+                        access,
+                        unlocked,
                         default_library_id,
                     )
                     .await
@@ -646,10 +776,11 @@ impl WidgetResolver {
             } else {
                 (None, false)
             };
-            Some(to_card_view_model_with_favorite(
+            Some(to_card_view_model_with_access(
                 &item,
                 playback.as_ref(),
                 is_fav,
+                unlocked,
             ))
         } else {
             None
@@ -691,11 +822,68 @@ impl WidgetResolver {
         unlocked_ids: &[String],
         default_library_id: Option<&str>,
     ) -> Result<(Vec<CardViewModel>, Option<String>, Option<u64>)> {
+        let access = LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec());
+        let unlocked = UnlockedLibraries::new(unlocked_ids.iter().cloned().collect());
+        self.resolve_widget_data_with_access(
+            binding,
+            user_id,
+            offset,
+            &access,
+            &unlocked,
+            default_library_id,
+        )
+        .await
+    }
+
+    /// Resolves paginated widget data enforcing `LibraryAccessEnvelope` and decorating
+    /// unlocked private asset URLs via `UnlockedLibraries`.
+    pub async fn resolve_widget_data_with_access(
+        &self,
+        binding: &WidgetQueryBinding,
+        user_id: &str,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        unlocked: &UnlockedLibraries,
+        default_library_id: Option<&str>,
+    ) -> Result<(Vec<CardViewModel>, Option<String>, Option<u64>)> {
         let effective_library_id = self.determine_effective_library_id(binding, default_library_id);
+        if let Some(target_lib) = effective_library_id {
+            if !access.can_access_library(target_lib) {
+                let total = matches!(
+                    binding.macro_type,
+                    QueryMacro::LibraryItems { .. }
+                        | QueryMacro::CustomQuery
+                        | QueryMacro::Favorites
+                        | QueryMacro::PlaylistItems { .. }
+                )
+                .then_some(0);
+                return Ok((Vec::new(), None, total));
+            }
+        }
+
         match &binding.macro_type {
             QueryMacro::ContinueWatching => {
                 let states = self.playback_repo.get_continue_watching(user_id).await?;
-                let page_states: Vec<_> = states
+                let accessible_states = if access.allowed_library_ids.is_some() {
+                    let all_ids: Vec<i64> = states.iter().map(|s| s.media_item_id).collect();
+                    let all_items = self
+                        .media_repo
+                        .get_by_ids(&all_ids)
+                        .await
+                        .unwrap_or_default();
+                    states
+                        .into_iter()
+                        .filter(|s| {
+                            all_items
+                                .get(&s.media_item_id)
+                                .is_some_and(|it| access.can_access_library(&it.library_id))
+                        })
+                        .collect()
+                } else {
+                    states
+                };
+
+                let page_states: Vec<_> = accessible_states
                     .into_iter()
                     .skip(offset as usize)
                     .take(binding.limit as usize)
@@ -703,15 +891,15 @@ impl WidgetResolver {
 
                 let has_more = page_states.len() == binding.limit as usize;
 
-                let item_ids: Vec<i64> = page_states.iter().map(|s| s.media_item_id).collect();
+                let page_ids: Vec<i64> = page_states.iter().map(|s| s.media_item_id).collect();
                 let items_map = self
                     .media_repo
-                    .get_by_ids(&item_ids)
+                    .get_by_ids(&page_ids)
                     .await
                     .unwrap_or_default();
                 let favorited_ids = self
                     .favorites_repo
-                    .get_favorited_ids(user_id, &item_ids)
+                    .get_favorited_ids(user_id, &page_ids)
                     .await
                     .unwrap_or_default();
 
@@ -719,10 +907,10 @@ impl WidgetResolver {
                 for state in &page_states {
                     if let Some(item) = items_map.get(&state.media_item_id) {
                         if self
-                            .is_item_matching_filters(
+                            .is_item_matching_filters_with_access(
                                 item,
                                 binding.filters.as_ref(),
-                                unlocked_ids,
+                                access,
                                 effective_library_id,
                                 user_id,
                                 Some(state),
@@ -730,7 +918,12 @@ impl WidgetResolver {
                             .await
                         {
                             let is_fav = favorited_ids.contains(&state.media_item_id);
-                            cards.push(to_card_view_model_with_favorite(item, Some(state), is_fav));
+                            cards.push(to_card_view_model_with_access(
+                                item,
+                                Some(state),
+                                is_fav,
+                                unlocked,
+                            ));
                         }
                     }
                 }
@@ -746,18 +939,20 @@ impl WidgetResolver {
             QueryMacro::RecentlyAdded => {
                 let items = self
                     .media_repo
-                    .find_recently_added_paginated_for_user(
+                    .find_recently_added_paginated_for_user_with_access(
                         effective_library_id,
                         Some(user_id),
                         binding.limit,
                         offset,
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
 
                 let has_more = items.len() == binding.limit as usize;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -770,17 +965,19 @@ impl WidgetResolver {
             QueryMacro::TopRated => {
                 let items = self
                     .media_repo
-                    .find_top_rated_paginated_for_user(
+                    .find_top_rated_paginated_for_user_with_access(
                         effective_library_id,
                         Some(user_id),
                         binding.limit,
                         offset,
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
                 let has_more = items.len() == binding.limit as usize;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -793,19 +990,21 @@ impl WidgetResolver {
             QueryMacro::GenreShelf { genre } => {
                 let items = self
                     .media_repo
-                    .find_by_genre_paginated_for_user(
+                    .find_by_genre_paginated_for_user_with_access(
                         genre,
                         effective_library_id,
                         Some(user_id),
                         binding.limit,
                         offset,
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
 
                 let has_more = items.len() == binding.limit as usize;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -817,22 +1016,27 @@ impl WidgetResolver {
             }
             QueryMacro::LibraryItems { library_id } => {
                 let target_lib = effective_library_id.unwrap_or(library_id.as_str());
+                if !access.can_access_library(target_lib) {
+                    return Ok((Vec::new(), None, Some(0)));
+                }
                 let (items, total) = self
                     .media_repo
-                    .find_by_library_paginated_for_user(
+                    .find_by_library_paginated_for_user_with_access(
                         target_lib,
                         Some(user_id),
                         binding.limit,
                         offset,
                         binding.sort.as_deref(),
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
 
                 let count = items.len() as u32;
                 let has_more = (offset as u64 + count as u64) < total;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
 
                 let next_cursor = if has_more {
                     Some((offset + count).to_string())
@@ -847,10 +1051,10 @@ impl WidgetResolver {
                     let item = self.media_repo.get_by_id(*id).await?;
                     if let Some(i) = item {
                         if self
-                            .is_item_matching_filters(
+                            .is_item_matching_filters_with_access(
                                 &i,
                                 binding.filters.as_ref(),
-                                unlocked_ids,
+                                access,
                                 effective_library_id,
                                 user_id,
                                 None,
@@ -866,10 +1070,10 @@ impl WidgetResolver {
                     }
                 } else {
                     self.media_repo
-                        .find_spotlight_candidate_for_user(
+                        .find_spotlight_candidate_for_user_with_access(
                             effective_library_id,
                             Some(user_id),
-                            unlocked_ids,
+                            access,
                             binding.filters.as_ref(),
                         )
                         .await?
@@ -887,7 +1091,8 @@ impl WidgetResolver {
                     } else {
                         (None, false)
                     };
-                    let card = to_card_view_model_with_favorite(&item, playback.as_ref(), is_fav);
+                    let card =
+                        to_card_view_model_with_access(&item, playback.as_ref(), is_fav, unlocked);
                     Ok((vec![card], None, None))
                 } else {
                     Ok((Vec::new(), None, None))
@@ -896,10 +1101,10 @@ impl WidgetResolver {
             QueryMacro::ItemDetails { item_id } => {
                 if let Some(item) = self.media_repo.get_by_id(*item_id).await? {
                     if self
-                        .is_item_matching_filters(
+                        .is_item_matching_filters_with_access(
                             &item,
                             binding.filters.as_ref(),
-                            unlocked_ids,
+                            access,
                             effective_library_id,
                             user_id,
                             None,
@@ -912,8 +1117,12 @@ impl WidgetResolver {
                             .is_favorite(user_id, *item_id)
                             .await
                             .unwrap_or(false);
-                        let card =
-                            to_card_view_model_with_favorite(&item, playback.as_ref(), is_fav);
+                        let card = to_card_view_model_with_access(
+                            &item,
+                            playback.as_ref(),
+                            is_fav,
+                            unlocked,
+                        );
                         Ok((vec![card], None, None))
                     } else {
                         Ok((Vec::new(), None, None))
@@ -935,16 +1144,16 @@ impl WidgetResolver {
 
                 let (visible_pairs, _locked_count) = self
                     .playlist_repo
-                    .get_playlist_items_with_privacy(playlist_id, unlocked_ids)
+                    .get_playlist_items_with_access(playlist_id, access)
                     .await?;
 
                 let mut filtered_items = Vec::with_capacity(visible_pairs.len());
                 for (_added_at, item) in visible_pairs {
                     if self
-                        .is_item_matching_filters(
+                        .is_item_matching_filters_with_access(
                             &item,
                             binding.filters.as_ref(),
-                            unlocked_ids,
+                            access,
                             effective_library_id,
                             user_id,
                             None,
@@ -963,7 +1172,9 @@ impl WidgetResolver {
                     .collect();
 
                 let count = page_items.len() as u32;
-                let cards = self.hydrate_items_to_cards(page_items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(page_items, user_id, unlocked)
+                    .await;
                 let next_cursor = if (offset as u64 + count as u64) < total {
                     Some((offset + count).to_string())
                 } else {
@@ -975,20 +1186,22 @@ impl WidgetResolver {
             QueryMacro::CustomQuery => {
                 let (items, total) = self
                     .media_repo
-                    .find_custom_paginated(
+                    .find_custom_paginated_with_access(
                         effective_library_id,
                         user_id,
                         binding.limit,
                         offset,
                         binding.sort.as_deref(),
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
 
                 let count = items.len() as u32;
                 let has_more = (offset as u64 + count as u64) < total;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
                 let next_cursor = if has_more {
                     Some((offset + count).to_string())
                 } else {
@@ -1000,21 +1213,23 @@ impl WidgetResolver {
             QueryMacro::Favorites => {
                 let (fav_pairs, total, _locked) = self
                     .favorites_repo
-                    .list_favorites(
+                    .list_favorites_with_access(
                         user_id,
                         effective_library_id,
                         None,
                         binding.limit,
                         offset,
                         binding.sort.as_deref(),
-                        unlocked_ids,
+                        access,
                         binding.filters.as_ref(),
                     )
                     .await?;
                 let items: Vec<MediaItem> = fav_pairs.into_iter().map(|(_, item)| item).collect();
                 let count = items.len() as u32;
                 let has_more = (offset as u64 + count as u64) < total;
-                let cards = self.hydrate_items_to_cards(items, user_id).await;
+                let cards = self
+                    .hydrate_items_to_cards_with_access(items, user_id, unlocked)
+                    .await;
                 let next_cursor = if has_more {
                     Some((offset + count).to_string())
                 } else {
@@ -1025,11 +1240,13 @@ impl WidgetResolver {
         }
     }
 
-    /// Hydrates a slice of `MediaItem`s by batch-fetching playback and favorite states.
-    async fn hydrate_items_to_cards(
+    /// Hydrates a slice of `MediaItem`s by batch-fetching playback and favorite states
+    /// and decorating unlocked private artwork URLs.
+    async fn hydrate_items_to_cards_with_access(
         &self,
         items: Vec<kadr_core::models::MediaItem>,
         user_id: &str,
+        unlocked: &UnlockedLibraries,
     ) -> Vec<CardViewModel> {
         let item_ids: Vec<i64> = items.iter().filter_map(|i| i.id).collect();
         let states = self
@@ -1048,7 +1265,7 @@ impl WidgetResolver {
             .map(|item| {
                 let playback = item.id.and_then(|id| states.get(&id));
                 let is_fav = item.id.is_some_and(|id| favorited_ids.contains(&id));
-                to_card_view_model_with_favorite(item, playback, is_fav)
+                to_card_view_model_with_access(item, playback, is_fav, unlocked)
             })
             .collect()
     }
@@ -1070,12 +1287,27 @@ impl WidgetResolver {
         user_id: &str,
         unlocked_ids: &[String],
     ) -> Result<Option<ItemDetailsPayload>> {
+        let access = LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec());
+        let unlocked = UnlockedLibraries::new(unlocked_ids.iter().cloned().collect());
+        self.resolve_item_details_with_access(item_id, user_id, &access, &unlocked)
+            .await
+    }
+
+    /// Resolves comprehensive single item details enforcing `LibraryAccessEnvelope`
+    /// and decorating unlocked private artwork URLs via `UnlockedLibraries`.
+    pub async fn resolve_item_details_with_access(
+        &self,
+        item_id: i64,
+        user_id: &str,
+        access: &LibraryAccessEnvelope,
+        unlocked: &UnlockedLibraries,
+    ) -> Result<Option<ItemDetailsPayload>> {
         let item = match self.media_repo.get_by_id(item_id).await? {
             Some(i) => i,
             None => return Ok(None),
         };
 
-        if !self.is_item_visible(&item, unlocked_ids).await {
+        if !self.is_item_visible_with_access(&item, access).await {
             return Ok(None);
         }
 
@@ -1085,7 +1317,7 @@ impl WidgetResolver {
             .is_favorite(user_id, item_id)
             .await
             .unwrap_or(false);
-        let card = to_card_view_model_with_favorite(&item, playback.as_ref(), is_fav);
+        let card = to_card_view_model_with_access(&item, playback.as_ref(), is_fav, unlocked);
 
         let overview = item.metadata.overview.clone();
         let genres = item.metadata.genres.clone();
@@ -1105,8 +1337,13 @@ impl WidgetResolver {
         });
 
         let episodes = if item.item_type == MediaType::Show {
-            let episode_items = self.media_repo.find_episodes_by_series(&item.title).await?;
-            let ep_cards = self.hydrate_items_to_cards(episode_items, user_id).await;
+            let episode_items = self
+                .media_repo
+                .find_episodes_by_series_with_access(&item.title, access)
+                .await?;
+            let ep_cards = self
+                .hydrate_items_to_cards_with_access(episode_items, user_id, unlocked)
+                .await;
             Some(ep_cards)
         } else {
             None

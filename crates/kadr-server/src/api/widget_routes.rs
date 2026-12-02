@@ -5,16 +5,49 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use kadr_core::ast::{CardViewModel, ScreenId, WidgetQueryBinding};
+use kadr_core::ast::{CardViewModel, QueryMacro, ScreenId, WidgetQueryBinding};
 use kadr_core::filter_ast::CatalogFacets;
 use serde::{Deserialize, Serialize};
 
-use crate::api::screen_routes::{parse_requested_target_device, resolve_canonical_screen_id};
+use crate::api::access_guard::LibraryDenial;
+use crate::api::screen_routes::{
+    ensure_screen_access_for_user, parse_requested_target_device, resolve_canonical_screen_id,
+};
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::layout::LayoutRegistry;
 use crate::resolver::WidgetResolver;
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
+
+fn ensure_binding_library_access(
+    auth_user: &AuthUser,
+    binding: &WidgetQueryBinding,
+    default_library_id: Option<&str>,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if let Some(lid) = default_library_id {
+        if !auth_user.can_access_library(lid) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+    if let Some(ref filters) = binding.filters {
+        if let Some(lid) = filters
+            .library_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !auth_user.can_access_library(lid) {
+                return Err(LibraryDenial::Forbidden.into_api_error());
+            }
+        }
+    }
+    if let QueryMacro::LibraryItems { ref library_id } = binding.macro_type {
+        if !auth_user.can_access_library(library_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+    Ok(())
+}
 
 fn default_widget_limit() -> u32 {
     20
@@ -59,7 +92,11 @@ pub async fn get_widget_data(
     let (target_device, explicit_device) =
         parse_requested_target_device(query.target_device.as_deref(), &headers)?;
 
+    let access = auth_user.access_envelope(&unlocked);
+
     let (widget, target_screen_id) = if let Some(ref screen_id_str) = query.screen_id {
+        ensure_screen_access_for_user(screen_id_str, &auth_user, &registry, &resolver, &lib_repo)
+            .await?;
         let canonical_id = resolve_canonical_screen_id(screen_id_str, &registry, &lib_repo)
             .await
             .ok_or_else(|| {
@@ -82,24 +119,44 @@ pub async fn get_widget_data(
     } else {
         let mut found = None;
         let mut found_sid = None;
+        let mut disallowed_match = None;
+
         for (sid, _) in registry.list_screens() {
-            if let Some(screen) =
-                registry.resolve_scoped_screen(&sid, Some(&auth_user.id), target_device)
-            {
-                if let Some(w) = screen.widgets.into_iter().find(|w| w.id() == widget_id) {
+            let sid_lib = resolver
+                .resolve_library_id_for_screen_with_registry_for_user(&sid, &registry, &access)
+                .await;
+            let sid_allowed = sid_lib
+                .as_deref()
+                .is_none_or(|lid| auth_user.can_access_library(lid));
+
+            let candidate_widget = registry
+                .resolve_scoped_screen(&sid, Some(&auth_user.id), target_device)
+                .and_then(|screen| screen.widgets.into_iter().find(|w| w.id() == widget_id))
+                .or_else(|| {
+                    registry
+                        .get_screen(&sid)
+                        .and_then(|screen| screen.widgets.into_iter().find(|w| w.id() == widget_id))
+                });
+
+            if let Some(w) = candidate_widget {
+                if sid_allowed {
                     found = Some(w);
                     found_sid = Some(sid);
                     break;
+                } else if disallowed_match.is_none() {
+                    disallowed_match = Some((w, sid));
                 }
             }
         }
+
         if found.is_none() {
-            for (sid, _) in registry.list_screens() {
-                if let Some(screen) = registry.get_screen(&sid) {
-                    if let Some(w) = screen.widgets.into_iter().find(|w| w.id() == widget_id) {
-                        found = Some(w);
-                        found_sid = Some(sid);
-                        break;
+            if let Some((w, sid)) = disallowed_match {
+                found = Some(w);
+                found_sid = Some(sid);
+            } else if let Some(lib_prefix) = widget_id.strip_suffix("_grid") {
+                if let Ok(Some(lib)) = lib_repo.get_by_id(lib_prefix).await {
+                    if !auth_user.can_access_library(&lib.id) {
+                        return Err(LibraryDenial::Forbidden.into_api_error());
                     }
                 }
             }
@@ -129,19 +186,21 @@ pub async fn get_widget_data(
 
     let default_library_id = if let Some(ref sid) = target_screen_id {
         resolver
-            .resolve_library_id_for_screen_with_registry(sid, &registry)
+            .resolve_library_id_for_screen_with_registry_for_user(sid, &registry, &access)
             .await
     } else {
         None
     };
 
-    let unlocked_ids = unlocked.to_vec();
+    ensure_binding_library_access(&auth_user, &query_binding, default_library_id.as_deref())?;
+
     let (items, next_cursor, total_count) = resolver
-        .resolve_widget_data_with_library(
+        .resolve_widget_data_with_access(
             &query_binding,
             &auth_user.id,
             query.offset,
-            &unlocked_ids,
+            &access,
+            &unlocked,
             default_library_id.as_deref(),
         )
         .await
@@ -187,19 +246,24 @@ pub struct CatalogFacetsQuery {
 /// Handler for `GET /api/v1/catalog/facets`.
 /// Returns distinct metadata and technical facets across visible libraries.
 pub async fn get_catalog_facets(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     unlocked: UnlockedLibraries,
     Query(query): Query<CatalogFacetsQuery>,
     Extension(media_repo): Extension<MediaItemRepository>,
 ) -> Result<Json<CatalogFacets>, (StatusCode, Json<serde_json::Value>)> {
-    let unlocked_ids = unlocked.to_vec();
     let library_id = query
         .library_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if let Some(lid) = library_id {
+        if !auth_user.can_access_library(lid) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+    let access = auth_user.access_envelope(&unlocked);
     let facets = media_repo
-        .get_catalog_facets(library_id, &unlocked_ids)
+        .get_catalog_facets_with_access(library_id, &access)
         .await
         .map_err(|err| {
             tracing::error!("Failed to load catalog facets: {err}");
@@ -234,6 +298,7 @@ pub async fn preview_widget(
     unlocked: UnlockedLibraries,
     Extension(registry): Extension<LayoutRegistry>,
     Extension(resolver): Extension<Arc<WidgetResolver>>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Json(payload): Json<WidgetPreviewRequest>,
 ) -> Result<Json<WidgetPreviewResponse>, (StatusCode, Json<serde_json::Value>)> {
     if let Some(tree) = payload
@@ -253,6 +318,7 @@ pub async fn preview_widget(
     let mut binding = payload.binding;
     binding.limit = payload.limit.unwrap_or(10).clamp(1, 24);
 
+    let access = auth_user.access_envelope(&unlocked);
     let default_library_id = match payload
         .screen_id
         .as_deref()
@@ -260,22 +326,26 @@ pub async fn preview_widget(
         .filter(|s| !s.is_empty())
     {
         Some(sid_str) => {
+            ensure_screen_access_for_user(sid_str, &auth_user, &registry, &resolver, &lib_repo)
+                .await?;
             let sid: ScreenId = sid_str.parse().unwrap();
             resolver
-                .resolve_library_id_for_screen_with_registry(&sid, &registry)
+                .resolve_library_id_for_screen_with_registry_for_user(&sid, &registry, &access)
                 .await
         }
         None => None,
     };
 
-    let unlocked_ids = unlocked.to_vec();
+    ensure_binding_library_access(&auth_user, &binding, default_library_id.as_deref())?;
+
     let started = std::time::Instant::now();
     let (items, _next_cursor, total_opt) = resolver
-        .resolve_widget_data_with_library(
+        .resolve_widget_data_with_access(
             &binding,
             &auth_user.id,
             0,
-            &unlocked_ids,
+            &access,
+            &unlocked,
             default_library_id.as_deref(),
         )
         .await
