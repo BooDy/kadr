@@ -976,3 +976,322 @@ async fn test_pinless_standard_login_does_not_reset_admin_pin_rate_limiter() {
     let locked_json: Value = serde_json::from_slice(&locked_bytes).unwrap();
     assert_eq!(locked_json["code"], "RATE_LIMITED");
 }
+
+#[tokio::test]
+async fn test_admin_user_library_rbac_endpoints_live_session_and_library_prune() {
+    let h = setup_harness().await;
+
+    for (id, name) in [
+        ("lib-kids", "Kids Cartoons"),
+        ("lib-movies", "Movies"),
+        ("lib-temp", "Temporary Library"),
+    ] {
+        h.lib_repo
+            .insert(&Library {
+                id: id.to_string(),
+                name: name.to_string(),
+                path: PathBuf::from(format!("/{id}")),
+                paths: vec![PathBuf::from(format!("/{id}"))],
+                media_type: MediaType::Movie,
+                is_private: false,
+                pin_hash: None,
+                created_at: 1_700_000_000,
+            })
+            .await
+            .unwrap();
+    }
+
+    // 1. POST /api/v1/users with Standard + Selected + allowed_library_ids returns 201 AdminUserView
+    let (status, kids_created) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/users",
+        Some(&h.admin_token),
+        Some(json!({
+            "username": "Kids",
+            "role": "standard",
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-temp", "lib-kids", "lib-kids"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {kids_created}");
+    let kids_id = kids_created["id"].as_str().unwrap().to_string();
+    assert_eq!(kids_created["library_access_mode"], "selected");
+    assert_eq!(
+        kids_created["allowed_library_ids"],
+        json!(["lib-kids", "lib-temp"])
+    );
+    assert!(kids_created["created_at"].as_i64().is_some());
+
+    // Log in as Kids -> AuthResponse.user includes library_access_mode and sorted allowed_library_ids
+    let (status, kids_login) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/auth/pin",
+        None,
+        Some(json!({ "user_id": kids_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {kids_login}");
+    let kids_token = kids_login["token"].as_str().unwrap().to_string();
+    assert_eq!(kids_login["user"]["library_access_mode"], "selected");
+    assert_eq!(
+        kids_login["user"]["allowed_library_ids"],
+        json!(["lib-kids", "lib-temp"])
+    );
+
+    // 2. GET /api/v1/users requires Admin (401 unauth, 403 Standard, 200 AdminUserView[] for Admin)
+    let (status, _) = send_json(&h.app, "GET", "/api/v1/users", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_json(&h.app, "GET", "/api/v1/users", Some(&kids_token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, admin_users) =
+        send_json(&h.app, "GET", "/api/v1/users", Some(&h.admin_token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {admin_users}");
+    let users_arr = admin_users.as_array().unwrap();
+    assert_eq!(users_arr.len(), 2);
+
+    let admin_view = users_arr.iter().find(|u| u["id"] == h.admin_id).unwrap();
+    assert_eq!(admin_view["library_access_mode"], "all");
+    assert_eq!(admin_view["allowed_library_ids"], json!([]));
+    assert!(admin_view["created_at"].as_i64().is_some());
+
+    let kids_view = users_arr.iter().find(|u| u["id"] == kids_id).unwrap();
+    assert_eq!(kids_view["library_access_mode"], "selected");
+    assert_eq!(
+        kids_view["allowed_library_ids"],
+        json!(["lib-kids", "lib-temp"])
+    );
+
+    // Public GET /api/v1/users/profiles omits library_access_mode and allowed_library_ids
+    let (status, public_profiles) =
+        send_json(&h.app, "GET", "/api/v1/users/profiles", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    for card in public_profiles.as_array().unwrap() {
+        assert!(card.get("library_access_mode").is_none());
+        assert!(card.get("allowed_library_ids").is_none());
+    }
+
+    // 3. Error codes: ADMIN_CANNOT_BE_RESTRICTED and UNKNOWN_LIBRARY on POST and PATCH
+    let (status, err) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/users",
+        Some(&h.admin_token),
+        Some(json!({
+            "username": "RestrictedAdmin",
+            "pin": "1234",
+            "role": "admin",
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-kids"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err}");
+    assert_eq!(err["code"], "ADMIN_CANNOT_BE_RESTRICTED");
+
+    let (status, err) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/users",
+        Some(&h.admin_token),
+        Some(json!({
+            "username": "BadLibUser",
+            "role": "standard",
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-does-not-exist"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err}");
+    assert_eq!(err["code"], "UNKNOWN_LIBRARY");
+
+    let (status, err) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{}", h.admin_id),
+        Some(&h.admin_token),
+        Some(json!({
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-kids"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err}");
+    assert_eq!(err["code"], "ADMIN_CANNOT_BE_RESTRICTED");
+
+    let (status, err) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{}", h.admin_id),
+        Some(&h.admin_token),
+        Some(json!({ "allowed_library_ids": ["lib-kids"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err}");
+    assert_eq!(err["code"], "ADMIN_CANNOT_BE_RESTRICTED");
+
+    let (status, err) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{kids_id}"),
+        Some(&h.admin_token),
+        Some(json!({ "allowed_library_ids": ["lib-missing"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err}");
+    assert_eq!(err["code"], "UNKNOWN_LIBRARY");
+
+    // 4. Omitting library_access_mode while passing allowed_library_ids defaults to Selected on POST & PATCH
+    let (status, teen_created) = send_json(
+        &h.app,
+        "POST",
+        "/api/v1/users",
+        Some(&h.admin_token),
+        Some(json!({
+            "username": "Teen",
+            "role": "standard",
+            "allowed_library_ids": ["lib-movies"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {teen_created}");
+    let teen_id = teen_created["id"].as_str().unwrap().to_string();
+    assert_eq!(teen_created["library_access_mode"], "selected");
+    assert_eq!(teen_created["allowed_library_ids"], json!(["lib-movies"]));
+
+    let (status, teen_all) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{teen_id}"),
+        Some(&h.admin_token),
+        Some(json!({ "library_access_mode": "all" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(teen_all["profile"]["library_access_mode"], "all");
+    assert_eq!(teen_all["profile"]["allowed_library_ids"], json!([]));
+
+    let (status, teen_reselected) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{teen_id}"),
+        Some(&h.admin_token),
+        Some(json!({ "allowed_library_ids": ["lib-kids"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        teen_reselected["profile"]["library_access_mode"],
+        "selected"
+    );
+    assert_eq!(
+        teen_reselected["profile"]["allowed_library_ids"],
+        json!(["lib-kids"])
+    );
+
+    // 5. GET /api/v1/auth/me reflects Kids's Selected allowlist and updates live after Admin PATCH
+    //    WITHOUT invalidating Kids's existing JWT!
+    let (status, me_before) =
+        send_json(&h.app, "GET", "/api/v1/auth/me", Some(&kids_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me_before["library_access_mode"], "selected");
+    assert_eq!(
+        me_before["allowed_library_ids"],
+        json!(["lib-kids", "lib-temp"])
+    );
+
+    let (status, patched_kids) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{kids_id}"),
+        Some(&h.admin_token),
+        Some(json!({
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-movies", "lib-kids", "lib-temp"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {patched_kids}");
+    assert_eq!(
+        patched_kids["profile"]["allowed_library_ids"],
+        json!(["lib-kids", "lib-movies", "lib-temp"])
+    );
+
+    let (status, me_after) =
+        send_json(&h.app, "GET", "/api/v1/auth/me", Some(&kids_token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {me_after}");
+    assert_eq!(me_after["library_access_mode"], "selected");
+    assert_eq!(
+        me_after["allowed_library_ids"],
+        json!(["lib-kids", "lib-movies", "lib-temp"])
+    );
+
+    // 6. DELETE /api/v1/libraries/{id} prunes deleted library from SQLite and live tracker
+    let outer_tracker =
+        kadr_server::auth::UserAuthTracker::seeded(&h.user_repo.list_all().await.unwrap());
+    let seeded_app = h.app.clone().layer(axum::Extension(outer_tracker.clone()));
+    let jwt = JwtService::new("super-secret-key-that-is-at-least-32-bytes-long", 3600);
+    let kids_claims = jwt.verify_token(&kids_token).unwrap();
+    assert_eq!(
+        outer_tracker
+            .validate_or_hydrate(&kids_claims, None)
+            .await
+            .unwrap()
+            .sorted_allowed_library_ids(),
+        vec!["lib-kids", "lib-movies", "lib-temp"]
+    );
+
+    let (status, _) = send_json(
+        &seeded_app,
+        "DELETE",
+        "/api/v1/libraries/lib-temp",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        outer_tracker
+            .validate_or_hydrate(&kids_claims, None)
+            .await
+            .unwrap()
+            .sorted_allowed_library_ids(),
+        vec!["lib-kids", "lib-movies"]
+    );
+
+    let (status, me_after_del) = send_json(
+        &seeded_app,
+        "GET",
+        "/api/v1/auth/me",
+        Some(&kids_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        me_after_del["allowed_library_ids"],
+        json!(["lib-kids", "lib-movies"])
+    );
+
+    // 7. Lifting Kids back to "all" keeps JWT valid and omits empty allowed_library_ids on AuthUserSummary
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/v1/users/{kids_id}"),
+        Some(&h.admin_token),
+        Some(json!({ "library_access_mode": "all" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, me_all) =
+        send_json(&h.app, "GET", "/api/v1/auth/me", Some(&kids_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me_all["library_access_mode"], "all");
+    assert!(me_all.get("allowed_library_ids").is_none());
+}

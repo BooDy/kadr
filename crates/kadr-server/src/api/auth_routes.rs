@@ -7,7 +7,7 @@ use axum::{
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
-use kadr_core::models::{User, UserRole};
+use kadr_core::models::{LibraryAccessMode, User, UserRole};
 use kadr_storage::repos::UserRepository;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -74,17 +74,61 @@ pub struct AuthUserSummary {
     pub has_pin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_color: Option<String>,
+    pub library_access_mode: LibraryAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_library_ids: Vec<String>,
 }
 
-impl From<&User> for AuthUserSummary {
-    fn from(u: &User) -> Self {
+impl AuthUserSummary {
+    pub fn from_user(u: &User) -> Self {
+        let (library_access_mode, allowed_library_ids) = if u.role == UserRole::Standard
+            && u.library_access_mode == LibraryAccessMode::Selected
+        {
+            let mut ids: Vec<String> = u
+                .allowed_library_ids
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            ids.sort();
+            ids.dedup();
+            (LibraryAccessMode::Selected, ids)
+        } else {
+            (LibraryAccessMode::All, Vec::new())
+        };
         Self {
             id: u.id.clone(),
             username: u.username.clone(),
             role: u.role,
             has_pin: u.has_pin(),
             avatar_color: u.avatar_color.clone(),
+            library_access_mode,
+            allowed_library_ids,
         }
+    }
+
+    pub fn from_auth_user(auth_user: &AuthUser) -> Self {
+        let library_access_mode = if auth_user.role == UserRole::Admin {
+            LibraryAccessMode::All
+        } else {
+            auth_user.library_access_mode
+        };
+        Self {
+            id: auth_user.id.clone(),
+            username: auth_user.username.clone(),
+            role: auth_user.role,
+            has_pin: true,
+            avatar_color: None,
+            library_access_mode,
+            allowed_library_ids: auth_user.sorted_allowed_library_ids(),
+        }
+    }
+}
+
+impl From<&User> for AuthUserSummary {
+    fn from(u: &User) -> Self {
+        Self::from_user(u)
     }
 }
 
@@ -249,12 +293,5 @@ pub async fn get_current_user(
         }
     }
 
-    Json(AuthUserSummary {
-        id: auth_user.id,
-        username: auth_user.username,
-        role: auth_user.role,
-        has_pin: true,
-        avatar_color: None,
-    })
-    .into_response()
+    Json(AuthUserSummary::from_auth_user(&auth_user)).into_response()
 }

@@ -876,3 +876,281 @@ async fn test_user_auth_tracker_upsert_is_monotonic_and_does_not_unrevoke_delete
         serde_json::from_slice(&to_bytes(res_pinned.into_body(), 2048).await.unwrap()).unwrap();
     assert_eq!(pinned_err["code"], "SESSION_SUPERSEDED");
 }
+
+#[tokio::test]
+async fn test_tracker_hydrates_library_rbac_updates_live_and_prunes_deleted_library() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+        Extension, Json, Router,
+    };
+    use kadr_core::models::{Library, LibraryAccessMode, MediaType, User, UserRole};
+    use kadr_server::auth::{AuthUser, JwtService, UserAuthTracker};
+    use kadr_storage::pool::{create_in_memory_pool, initialize_database};
+    use kadr_storage::repos::{LibraryRepository, UserRepository};
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    let pool = create_in_memory_pool().unwrap();
+    initialize_database(&pool).await.unwrap();
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let user_repo = UserRepository::new(pool.clone());
+
+    for id in ["lib-kids", "lib-family", "lib-old"] {
+        lib_repo
+            .insert(&Library {
+                id: id.to_string(),
+                name: id.to_string(),
+                path: PathBuf::from(format!("/{id}")),
+                paths: vec![PathBuf::from(format!("/{id}"))],
+                media_type: MediaType::Movie,
+                is_private: false,
+                pin_hash: None,
+                created_at: 1_700_000_000,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut kids = User {
+        id: "u-kids".to_string(),
+        username: "Kids".to_string(),
+        pin_hash: String::new(),
+        role: UserRole::Standard,
+        created_at: 1_700_000_000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-kids".to_string(), "lib-old".to_string()],
+    };
+    user_repo.create_strict(&kids).await.unwrap();
+
+    let jwt = JwtService::new("secret-key-at-least-32-bytes-long!!", 3600);
+    let kids_token = jwt.generate_token(&kids).unwrap();
+    let tracker = UserAuthTracker::new();
+
+    let inspect_handler = |u: AuthUser| async move {
+        Json(serde_json::json!({
+            "mode": u.library_access_mode,
+            "allowed": u.sorted_allowed_library_ids(),
+            "can_kids": u.can_access_library("lib-kids"),
+            "can_family": u.can_access_library("lib-family"),
+            "can_old": u.can_access_library("lib-old"),
+        }))
+    };
+
+    let app_with_db = Router::new()
+        .route("/inspect", get(inspect_handler))
+        .layer(Extension(jwt.clone()))
+        .layer(Extension(tracker.clone()))
+        .layer(Extension(user_repo));
+
+    // 1. First request lazily hydrates Selected + allowed_library_ids into UserAuthTracker
+    let res1 = app_with_db
+        .oneshot(
+            Request::builder()
+                .uri("/inspect")
+                .header("authorization", format!("Bearer {kids_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    let body1: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res1.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(body1["mode"], "selected");
+    assert_eq!(body1["allowed"], serde_json::json!(["lib-kids", "lib-old"]));
+    assert_eq!(body1["can_kids"], true);
+    assert_eq!(body1["can_family"], false);
+    assert_eq!(body1["can_old"], true);
+
+    // 2. Subsequent requests serve directly from in-memory tracker with ZERO DB queries
+    //    (app_cached does not even mount UserRepository)
+    let app_cached = Router::new()
+        .route("/inspect", get(inspect_handler))
+        .layer(Extension(jwt.clone()))
+        .layer(Extension(tracker.clone()));
+
+    let res2 = app_cached
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/inspect")
+                .header("authorization", format!("Bearer {kids_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+    let body2: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res2.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(body2["mode"], "selected");
+    assert_eq!(body2["allowed"], serde_json::json!(["lib-kids", "lib-old"]));
+
+    // 3. tracker.upsert(&updated_user) updates allowed_library_ids live while keeping token_version == 0
+    kids.allowed_library_ids = vec![
+        "lib-family".to_string(),
+        "lib-kids".to_string(),
+        "lib-old".to_string(),
+    ];
+    assert!(tracker.upsert(&kids));
+
+    let res3 = app_cached
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/inspect")
+                .header("authorization", format!("Bearer {kids_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res3.status(), StatusCode::OK);
+    let body3: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res3.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(
+        body3["allowed"],
+        serde_json::json!(["lib-family", "lib-kids", "lib-old"])
+    );
+    assert_eq!(body3["can_family"], true);
+
+    // 4. tracker.prune_deleted_library("lib-old") immediately drops "lib-old" from Selected snapshots
+    tracker.prune_deleted_library("lib-old");
+
+    let res4 = app_cached
+        .oneshot(
+            Request::builder()
+                .uri("/inspect")
+                .header("authorization", format!("Bearer {kids_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res4.status(), StatusCode::OK);
+    let body4: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res4.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(
+        body4["allowed"],
+        serde_json::json!(["lib-family", "lib-kids"])
+    );
+    assert_eq!(body4["can_old"], false);
+}
+
+#[tokio::test]
+async fn test_auth_user_envelope_and_access_guard_precedence() {
+    use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use kadr_core::models::{Library, LibraryAccessMode, MediaType, User, UserRole};
+    use kadr_server::api::access_guard::{
+        check_optional_user_asset_access, check_user_library_access, LibraryDenial,
+    };
+    use kadr_server::api::UnlockedLibraries;
+    use kadr_server::auth::AuthUser;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let kids_user = User {
+        id: "u-kids".to_string(),
+        username: "Kids".to_string(),
+        pin_hash: String::new(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-b".to_string(), "lib-a".to_string()],
+    };
+    let auth_kids = AuthUser::from_user(&kids_user);
+    assert_eq!(auth_kids.library_access_mode, LibraryAccessMode::Selected);
+    assert_eq!(
+        auth_kids.sorted_allowed_library_ids(),
+        vec!["lib-a", "lib-b"]
+    );
+    assert!(auth_kids.can_access_library("lib-a"));
+    assert!(!auth_kids.can_access_library("lib-secret"));
+
+    let unlocked = UnlockedLibraries::new(HashSet::from([
+        "lib-a".to_string(),
+        "lib-secret".to_string(),
+    ]));
+    let env = auth_kids.access_envelope(&unlocked);
+    assert_eq!(
+        env.allowed_library_ids,
+        Some(vec!["lib-a".to_string(), "lib-b".to_string()])
+    );
+    assert!(env.is_library_visible("lib-a", true));
+    assert!(!env.is_library_visible("lib-b", true));
+    assert!(!env.is_library_visible("lib-secret", true));
+
+    let unrestricted = AuthUser::unrestricted("u-admin", "Admin", UserRole::Admin);
+    assert_eq!(unrestricted.library_access_mode, LibraryAccessMode::All);
+    assert!(unrestricted.allowed_library_ids.is_none());
+    assert!(unrestricted
+        .access_envelope(&unlocked)
+        .allowed_library_ids
+        .is_none());
+
+    let lib_a_priv = Library {
+        id: "lib-a".to_string(),
+        name: "Allowed Private".to_string(),
+        path: PathBuf::from("/a"),
+        paths: vec![PathBuf::from("/a")],
+        media_type: MediaType::Movie,
+        is_private: true,
+        pin_hash: Some("hash".to_string()),
+        created_at: 0,
+    };
+    let lib_secret_priv = Library {
+        id: "lib-secret".to_string(),
+        name: "Disallowed Private".to_string(),
+        path: PathBuf::from("/s"),
+        paths: vec![PathBuf::from("/s")],
+        media_type: MediaType::Movie,
+        is_private: true,
+        pin_hash: Some("hash".to_string()),
+        created_at: 0,
+    };
+
+    let empty_unlocked = UnlockedLibraries::default();
+    assert_eq!(
+        check_user_library_access(&auth_kids, &lib_a_priv, &empty_unlocked),
+        Err(LibraryDenial::Locked)
+    );
+    assert_eq!(
+        check_user_library_access(&auth_kids, &lib_a_priv, &unlocked),
+        Ok(())
+    );
+    // Disallowed private library returns Forbidden (NOT Locked) even when unlocked header has token
+    assert_eq!(
+        check_user_library_access(&auth_kids, &lib_secret_priv, &unlocked),
+        Err(LibraryDenial::Forbidden)
+    );
+    assert_eq!(
+        check_optional_user_asset_access(Some(&auth_kids), &lib_secret_priv, &unlocked),
+        Err(LibraryDenial::Forbidden)
+    );
+    assert_eq!(
+        check_optional_user_asset_access(None, &lib_secret_priv, &empty_unlocked),
+        Err(LibraryDenial::Locked)
+    );
+    assert_eq!(
+        check_optional_user_asset_access(None, &lib_secret_priv, &unlocked),
+        Ok(())
+    );
+
+    let forbidden_res = LibraryDenial::Forbidden.into_response();
+    assert_eq!(forbidden_res.status(), StatusCode::FORBIDDEN);
+    let forbidden_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(forbidden_res.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(forbidden_json["code"], "LIBRARY_FORBIDDEN");
+
+    let locked_res = LibraryDenial::Locked.into_response();
+    assert_eq!(locked_res.status(), StatusCode::FORBIDDEN);
+    let locked_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(locked_res.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(locked_json["code"], "LIBRARY_LOCKED");
+}

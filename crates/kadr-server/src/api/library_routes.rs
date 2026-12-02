@@ -539,12 +539,16 @@ pub async fn delete_library(
     Extension(event_bus): Extension<Arc<EventBus>>,
     Extension(layout_registry): Extension<Arc<LayoutRegistry>>,
     Extension(config): Extension<Arc<tokio::sync::RwLock<AppConfig>>>,
+    tracker: Option<Extension<crate::auth::UserAuthTracker>>,
     layout_override_repo: Option<Extension<LayoutOverrideRepository>>,
     watcher_registry: Option<Extension<LibraryWatcherRegistry>>,
 ) -> Result<StatusCode, StatusCode> {
     let old_lib = lib_repo.get_by_id(&id).await.unwrap_or(None);
     match lib_repo.delete(&id).await {
         Ok(true) => {
+            if let Some(Extension(ref tracker)) = tracker {
+                tracker.prune_deleted_library(&id);
+            }
             if let Some(Extension(ref registry)) = watcher_registry {
                 registry.remove(&id).await;
             }

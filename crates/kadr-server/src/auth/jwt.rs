@@ -5,9 +5,13 @@ use axum::{
     Json,
 };
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
-use kadr_core::models::{AuthClaims, User, UserRole};
+use kadr_core::models::{AuthClaims, LibraryAccessEnvelope, LibraryAccessMode, User, UserRole};
 use serde::Deserialize;
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::api::unlock_token::UnlockedLibraries;
 
 #[derive(Clone)]
 pub struct JwtService {
@@ -59,6 +63,78 @@ pub struct AuthUser {
     pub id: String,
     pub username: String,
     pub role: UserRole,
+    pub library_access_mode: LibraryAccessMode,
+    pub allowed_library_ids: Option<Arc<HashSet<String>>>,
+}
+
+impl AuthUser {
+    pub fn unrestricted(
+        id: impl Into<String>,
+        username: impl Into<String>,
+        role: UserRole,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            username: username.into(),
+            role,
+            library_access_mode: LibraryAccessMode::All,
+            allowed_library_ids: None,
+        }
+    }
+
+    pub fn from_user(user: &User) -> Self {
+        if user.role == UserRole::Standard
+            && user.library_access_mode == LibraryAccessMode::Selected
+        {
+            Self {
+                id: user.id.clone(),
+                username: user.username.clone(),
+                role: user.role,
+                library_access_mode: LibraryAccessMode::Selected,
+                allowed_library_ids: Some(Arc::new(
+                    user.allowed_library_ids.iter().cloned().collect(),
+                )),
+            }
+        } else {
+            Self::unrestricted(user.id.clone(), user.username.clone(), user.role)
+        }
+    }
+
+    pub fn can_access_library(&self, library_id: &str) -> bool {
+        if self.role == UserRole::Admin || self.library_access_mode == LibraryAccessMode::All {
+            return true;
+        }
+        match &self.allowed_library_ids {
+            Some(allowed) => allowed.contains(library_id),
+            None => false,
+        }
+    }
+
+    pub fn sorted_allowed_library_ids(&self) -> Vec<String> {
+        if self.role == UserRole::Admin || self.library_access_mode == LibraryAccessMode::All {
+            return Vec::new();
+        }
+        match &self.allowed_library_ids {
+            Some(allowed) => {
+                let mut ids: Vec<String> = allowed.iter().cloned().collect();
+                ids.sort();
+                ids
+            }
+            None => Vec::new(),
+        }
+    }
+
+    pub fn access_envelope(&self, unlocked: &UnlockedLibraries) -> LibraryAccessEnvelope {
+        let unlocked_private_ids = unlocked.to_vec();
+        if self.role == UserRole::Admin || self.library_access_mode == LibraryAccessMode::All {
+            LibraryAccessEnvelope::unrestricted(unlocked_private_ids)
+        } else {
+            LibraryAccessEnvelope {
+                unlocked_private_ids,
+                allowed_library_ids: Some(self.sorted_allowed_library_ids()),
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,11 +224,11 @@ where
                     .into_response()),
             }
         } else {
-            Ok(AuthUser {
-                id: claims.sub,
-                username: claims.username,
-                role: claims.role,
-            })
+            Ok(AuthUser::unrestricted(
+                claims.sub,
+                claims.username,
+                claims.role,
+            ))
         }
     }
 }

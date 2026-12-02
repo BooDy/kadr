@@ -95,6 +95,18 @@ fn normalize_patch_avatar_color(
     }
 }
 
+fn normalize_library_ids(ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ProfileCard {
     pub id: String,
@@ -117,6 +129,44 @@ impl From<&User> for ProfileCard {
     }
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct AdminUserView {
+    pub id: String,
+    pub username: String,
+    pub role: UserRole,
+    pub has_pin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    pub library_access_mode: LibraryAccessMode,
+    pub allowed_library_ids: Vec<String>,
+    pub created_at: i64,
+}
+
+impl From<&User> for AdminUserView {
+    fn from(u: &User) -> Self {
+        let (library_access_mode, allowed_library_ids) = if u.role == UserRole::Standard
+            && u.library_access_mode == LibraryAccessMode::Selected
+        {
+            (
+                LibraryAccessMode::Selected,
+                normalize_library_ids(&u.allowed_library_ids),
+            )
+        } else {
+            (LibraryAccessMode::All, Vec::new())
+        };
+        Self {
+            id: u.id.clone(),
+            username: u.username.clone(),
+            role: u.role,
+            has_pin: u.has_pin(),
+            avatar_color: u.avatar_color.clone(),
+            library_access_mode,
+            allowed_library_ids,
+            created_at: u.created_at,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct CreateUserRequest {
     pub username: String,
@@ -125,6 +175,10 @@ pub struct CreateUserRequest {
     pub role: UserRole,
     #[serde(default)]
     pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub library_access_mode: Option<LibraryAccessMode>,
+    #[serde(default)]
+    pub allowed_library_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -160,11 +214,15 @@ pub struct AdminUpdateUserRequest {
     pub pin: Option<String>,
     #[serde(default)]
     pub clear_pin: bool,
+    #[serde(default)]
+    pub library_access_mode: Option<LibraryAccessMode>,
+    #[serde(default)]
+    pub allowed_library_ids: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
 pub struct AdminUpdateUserResponse {
-    pub profile: ProfileCard,
+    pub profile: AdminUserView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +240,26 @@ pub async fn list_profiles(Extension(user_repo): Extension<UserRepository>) -> i
             "Failed to list profiles",
             "INTERNAL_ERROR",
         ),
+    }
+}
+
+pub async fn list_users_for_admin(
+    _admin: RequireAdmin,
+    Extension(user_repo): Extension<UserRepository>,
+) -> Response {
+    match user_repo.list_all().await {
+        Ok(users) => {
+            let views: Vec<AdminUserView> = users.iter().map(AdminUserView::from).collect();
+            Json(views).into_response()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to list users for admin");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to list users",
+                "INTERNAL_ERROR",
+            )
+        }
     }
 }
 
@@ -205,6 +283,23 @@ pub async fn create_user(
         },
     };
 
+    let normalized_allowed = payload
+        .allowed_library_ids
+        .as_deref()
+        .map(normalize_library_ids)
+        .unwrap_or_default();
+
+    if payload.role == UserRole::Admin
+        && (payload.library_access_mode == Some(LibraryAccessMode::Selected)
+            || !normalized_allowed.is_empty())
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "Administrator profiles always have access to all libraries",
+            "ADMIN_CANNOT_BE_RESTRICTED",
+        );
+    }
+
     let pin_hash = match payload.pin.as_deref() {
         None | Some("") => {
             if payload.role == UserRole::Admin {
@@ -222,6 +317,21 @@ pub async fn create_user(
         },
     };
 
+    let (library_access_mode, allowed_library_ids) = if payload.role == UserRole::Admin {
+        (LibraryAccessMode::All, Vec::new())
+    } else {
+        let mode = match payload.library_access_mode {
+            Some(m) => m,
+            None if payload.allowed_library_ids.is_some() => LibraryAccessMode::Selected,
+            None => LibraryAccessMode::All,
+        };
+        if mode == LibraryAccessMode::Selected {
+            (LibraryAccessMode::Selected, normalized_allowed)
+        } else {
+            (LibraryAccessMode::All, Vec::new())
+        }
+    };
+
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|dur| dur.as_secs() as i64)
@@ -234,8 +344,8 @@ pub async fn create_user(
         created_at: now,
         avatar_color,
         token_version: 0,
-        library_access_mode: LibraryAccessMode::All,
-        allowed_library_ids: Vec::new(),
+        library_access_mode,
+        allowed_library_ids,
     };
 
     match user_repo.create_strict(&new_user).await {
@@ -243,7 +353,7 @@ pub async fn create_user(
             if let Some(Extension(ref tracker)) = tracker {
                 tracker.register_created(&new_user);
             }
-            (StatusCode::CREATED, Json(ProfileCard::from(&new_user))).into_response()
+            (StatusCode::CREATED, Json(AdminUserView::from(&new_user))).into_response()
         }
         Err(e) => map_user_mutation_error(e),
     }
@@ -440,12 +550,21 @@ pub async fn update_user_by_admin(
         None
     };
 
+    let effective_library_access_mode = match payload.library_access_mode {
+        Some(mode) => Some(mode),
+        None if payload.allowed_library_ids.is_some() && payload.role != Some(UserRole::Admin) => {
+            Some(LibraryAccessMode::Selected)
+        }
+        None => None,
+    };
+
     let patch = UserUpdatePatch {
         username,
         role: payload.role,
         pin_hash,
         avatar_color,
-        ..Default::default()
+        library_access_mode: effective_library_access_mode,
+        allowed_library_ids: payload.allowed_library_ids,
     };
 
     match user_repo.update_profile(&id, patch).await {
@@ -471,7 +590,7 @@ pub async fn update_user_by_admin(
             (
                 StatusCode::OK,
                 Json(AdminUpdateUserResponse {
-                    profile: ProfileCard::from(&outcome.user),
+                    profile: AdminUserView::from(&outcome.user),
                     token,
                     user,
                 }),
