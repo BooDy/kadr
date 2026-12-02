@@ -552,7 +552,9 @@ describe('FolderBrowser Component', () => {
     render(<FolderBrowser libraryId={mockLibraryId} onPlayItem={mockOnPlayItem} />);
 
     const img = await screen.findByRole('img', { name: 'Arrival' });
-    expect(batchSpy).toHaveBeenCalledWith([501]);
+    await waitFor(() => {
+      expect(batchSpy).toHaveBeenCalledWith([501]);
+    });
 
     // Simulate initial broken image -> fallback icon
     fireEvent.error(img);

@@ -773,6 +773,58 @@ describe('AdminDashboard Component', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit kids' }));
     expect(screen.getByText('0 of 1 selected')).toBeInTheDocument();
   });
+
+  it('preserves restricted user library count and grants when api.getLibraries rejects transiently', async () => {
+    const restrictedUsers: User[] = [
+      {
+        id: 'u1',
+        username: 'admin',
+        role: 'admin',
+        has_pin: true,
+        library_access_mode: 'all',
+        allowed_library_ids: [],
+      },
+      {
+        id: 'u2',
+        username: 'kids',
+        role: 'standard',
+        has_pin: false,
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids'],
+      },
+    ];
+    vi.spyOn(api, 'getLibraries').mockRejectedValueOnce(new Error('HTTP 503: Service Unavailable'));
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValueOnce(restrictedUsers);
+    const updateUserSpy = vi.spyOn(api, 'updateUser').mockResolvedValueOnce({
+      profile: {
+        ...restrictedUsers[1],
+        username: 'KidsUpdated',
+      },
+    });
+
+    render(<AdminDashboard initialTab="users" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'kids' })).toBeInTheDocument();
+      expect(screen.getByText('1 Library')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('No Libraries')).not.toBeInTheDocument();
+
+    // Edit user's name while libraries failed to load -> must NOT wipe allowed_library_ids
+    fireEvent.click(screen.getByRole('button', { name: 'Edit kids' }));
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Profile Name/i), {
+      target: { value: 'KidsUpdated' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(updateUserSpy).toHaveBeenCalledTimes(1);
+      expect(updateUserSpy).toHaveBeenCalledWith('u2', { username: 'KidsUpdated' });
+      expect(screen.getByRole('heading', { name: 'KidsUpdated' })).toBeInTheDocument();
+      expect(screen.getByText('1 Library')).toBeInTheDocument();
+    });
+  });
 });
 
 

@@ -531,7 +531,7 @@ All protected user/admin endpoints require an `Authorization: Bearer <token>` he
 - `DELETE /api/v1/subtitles/:subtitle_id` — Delete subtitle track and purge cache.
 
 ### Real-Time Events & Telemetry
-- `GET /api/v1/events` — Public Server-Sent Events (SSE) stream (`library:updated`, `layout:changed`, `session:synced`, `subtitle:downloaded`, `plugin:error`, `playlist:updated`, `favorite:updated`, `system:telemetry`).
+- `GET /api/v1/events` — Server-Sent Events (SSE) stream (`Option<AuthUser>` via `Authorization: Bearer <jwt>` or `?token=<jwt>`; fails closed with `401 Unauthorized` on invalid/expired/revoked credentials, and when authenticated filters `library:updated`, `layout:changed`, `subtitle:downloaded`, `session:synced`, `favorite:updated`, and private `playlist:updated` by user & library RBAC while restricting `system:telemetry`, `playback:error`, and `plugin:error` to admins).
 - `GET /api/v1/system/telemetry` — Admin-only instantaneous metrics snapshot (`active_sessions_count`, `rss_memory_bytes`, `db_size_bytes`, `wal_size_bytes`, `timestamp`).
 
 ---

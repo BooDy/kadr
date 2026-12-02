@@ -527,3 +527,140 @@ async fn test_hls_stream_segment_locked_library_without_token() {
     let resp_unlocked = app.oneshot(req_unlocked).await.unwrap();
     assert_eq!(resp_unlocked.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_hls_master_playlist_bearer_precedence_and_empty_query_params() {
+    let (app, state) = test_helpers::create_test_app().await;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let video_file = temp_dir.path().join("private_precedence.mp4");
+    tokio::fs::write(&video_file, b"private-video-bytes")
+        .await
+        .unwrap();
+
+    let (lib, item) =
+        test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, true, video_file).await;
+    let item_id = item.id.unwrap();
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let session_path = temp_dir.path().join(&session_id);
+    tokio::fs::create_dir_all(&session_path).await.unwrap();
+
+    let playlist_file = session_path.join("playlist.m3u8");
+    tokio::fs::write(
+        &playlist_file,
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nsegment_0000.ts\n#EXT-X-ENDLIST\n",
+    )
+    .await
+    .unwrap();
+    let segment_bytes = b"\x47ts-segment-bytes";
+    tokio::fs::write(session_path.join("segment_0000.ts"), segment_bytes)
+        .await
+        .unwrap();
+
+    state
+        .hls_manager
+        .register_test_session(&session_id, item_id, session_path, false)
+        .await;
+
+    let unlock_svc =
+        kadr_server::api::unlock_token::UnlockTokenService::new(&state.jwt_secret, 3600);
+    let (unlock_tok, _) = unlock_svc.generate_token(&lib.id).unwrap();
+
+    // Case 1: Leading-whitespace Authorization Bearer + empty `?token=` + valid query `unlocked`
+    let req_empty_tok = Request::builder()
+        .uri(format!(
+            "/api/v1/media/{item_id}/hls/master.m3u8?token=&unlocked={}",
+            urlencoding::encode(&unlock_tok)
+        ))
+        .header(
+            header::AUTHORIZATION,
+            format!("   Bearer   {}  ", state.auth_token),
+        )
+        .method("GET")
+        .body(Body::empty())
+        .unwrap();
+    let resp1 = app.clone().oneshot(req_empty_tok).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1 = String::from_utf8_lossy(&resp1.into_body().collect().await.unwrap().to_bytes())
+        .into_owned();
+    let seg_line1 = body1
+        .lines()
+        .find(|l| l.contains("segment_0000.ts"))
+        .expect("segment line 1");
+    assert!(
+        seg_line1.contains(&format!("token={}", urlencoding::encode(&state.auth_token))),
+        "Expected Bearer token on segment URL, got: {seg_line1}"
+    );
+    assert!(
+        !seg_line1.contains("token=&"),
+        "Must not forward empty token= parameter: {seg_line1}"
+    );
+
+    // Fetch rewritten segment URL without headers -> 200 OK
+    let seg_resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(seg_line1)
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seg_resp1.status(), StatusCode::OK);
+
+    // Case 2: `Authorization: Bearer <valid>` + `?token=stale` + `X-Kadr-Unlocked: <valid>` + `?unlocked=` (empty)
+    let req_stale_and_empty_unlock = Request::builder()
+        .uri(format!(
+            "/api/v1/media/{item_id}/hls/master.m3u8?token=stale.invalid.jwt&unlocked="
+        ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
+        .header("X-Kadr-Unlocked", &unlock_tok)
+        .method("GET")
+        .body(Body::empty())
+        .unwrap();
+    let resp2 = app
+        .clone()
+        .oneshot(req_stale_and_empty_unlock)
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2 = String::from_utf8_lossy(&resp2.into_body().collect().await.unwrap().to_bytes())
+        .into_owned();
+    let seg_line2 = body2
+        .lines()
+        .find(|l| l.contains("segment_0000.ts"))
+        .expect("segment line 2");
+    assert!(
+        seg_line2.contains(&format!("token={}", urlencoding::encode(&state.auth_token))),
+        "Bearer header must win over stale ?token= in rewritten URL: {seg_line2}"
+    );
+    assert!(
+        !seg_line2.contains("stale.invalid.jwt"),
+        "Stale ?token= must be dropped when Authorization Bearer is present: {seg_line2}"
+    );
+    assert!(
+        seg_line2.contains(&format!("unlocked={}", urlencoding::encode(&unlock_tok))),
+        "Valid X-Kadr-Unlocked token must replace empty ?unlocked=: {seg_line2}"
+    );
+
+    // Fetch rewritten segment URL without headers -> 200 OK (proves neither stale token nor empty unlocked broke segment fetch!)
+    let seg_resp2 = app
+        .oneshot(
+            Request::builder()
+                .uri(seg_line2)
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seg_resp2.status(), StatusCode::OK);
+    let seg_body2 = seg_resp2.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(seg_body2.as_ref(), segment_bytes);
+}

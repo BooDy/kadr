@@ -153,7 +153,11 @@ export const TelemetryDashboard: FC = () => {
     if (typeof EventSource === 'undefined') {
       return;
     }
-    const es = new EventSource('/api/v1/events');
+    const token = typeof api.getToken === 'function' ? api.getToken() : null;
+    const eventsUrl = token
+      ? `/api/v1/events?token=${encodeURIComponent(token)}`
+      : '/api/v1/events';
+    const es = new EventSource(eventsUrl);
 
     es.onopen = () => {
       setConnectionStatus('Connected');

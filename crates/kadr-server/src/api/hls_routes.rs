@@ -373,33 +373,48 @@ pub async fn master_playlist(
         }
     };
 
-    let mut forwarded_auth_query: Vec<String> = raw_query
-        .as_deref()
-        .unwrap_or_default()
-        .split('&')
-        .filter(|p| {
-            p.starts_with("token=") || p.starts_with("unlocked=") || p.starts_with("unlock_token=")
-        })
-        .map(str::to_string)
-        .collect();
+    let has_non_empty_rhs = |rhs: &str| -> bool {
+        let plus_normalized = rhs.replace('+', " ");
+        match urlencoding::decode(&plus_normalized) {
+            Ok(decoded) => !decoded.trim().is_empty(),
+            Err(_) => !rhs.trim().is_empty(),
+        }
+    };
 
-    if !forwarded_auth_query.iter().any(|p| p.starts_with("token=")) {
-        if let Some(bearer_token) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
+    let mut forwarded_auth_query: Vec<String> = Vec::new();
+
+    if let Some(bearer_token) = headers.get_all(header::AUTHORIZATION).iter().find_map(|v| {
+        let header_str = v.to_str().ok()?;
+        header_str
+            .trim()
+            .strip_prefix("Bearer ")
             .map(str::trim)
             .filter(|t| !t.is_empty())
-        {
-            forwarded_auth_query.push(format!("token={}", urlencoding::encode(bearer_token)));
+    }) {
+        forwarded_auth_query.push(format!("token={}", urlencoding::encode(bearer_token)));
+    } else if let Some(raw_q) = raw_query.as_deref() {
+        for pair in raw_q.split('&') {
+            if pair.strip_prefix("token=").is_some_and(&has_non_empty_rhs) {
+                forwarded_auth_query.push(pair.to_string());
+            }
         }
     }
 
-    if library.is_private
-        && !forwarded_auth_query
-            .iter()
-            .any(|p| p.starts_with("unlocked=") || p.starts_with("unlock_token="))
-    {
+    let mut has_non_empty_unlock_query = false;
+    if let Some(raw_q) = raw_query.as_deref() {
+        for pair in raw_q.split('&') {
+            if pair
+                .strip_prefix("unlocked=")
+                .or_else(|| pair.strip_prefix("unlock_token="))
+                .is_some_and(&has_non_empty_rhs)
+            {
+                has_non_empty_unlock_query = true;
+                forwarded_auth_query.push(pair.to_string());
+            }
+        }
+    }
+
+    if !has_non_empty_unlock_query {
         if let Some(raw_unlock) = unlocked.raw_token_for(&library.id) {
             forwarded_auth_query.push(format!("unlocked={}", urlencoding::encode(raw_unlock)));
         }

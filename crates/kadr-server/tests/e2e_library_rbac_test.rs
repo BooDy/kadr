@@ -1425,6 +1425,176 @@ async fn test_sse_events_filter_disallowed_libraries_and_admin_only_events() {
         admin_text.contains("\"library_id\":\"lib-adult\""),
         "Expected Admin to receive lib-adult event, got: {admin_text}"
     );
+
+    // Seed a private playlist owned by u-family and a canonical custom screen bound to lib-adult
+    let playlist_repo = PlaylistRepository::new(env.pool.clone());
+    let family_private_pl_id = "pl-family-private".to_string();
+    playlist_repo
+        .create_playlist(
+            &family_private_pl_id,
+            "u-family",
+            "Family Private Queue",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let mut custom_adult_screen = default_library_layout("lib-adult", "Adult Custom Screen");
+    custom_adult_screen.id = ScreenId::Custom("adult-custom-slug".to_string());
+    let (st_reg_custom, _) = send_req(
+        &env.app,
+        "PUT",
+        "/api/v1/screens/adult-custom-slug",
+        Some(&env.admin_token),
+        None,
+        Some(serde_json::to_value(&custom_adult_screen).unwrap()),
+    )
+    .await;
+    assert_eq!(st_reg_custom, StatusCode::OK);
+
+    // Open a fresh Kids SSE stream after registering the custom screen so we test clean ordering
+    let kids_sse_resp2 = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/events?token={}", env.kids_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kids_sse_resp2.status(), StatusCode::OK);
+    let mut kids_stream2 = kids_sse_resp2.into_body().into_data_stream();
+
+    // Publish a gauntlet of cross-user and disallowed-library events that MUST be suppressed for Kids:
+    // 1) Disallowed library LayoutChanged (direct ID, library name, and registry-resolved slug)
+    env.event_bus.publish(SystemEvent::LayoutChanged {
+        screen_id: "lib-adult".to_string(),
+        user_id: None,
+        target_device: None,
+        timestamp: 1_700_010_101,
+    });
+    env.event_bus.publish(SystemEvent::LayoutChanged {
+        screen_id: "Adult Cinema".to_string(),
+        user_id: None,
+        target_device: None,
+        timestamp: 1_700_010_102,
+    });
+    env.event_bus.publish(SystemEvent::LayoutChanged {
+        screen_id: "adult-custom-slug".to_string(),
+        user_id: None,
+        target_device: None,
+        timestamp: 1_700_010_103,
+    });
+    // 2) Another user's personal LayoutChanged override on an otherwise-accessible screen ("home")
+    env.event_bus.publish(SystemEvent::LayoutChanged {
+        screen_id: "home".to_string(),
+        user_id: Some("u-family".to_string()),
+        target_device: None,
+        timestamp: 1_700_010_104,
+    });
+    // 3) SubtitleDownloaded for disallowed adult_item_id and for a missing item_id (fail-closed)
+    env.event_bus.publish(SystemEvent::SubtitleDownloaded {
+        item_id: env.adult_item_id,
+        subtitle_id: 901,
+        language: "eng".to_string(),
+        timestamp: 1_700_010_105,
+    });
+    env.event_bus.publish(SystemEvent::SubtitleDownloaded {
+        item_id: 999_999,
+        subtitle_id: 902,
+        language: "eng".to_string(),
+        timestamp: 1_700_010_106,
+    });
+    // 4) Another user's SessionSynced, FavoriteUpdated, and private PlaylistUpdated
+    env.event_bus.publish(SystemEvent::SessionSynced {
+        session_id: "sess-family".to_string(),
+        item_id: env.kids_item_id,
+        user_id: "u-family".to_string(),
+        position_seconds: 1200,
+        timestamp: 1_700_010_107,
+    });
+    env.event_bus.publish(SystemEvent::FavoriteUpdated {
+        user_id: "u-family".to_string(),
+        item_id: env.kids_item_id,
+        is_favorite: true,
+        timestamp: 1_700_010_108,
+    });
+    env.event_bus.publish(SystemEvent::PlaylistUpdated {
+        playlist_id: family_private_pl_id.clone(),
+        user_id: "u-family".to_string(),
+        action: "items_changed".to_string(),
+        timestamp: 1_700_010_109,
+    });
+
+    // Now publish Kids's OWN / allowed events in deterministic order:
+    env.event_bus.publish(SystemEvent::LayoutChanged {
+        screen_id: "lib-kids".to_string(),
+        user_id: Some("u-kids".to_string()),
+        target_device: None,
+        timestamp: 1_700_010_201,
+    });
+    env.event_bus.publish(SystemEvent::SubtitleDownloaded {
+        item_id: env.kids_item_id,
+        subtitle_id: 910,
+        language: "ara".to_string(),
+        timestamp: 1_700_010_202,
+    });
+    env.event_bus.publish(SystemEvent::SessionSynced {
+        session_id: "sess-kids".to_string(),
+        item_id: env.kids_item_id,
+        user_id: "u-kids".to_string(),
+        position_seconds: 345,
+        timestamp: 1_700_010_203,
+    });
+    env.event_bus.publish(SystemEvent::FavoriteUpdated {
+        user_id: "u-kids".to_string(),
+        item_id: env.kids_item_id,
+        is_favorite: true,
+        timestamp: 1_700_010_204,
+    });
+    env.event_bus.publish(SystemEvent::PlaylistUpdated {
+        playlist_id: env.kids_playlist_id.clone(),
+        user_id: "u-kids".to_string(),
+        action: "updated".to_string(),
+        timestamp: 1_700_010_205,
+    });
+    env.event_bus.publish(SystemEvent::PlaylistUpdated {
+        playlist_id: env.shared_playlist_id.clone(),
+        user_id: "u-admin".to_string(),
+        action: "items_changed".to_string(),
+        timestamp: 1_700_010_206,
+    });
+
+    let mut received_frames = Vec::new();
+    for idx in 0..6 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), kids_stream2.next())
+            .await
+            .unwrap_or_else(|_| panic!("timeout waiting for Kids allowed SSE frame {idx}"))
+            .expect("kids_stream2 ended prematurely")
+            .expect("kids_stream2 chunk error");
+        received_frames.push(String::from_utf8_lossy(&frame).into_owned());
+    }
+
+    let combined = received_frames.join("\n");
+    assert!(!combined.contains("lib-adult"));
+    assert!(!combined.contains("Adult Cinema"));
+    assert!(!combined.contains("adult-custom-slug"));
+    assert!(!combined.contains("u-family"));
+    assert!(!combined.contains("sess-family"));
+    assert!(!combined.contains(&family_private_pl_id));
+    assert!(!combined.contains("\"subtitle_id\":901"));
+    assert!(!combined.contains("\"subtitle_id\":902"));
+
+    assert!(received_frames[0].contains("\"screen_id\":\"lib-kids\""));
+    assert!(received_frames[1].contains("\"subtitle_id\":910"));
+    assert!(received_frames[2].contains("\"session_id\":\"sess-kids\""));
+    assert!(received_frames[3].contains("event: favorite:updated"));
+    assert!(received_frames[3].contains("\"user_id\":\"u-kids\""));
+    assert!(received_frames[4].contains(&env.kids_playlist_id));
+    assert!(received_frames[5].contains(&env.shared_playlist_id));
 }
 
 #[tokio::test]

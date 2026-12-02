@@ -82,6 +82,7 @@ describe('TelemetryDashboard Component', () => {
   });
 
   afterEach(() => {
+    api.setToken(null);
     (globalThis as unknown as { EventSource: unknown }).EventSource = originalEventSource;
   });
 
@@ -150,6 +151,21 @@ describe('TelemetryDashboard Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/reconnecting/i)).toBeDefined();
+    });
+  });
+
+  it('appends encoded ?token= query param to EventSource URL when a session token is stored', async () => {
+    api.setToken('admin.jwt+token/123');
+
+    render(<TelemetryDashboard />);
+
+    expect(MockEventSource.instances.length).toBe(1);
+    expect(MockEventSource.instances[0].url).toBe(
+      `/api/v1/events?token=${encodeURIComponent('admin.jwt+token/123')}`
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/connected/i)).toBeDefined();
     });
   });
 

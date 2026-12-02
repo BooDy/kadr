@@ -61,7 +61,7 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
 interface LibraryAccessFieldsetProps {
   idPrefix: string;
   role: UserRole;
-  libraries: Library[];
+  libraries?: Library[];
   accessMode: LibraryAccessMode;
   allowedIds: string[];
   onAccessModeChange: (mode: LibraryAccessMode) => void;
@@ -77,8 +77,12 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
   onAccessModeChange,
   onAllowedIdsChange,
 }) => {
-  const libraryIdSet = new Set(libraries.map((lib) => lib.id));
-  const selectedIds = normalizeLibraryIds(allowedIds).filter((id) => libraryIdSet.has(id));
+  const librariesLoaded = libraries !== undefined;
+  const resolvedLibraries = libraries ?? [];
+  const libraryIdSet = librariesLoaded
+    ? new Set(resolvedLibraries.map((lib) => lib.id))
+    : null;
+  const selectedIds = filterKnownLibraryIds(allowedIds, libraryIdSet);
   const selectedCount = selectedIds.length;
 
   const toggleLibrary = (libraryId: string, checked: boolean) => {
@@ -135,14 +139,18 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">
-                  {selectedCount} of {libraries.length} selected
+                  {librariesLoaded
+                    ? `${selectedCount} of ${resolvedLibraries.length} selected`
+                    : `${selectedCount} selected`}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={libraries.length === 0}
+                    disabled={!librariesLoaded || resolvedLibraries.length === 0}
                     onClick={() =>
-                      onAllowedIdsChange(normalizeLibraryIds(libraries.map((lib) => lib.id)))
+                      onAllowedIdsChange(
+                        normalizeLibraryIds(resolvedLibraries.map((lib) => lib.id))
+                      )
                     }
                     className="text-accent hover:underline font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight rounded px-1"
                   >
@@ -153,7 +161,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
                   </span>
                   <button
                     type="button"
-                    disabled={selectedCount === 0}
+                    disabled={!librariesLoaded || selectedCount === 0}
                     onClick={() => onAllowedIdsChange([])}
                     className="text-muted hover:text-text-main hover:underline font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight rounded px-1"
                   >
@@ -163,10 +171,14 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
               </div>
 
               <div className="max-h-44 overflow-y-auto space-y-1.5 rounded-xl bg-canvas/60 border border-border-subtle p-2">
-                {libraries.length === 0 ? (
+                {!librariesLoaded ? (
+                  <p className="text-xs text-muted px-2 py-2">
+                    Library list unavailable — existing library grants will be preserved.
+                  </p>
+                ) : resolvedLibraries.length === 0 ? (
                   <p className="text-xs text-muted px-2 py-2">No libraries configured yet.</p>
                 ) : (
-                  libraries.map((lib) => {
+                  resolvedLibraries.map((lib) => {
                     const checkboxId = `${idPrefix}-lib-${lib.id}`;
                     const isChecked = selectedIds.includes(lib.id);
                     return (
@@ -208,7 +220,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
                 )}
               </div>
 
-              {selectedCount === 0 && libraries.length > 0 && (
+              {librariesLoaded && selectedCount === 0 && resolvedLibraries.length > 0 && (
                 <p className="text-xs text-amber-300">
                   No libraries selected — this profile will have an empty catalog until libraries
                   are granted.
@@ -252,7 +264,6 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
   onStatusMessage,
 }) => {
   const baseId = useId();
-  const resolvedLibraries = libraries ?? [];
   const knownLibraryIds =
     libraries !== undefined ? new Set(libraries.map((lib) => lib.id)) : null;
 
@@ -826,7 +837,7 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
               <LibraryAccessFieldset
                 idPrefix={`${baseId}-create`}
                 role={createRole}
-                libraries={resolvedLibraries}
+                libraries={libraries}
                 accessMode={createAccessMode}
                 allowedIds={createAllowedIds}
                 onAccessModeChange={(mode) => {
@@ -1087,7 +1098,7 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
               <LibraryAccessFieldset
                 idPrefix={`${baseId}-edit`}
                 role={editRole}
-                libraries={resolvedLibraries}
+                libraries={libraries}
                 accessMode={editAccessMode}
                 allowedIds={editAllowedIds}
                 onAccessModeChange={(mode) => {

@@ -60,6 +60,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab || 'libraries');
   const [libraries, setLibraries] = useState<Library[]>([]);
+  const [librariesLoaded, setLibrariesLoaded] = useState(false);
   const [config, setConfig] = useState<SystemConfig | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -116,14 +117,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         : [];
     };
 
+    const loadLibraries = async (): Promise<{
+      libs: Library[];
+      loaded: boolean;
+      failed: boolean;
+    }> => {
+      if (typeof api.getLibraries !== 'function') {
+        return { libs: [], loaded: false, failed: false };
+      }
+      try {
+        const maybePromise = api.getLibraries();
+        if (maybePromise === undefined) {
+          return { libs: [], loaded: false, failed: false };
+        }
+        const res = await Promise.resolve(maybePromise);
+        if (Array.isArray(res)) {
+          return { libs: res, loaded: true, failed: false };
+        }
+        return { libs: [], loaded: false, failed: false };
+      } catch {
+        return { libs: [], loaded: false, failed: true };
+      }
+    };
+
     try {
-      const [libs, cfg, userList] = await Promise.all([
-        api.getLibraries().catch(() => []),
+      const [libOutcome, cfg, userList] = await Promise.all([
+        loadLibraries(),
         api.getSystemConfig().catch(() => null),
         loadAdminUsers(),
       ]);
-      setLibraries(libs);
+      setLibraries(libOutcome.libs);
+      setLibrariesLoaded(libOutcome.loaded);
       setUsers(userList);
+      if (libOutcome.failed) {
+        setStatusMessage({
+          type: 'warning',
+          text: 'Failed to load media libraries; existing user library permissions are preserved.',
+        });
+      }
       if (typeof api.getMetadataSettings === 'function') {
         void Promise.resolve(api.getMetadataSettings())
           .then((ms) => {
@@ -708,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {activeTab === 'users' && (
         <UsersPanel
           users={users}
-          libraries={libraries}
+          libraries={librariesLoaded ? libraries : undefined}
           currentUser={currentUser}
           onUsersChanged={setUsers}
           onCurrentUserUpdated={onCurrentUserUpdated}

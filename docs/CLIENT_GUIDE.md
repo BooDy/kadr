@@ -2163,8 +2163,17 @@ For local disk libraries organized in customized directory hierarchies (e.g. `Mo
 
 Clients can subscribe to server notifications over a single persistent SSE stream.
 
-- **Method & Route**: `GET /api/v1/events`
-- **Headers**: `Accept: text/event-stream`
+- **Method & Route**: `GET /api/v1/events` (or `GET /api/v1/events?token=<jwt_token>` for browser `EventSource`)
+- **Headers**: `Accept: text/event-stream` (and optional `Authorization: Bearer <jwt_token>` for native HTTP clients)
+- **Authentication & RBAC (`Option<AuthUser>`)**:
+  - **Recommended (Authenticated)**: Supply the active session JWT via `?token=<jwt_token>` (browser `EventSource`) or `Authorization: Bearer <jwt_token>`. When credentials are supplied, invalid, expired, superseded, or revoked tokens **fail closed with `401 Unauthorized`** (never silently downgrading to anonymous), and events are filtered per user and library RBAC:
+    - `library:updated` is delivered only when `user.can_access_library(library_id)`.
+    - `layout:changed` omits personal overrides belonging to other non-admin users and omits library screens outside the user's permitted libraries.
+    - `subtitle:downloaded` for restricted (`"selected"`) standard profiles is delivered only when the item belongs to an allowed library.
+    - `session:synced` and `favorite:updated` are delivered only to the matching `user_id` (or `admin`).
+    - `playlist:updated` is delivered to the playlist owner, `admin`, or other users only when the playlist is `is_public: true`.
+    - `system:telemetry`, `playback:error`, and `plugin:error` are restricted to `admin` sessions.
+  - **Unauthenticated Compatibility**: Omitting both `Authorization` and `?token=` remains supported for legacy/Smart TV listeners that do not attach credentials.
 - **Heartbeat**: The server emits an empty comment / `: ping` every **15 seconds** to prevent intermediate router or reverse-proxy timeouts.
 
 #### Event Stream Format
@@ -2227,7 +2236,7 @@ data: {"type":"plugin:error","payload":{"plugin_id":"iptv","message":"Plugin una
 ```
 
 - `action` is one of `"created"`, `"updated"`, `"deleted"`, or `"items_changed"`.
-- **Intentional Metadata Omission**: Because `GET /api/v1/events` is an unauthenticated broadcast stream shared by all connected clients, `playlist:updated` intentionally omits playlist names, descriptions, media item IDs, item titles, and poster URLs. Clients receive only the opaque `playlist_id` invalidation signal and re-fetch `GET /api/v1/playlists` or `GET /api/v1/playlists/{id}` using their authenticated `Authorization` and `X-Kadr-Unlocked` / `X-Library-Unlock-Token` headers.
+- **Intentional Metadata Omission**: Even though authenticated `/api/v1/events?token=<jwt>` connections enforce per-user and library-RBAC filtering (and unauthenticated connections remain supported for legacy compatibility), `playlist:updated` intentionally omits playlist names, descriptions, media item IDs, item titles, and poster URLs. Clients receive only the opaque `playlist_id` invalidation signal and re-fetch `GET /api/v1/playlists` or `GET /api/v1/playlists/{id}` using their authenticated `Authorization` and `X-Kadr-Unlocked` / `X-Library-Unlock-Token` headers.
 
 #### `plugin:error` Payload
 
