@@ -23,6 +23,7 @@ use tower::ServiceExt;
 
 struct ArtworkTestContext {
     app: axum::Router,
+    valid_token: String,
     valid_item_id: i64,
     missing_artwork_item_id: i64,
     not_on_disk_item_id: i64,
@@ -167,6 +168,20 @@ async fn setup_test_context() -> ArtworkTestContext {
         .unwrap();
 
     let jwt = JwtService::new("super-secret-key-that-is-at-least-32-bytes-long", 3600);
+    let viewer = kadr_core::models::User {
+        id: "u-artwork-viewer".to_string(),
+        username: "viewer".to_string(),
+        pin_hash: kadr_server::auth::pin::hash_pin("1234").expect("hash pin"),
+        role: kadr_core::models::UserRole::Standard,
+        created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
+    };
+    user_repo.create(&viewer).await.expect("create viewer");
+    let valid_token = jwt.generate_token(&viewer).expect("generate viewer token");
+
     let app = create_router(
         user_repo,
         playback_repo,
@@ -179,6 +194,7 @@ async fn setup_test_context() -> ArtworkTestContext {
 
     ArtworkTestContext {
         app,
+        valid_token,
         valid_item_id,
         missing_artwork_item_id,
         not_on_disk_item_id,
@@ -252,11 +268,12 @@ async fn test_valid_backdrop_streaming() {
 async fn test_artwork_with_query_token_and_auth_header() {
     let ctx = setup_test_context().await;
 
-    // Query token param
+    // Valid signed JWT in ?token= query param -> 200 OK
     let req = Request::builder()
         .uri(format!(
-            "/api/v1/artwork/{}/poster?token=some_jwt_token",
-            ctx.valid_item_id
+            "/api/v1/artwork/{}/poster?token={}",
+            ctx.valid_item_id,
+            urlencoding::encode(&ctx.valid_token)
         ))
         .body(Body::empty())
         .unwrap();
@@ -267,10 +284,10 @@ async fn test_artwork_with_query_token_and_auth_header() {
         .unwrap();
     assert_eq!(body_bytes.as_ref(), &ctx.poster_bytes[..]);
 
-    // Authorization header
+    // Valid signed JWT in Authorization: Bearer header -> 200 OK
     let req = Request::builder()
         .uri(format!("/api/v1/artwork/{}/backdrop", ctx.valid_item_id))
-        .header("authorization", "Bearer some_jwt_token")
+        .header("authorization", format!("Bearer {}", ctx.valid_token))
         .body(Body::empty())
         .unwrap();
     let res = ctx.app.clone().oneshot(req).await.unwrap();
@@ -279,6 +296,33 @@ async fn test_artwork_with_query_token_and_auth_header() {
         .await
         .unwrap();
     assert_eq!(body_bytes.as_ref(), &ctx.backdrop_bytes[..]);
+
+    // Tampered/invalid query token and Authorization headers MUST fail closed with 401 (never downgrade to None)
+    let bad_query_req = Request::builder()
+        .uri(format!(
+            "/api/v1/artwork/{}/poster?token=tampered_jwt_token",
+            ctx.valid_item_id
+        ))
+        .body(Body::empty())
+        .unwrap();
+    let bad_query_res = ctx.app.clone().oneshot(bad_query_req).await.unwrap();
+    assert_eq!(bad_query_res.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_bearer_req = Request::builder()
+        .uri(format!("/api/v1/artwork/{}/backdrop", ctx.valid_item_id))
+        .header("authorization", "Bearer tampered_jwt_token")
+        .body(Body::empty())
+        .unwrap();
+    let bad_bearer_res = ctx.app.clone().oneshot(bad_bearer_req).await.unwrap();
+    assert_eq!(bad_bearer_res.status(), StatusCode::UNAUTHORIZED);
+
+    let malformed_auth_req = Request::builder()
+        .uri(format!("/api/v1/artwork/{}/poster", ctx.valid_item_id))
+        .header("authorization", "Basic dXNlcjpwYXNz")
+        .body(Body::empty())
+        .unwrap();
+    let malformed_auth_res = ctx.app.clone().oneshot(malformed_auth_req).await.unwrap();
+    assert_eq!(malformed_auth_res.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

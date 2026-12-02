@@ -1154,3 +1154,188 @@ async fn test_auth_user_envelope_and_access_guard_precedence() {
         serde_json::from_slice(&to_bytes(locked_res.into_body(), 1024).await.unwrap()).unwrap();
     assert_eq!(locked_json["code"], "LIBRARY_LOCKED");
 }
+
+#[tokio::test]
+async fn test_optional_auth_user_extractor_fails_closed_on_invalid_expired_revoked_and_missing_service(
+) {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+        Extension, Json, Router,
+    };
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use kadr_core::models::{AuthClaims, LibraryAccessMode, User, UserRole};
+    use kadr_server::auth::{AuthUser, JwtService, UserAuthTracker};
+    use tower::ServiceExt;
+
+    let secret = "optional-auth-test-secret-key-at-least-32-bytes!";
+    let jwt = JwtService::new(secret, 3600);
+
+    let kids_v0 = User {
+        id: "u-kids".to_string(),
+        username: "Kids".to_string(),
+        pin_hash: String::new(),
+        role: UserRole::Standard,
+        created_at: 100,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-kids".to_string()],
+    };
+    let valid_token = jwt.generate_token(&kids_v0).unwrap();
+    let expired_token = encode(
+        &Header::default(),
+        &AuthClaims {
+            sub: kids_v0.id.clone(),
+            username: kids_v0.username.clone(),
+            role: kids_v0.role,
+            exp: 10,
+            iat: 0,
+            token_version: 0,
+        },
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .unwrap();
+
+    let tracker = UserAuthTracker::seeded(std::slice::from_ref(&kids_v0));
+    let handler = |auth: Option<AuthUser>| async move {
+        Json(serde_json::json!({
+            "authenticated": auth.is_some(),
+            "user_id": auth.as_ref().map(|u| u.id.as_str()),
+        }))
+    };
+
+    let app = Router::new()
+        .route("/asset", get(handler))
+        .layer(Extension(jwt))
+        .layer(Extension(tracker.clone()));
+
+    // 1. Genuinely unauthenticated requests (no header, empty ?token=, whitespace header) -> Ok(None)
+    for req in [
+        Request::builder()
+            .uri("/asset")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset?unlocked=abc")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset?token=")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", "   ")
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(body["authenticated"], false);
+    }
+
+    // 2. Valid Bearer & ?token= -> Ok(Some(u))
+    for req in [
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", format!("Bearer {valid_token}"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri(format!("/asset?token={valid_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["user_id"], "u-kids");
+    }
+
+    // 3. Malformed header, tampered token, and expired token -> 401 Unauthorized (never Ok(None))
+    for req in [
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", "Basic dXNlcjpwYXNz")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", "Bearer")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", "Bearer tampered.jwt.value")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset?token=tampered.jwt.value")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", format!("Bearer {expired_token}"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri(format!("/asset?token={expired_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 4. Bumped token_version -> stale token fails closed with 401 on BOTH Bearer and ?token=
+    tracker.upsert(&User {
+        token_version: 1,
+        ..kids_v0.clone()
+    });
+    for req in [
+        Request::builder()
+            .uri("/asset")
+            .header("authorization", format!("Bearer {valid_token}"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri(format!("/asset?token={valid_token}"))
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 5. Revoked (deleted) user -> 401
+    tracker.revoke("u-kids");
+    let res_revoked = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/asset?token={valid_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_revoked.status(), StatusCode::UNAUTHORIZED);
+
+    // 6. Missing JwtService extension when credential is supplied -> 500 Internal Server Error
+    let app_no_jwt = Router::new().route("/asset", get(handler));
+    let res_no_jwt = app_no_jwt
+        .oneshot(
+            Request::builder()
+                .uri(format!("/asset?token={valid_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_no_jwt.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}

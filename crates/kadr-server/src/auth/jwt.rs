@@ -145,6 +145,40 @@ struct TokenQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequireAdmin(pub AuthUser);
 
+fn request_supplies_auth_credentials(parts: &Parts) -> bool {
+    let has_auth_header =
+        parts
+            .headers
+            .get_all("authorization")
+            .iter()
+            .any(|val| match val.to_str() {
+                Ok(s) => !s.trim().is_empty(),
+                Err(_) => !val.as_bytes().is_empty(),
+            });
+    if has_auth_header {
+        return true;
+    }
+
+    if let Some(raw_query) = parts.uri.query() {
+        for pair in raw_query.split('&') {
+            if let Some((raw_key, raw_val)) = pair.split_once('=') {
+                let key =
+                    urlencoding::decode(raw_key).unwrap_or(std::borrow::Cow::Borrowed(raw_key));
+                if key == "token" {
+                    let plus_normalized = raw_val.replace('+', " ");
+                    match urlencoding::decode(&plus_normalized) {
+                        Ok(decoded) if !decoded.trim().is_empty() => return true,
+                        Err(_) if !raw_val.trim().is_empty() => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}
+
 impl<S> FromRequestParts<S> for AuthUser
 where
     S: Send + Sync,
@@ -152,26 +186,27 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let token = if let Some(auth_header) = parts.headers.get("authorization") {
-            if let Ok(header_str) = auth_header.to_str() {
-                header_str
-                    .strip_prefix("Bearer ")
-                    .map(|bearer| bearer.trim().to_string())
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-        .or_else(|| {
-            // Check query param (?token=...)
-            if parts.uri.query().is_some() {
-                let parsed: Result<Query<TokenQuery>, _> = Query::try_from_uri(&parts.uri);
-                parsed.ok().and_then(|Query(q)| q.token)
-            } else {
-                None
-            }
-        });
+        let token = parts
+            .headers
+            .get_all("authorization")
+            .iter()
+            .find_map(|auth_header| {
+                let header_str = auth_header.to_str().ok()?;
+                let bearer = header_str.trim().strip_prefix("Bearer ")?.trim();
+                (!bearer.is_empty()).then(|| bearer.to_string())
+            })
+            .or_else(|| {
+                // Check query param (?token=...)
+                if parts.uri.query().is_some() {
+                    let parsed: Result<Query<TokenQuery>, _> = Query::try_from_uri(&parts.uri);
+                    parsed
+                        .ok()
+                        .and_then(|Query(q)| q.token)
+                        .map(|t| t.trim().to_string())
+                } else {
+                    None
+                }
+            });
 
         let token = match token {
             Some(t) if !t.is_empty() => t,
@@ -237,14 +272,18 @@ impl<S> axum::extract::OptionalFromRequestParts<S> for AuthUser
 where
     S: Send + Sync,
 {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &S,
     ) -> Result<Option<Self>, Self::Rejection> {
-        let auth = <AuthUser as FromRequestParts<S>>::from_request_parts(parts, state).await;
-        Ok(auth.ok())
+        if !request_supplies_auth_credentials(parts) {
+            return Ok(None);
+        }
+        <AuthUser as FromRequestParts<S>>::from_request_parts(parts, state)
+            .await
+            .map(Some)
     }
 }
 

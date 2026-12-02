@@ -2409,3 +2409,138 @@ async fn test_part_b_missing_library_row_fails_closed_across_stream_hls_storyboa
         );
     }
 }
+
+#[tokio::test]
+async fn test_part_b_tampered_expired_and_revoked_tokens_fail_closed_with_401_on_optional_auth_routes(
+) {
+    let env = setup_rbac_env().await;
+
+    let optional_auth_uris = vec![
+        format!("/api/v1/artwork/{}/poster", env.adult_item_id),
+        format!("/api/v1/artwork/{}/backdrop", env.adult_item_id),
+        "/api/v1/libraries/lib-adult/image?path=poster_still.jpg".to_string(),
+        "/api/v1/libraries/lib-adult/thumbnail?path=Heat.mp4".to_string(),
+        format!("/api/v1/subtitles/{}/stream.vtt", env.adult_sub_id),
+        "/api/v1/events".to_string(),
+    ];
+
+    // 1. Tampered, expired, & malformed Authorization credentials on non-private lib-adult assets -> 401 (NEVER 200 OK!)
+    let expired_kids_token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &kadr_core::models::AuthClaims {
+            sub: "u-kids".to_string(),
+            username: "Kids".to_string(),
+            role: UserRole::Standard,
+            exp: 10,
+            iat: 0,
+            token_version: 0,
+        },
+        &jsonwebtoken::EncodingKey::from_secret(env.jwt_svc.secret()),
+    )
+    .unwrap();
+
+    for uri in &optional_auth_uris {
+        for (label, bad_tok) in [
+            ("tampered", "tampered.jwt.token"),
+            ("expired", expired_kids_token.as_str()),
+        ] {
+            let (st_bad_bearer, _) =
+                send_req(&env.app, "GET", uri, Some(bad_tok), None, None).await;
+            assert_eq!(
+                st_bad_bearer,
+                StatusCode::UNAUTHORIZED,
+                "{label} Bearer token on {uri} must return 401, not downgrade to None"
+            );
+
+            let sep = if uri.contains('?') { '&' } else { '?' };
+            let bad_query_uri = format!("{uri}{sep}token={}", urlencoding::encode(bad_tok));
+            let (st_bad_query, _) =
+                send_req(&env.app, "GET", &bad_query_uri, None, None, None).await;
+            assert_eq!(
+                st_bad_query,
+                StatusCode::UNAUTHORIZED,
+                "{label} ?token= on {bad_query_uri} must return 401, not downgrade to None"
+            );
+        }
+
+        let malformed_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, "Basic dXNlcjpwYXNz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            malformed_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "Malformed Authorization header on {uri} must return 401"
+        );
+    }
+
+    // 2. While Kids's JWT is valid, disallowed lib-adult optional-auth asset routes return 403 LIBRARY_FORBIDDEN
+    let (st_valid_kids, body_valid_kids) = send_req(
+        &env.app,
+        "GET",
+        &format!("/api/v1/artwork/{}/poster", env.adult_item_id),
+        Some(&env.kids_token),
+        None,
+        None,
+    )
+    .await;
+    assert_library_forbidden(
+        st_valid_kids,
+        &body_valid_kids,
+        "Kids valid JWT adult poster",
+    );
+
+    // 3. Admin resets Kids's PIN via PATCH /api/v1/users/u-kids (bumping token_version -> revoking env.kids_token)
+    let (st_pin_reset, _) = send_req(
+        &env.app,
+        "PATCH",
+        "/api/v1/users/u-kids",
+        Some(&env.admin_token),
+        None,
+        Some(json!({ "pin": "9876" })),
+    )
+    .await;
+    assert_eq!(st_pin_reset, StatusCode::OK);
+
+    // Revoked Kids JWT MUST fail closed with 401 across ALL optional-auth routes (both Bearer and ?token=),
+    // preventing privilege elevation from 403 LIBRARY_FORBIDDEN -> 200 OK upon session revocation!
+    for uri in &optional_auth_uris {
+        let (st_rev_bearer, _) =
+            send_req(&env.app, "GET", uri, Some(&env.kids_token), None, None).await;
+        assert_eq!(
+            st_rev_bearer,
+            StatusCode::UNAUTHORIZED,
+            "Revoked Kids Bearer JWT on {uri} must fail closed with 401"
+        );
+
+        let sep = if uri.contains('?') { '&' } else { '?' };
+        let rev_query_uri = format!("{uri}{sep}token={}", urlencoding::encode(&env.kids_token));
+        let (st_rev_query, _) = send_req(&env.app, "GET", &rev_query_uri, None, None, None).await;
+        assert_eq!(
+            st_rev_query,
+            StatusCode::UNAUTHORIZED,
+            "Revoked Kids ?token= JWT on {rev_query_uri} must fail closed with 401"
+        );
+    }
+
+    // Meanwhile genuinely unauthenticated Smart TV requests (no Authorization header and no ?token=) still get 200 OK!
+    let (st_smart_tv, _, poster_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/artwork/{}/poster", env.kids_item_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_smart_tv, StatusCode::OK);
+    assert_eq!(poster_bytes, b"kids-poster-jpeg");
+}
