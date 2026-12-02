@@ -5,7 +5,8 @@ use kadr_core::ast::WidgetFilterConfig;
 use kadr_core::filter_ast::CatalogFacets;
 use kadr_core::models::{
     has_real_poster, has_real_poster_metadata, is_thumbnail_poster_path, AudioStreamInfo,
-    AutoEnrichmentPatch, MediaItem, MediaMetadata, MediaType, MetadataUpdate, TechnicalInfo,
+    AutoEnrichmentPatch, LibraryAccessEnvelope, MediaItem, MediaMetadata, MediaType,
+    MetadataUpdate, TechnicalInfo,
 };
 use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet};
@@ -1084,6 +1085,22 @@ impl MediaItemRepository {
             .await
     }
 
+    pub async fn find_recently_added_paginated_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
+        self.widget_queries()
+            .find_recently_added_paginated_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
+            )
+            .await
+    }
+
     pub async fn find_top_rated(
         &self,
         limit: u32,
@@ -1124,6 +1141,22 @@ impl MediaItemRepository {
                 offset,
                 unlocked_ids,
                 filters,
+            )
+            .await
+    }
+
+    pub async fn find_top_rated_paginated_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
+        self.widget_queries()
+            .find_top_rated_paginated_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
             )
             .await
     }
@@ -1177,6 +1210,24 @@ impl MediaItemRepository {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_genre_paginated_for_user_with_access(
+        &self,
+        genre: &str,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
+        self.widget_queries()
+            .find_by_genre_paginated_for_user_with_access(
+                genre, library_id, user_id, limit, offset, access, filters,
+            )
+            .await
+    }
+
     pub async fn find_by_library_paginated(
         &self,
         library_id: &str,
@@ -1211,6 +1262,24 @@ impl MediaItemRepository {
                 sort_by,
                 unlocked_ids,
                 filters,
+            )
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_library_paginated_for_user_with_access(
+        &self,
+        library_id: &str,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        sort_by: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
+        self.widget_queries()
+            .find_by_library_paginated_for_user_with_access(
+                library_id, user_id, limit, offset, sort_by, access, filters,
             )
             .await
     }
@@ -1250,6 +1319,18 @@ impl MediaItemRepository {
             .await
     }
 
+    pub async fn find_spotlight_candidate_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Option<MediaItem>> {
+        self.widget_queries()
+            .find_spotlight_candidate_for_user_with_access(library_id, user_id, access, filters)
+            .await
+    }
+
     pub async fn find_spotlight_candidate_default(&self) -> Result<Option<MediaItem>> {
         self.find_spotlight_candidate(None, &[], None).await
     }
@@ -1278,6 +1359,24 @@ impl MediaItemRepository {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_custom_paginated_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: &str,
+        limit: u32,
+        offset: u32,
+        sort: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
+        self.widget_queries()
+            .find_custom_paginated_with_access(
+                library_id, user_id, limit, offset, sort, access, filters,
+            )
+            .await
+    }
+
     pub async fn get_catalog_facets(
         &self,
         library_id: Option<&str>,
@@ -1285,6 +1384,16 @@ impl MediaItemRepository {
     ) -> Result<CatalogFacets> {
         self.widget_queries()
             .get_catalog_facets(library_id, unlocked_ids)
+            .await
+    }
+
+    pub async fn get_catalog_facets_with_access(
+        &self,
+        library_id: Option<&str>,
+        access: &LibraryAccessEnvelope,
+    ) -> Result<CatalogFacets> {
+        self.widget_queries()
+            .get_catalog_facets_with_access(library_id, access)
             .await
     }
 
@@ -1313,6 +1422,49 @@ impl MediaItemRepository {
             }
             Ok(result)
         }).await?
+    }
+
+    pub async fn find_episodes_by_series_with_access(
+        &self,
+        series_title: &str,
+        access: &LibraryAccessEnvelope,
+    ) -> Result<Vec<MediaItem>> {
+        let title_param = series_title.to_string();
+        let prefix_param = format!("{series_title}%");
+        let access_owned = access.clone();
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let (access_sql, access_params) =
+                crate::repos::widget_queries::library_access_clause(&access_owned, false);
+            let mut sql_params = Vec::with_capacity(2 + access_params.len());
+            sql_params.push(rusqlite::types::Value::Text(title_param));
+            sql_params.push(rusqlite::types::Value::Text(prefix_param));
+            sql_params.extend(access_params);
+
+            let sql = format!(
+                "SELECT {} FROM media_items m \
+                 JOIN libraries l ON m.library_id = l.id \
+                 WHERE ( \
+                    (json_extract(m.metadata, '$.series_title') IS NOT NULL AND LOWER(json_extract(m.metadata, '$.series_title')) = LOWER(?)) \
+                    OR (m.item_type = 'episode' AND LOWER(m.title) LIKE LOWER(?)) \
+                 ) AND {access_sql} \
+                 ORDER BY \
+                    CAST(COALESCE(json_extract(m.metadata, '$.season'), json_extract(m.metadata, '$.season_number'), 0) AS INTEGER) ASC, \
+                    CAST(COALESCE(json_extract(m.metadata, '$.episode'), json_extract(m.metadata, '$.episode_number'), 0) AS INTEGER) ASC, \
+                    m.title ASC, \
+                    m.id ASC",
+                crate::repos::widget_queries::SELECT_JOINED_COLUMNS
+            );
+            let mut stmt = c.prepare(&sql)?;
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(sql_params), map_media_item_row)?;
+            let mut result = Vec::new();
+            for row in rows {
+                result.push(row?);
+            }
+            Ok(result)
+        })
+        .await?
     }
 
     pub async fn find_show_by_title(

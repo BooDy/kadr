@@ -29,5 +29,6 @@ pub use settings_repo::SettingsRepository;
 pub use subtitle_repo::SubtitleRepository;
 pub use user_repo::{UserMutationError, UserRepository, UserUpdateOutcome, UserUpdatePatch};
 pub use widget_queries::{
-    build_filter_clauses, build_filter_envelope, build_filter_envelope_for_user, WidgetQueries,
+    build_filter_clauses, build_filter_envelope, build_filter_envelope_for_user,
+    build_filter_envelope_for_user_with_access, library_access_clause, WidgetQueries,
 };

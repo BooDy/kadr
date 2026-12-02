@@ -2,14 +2,14 @@ use std::collections::HashSet;
 
 use deadpool_sqlite::Pool;
 use kadr_core::ast::WidgetFilterConfig;
-use kadr_core::models::{MediaItem, MediaType};
+use kadr_core::models::{LibraryAccessEnvelope, MediaItem, MediaType};
 use rusqlite::params;
 use rusqlite::types::Value;
 
 use crate::error::Result;
 use crate::repos::filter_compiler::media_type_db_str;
 use crate::repos::widget_queries::{
-    build_filter_envelope_for_user, current_epoch_secs, map_media_item_row,
+    build_filter_envelope_for_user_with_access, current_epoch_secs, map_media_item_row,
     resolve_effective_library_id, resolve_sort_clause, SELECT_JOINED_COLUMNS,
 };
 
@@ -122,6 +122,31 @@ impl FavoritesRepository {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<(Vec<(i64, MediaItem)>, u64, u64)> {
+        self.list_favorites_with_access(
+            user_id,
+            library_id,
+            item_type,
+            limit,
+            offset,
+            sort,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_favorites_with_access(
+        &self,
+        user_id: &str,
+        library_id: Option<&str>,
+        item_type: Option<MediaType>,
+        limit: u32,
+        offset: u32,
+        sort: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<(i64, MediaItem)>, u64, u64)> {
         let uid = user_id.to_string();
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(
@@ -139,22 +164,42 @@ impl FavoritesRepository {
                 }
                 _ => resolve_sort_clause(sort, "uf.favorited_at DESC, uf.media_item_id DESC"),
             };
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let now = current_epoch_secs();
 
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let locked_count: i64 = if filters_owned.as_ref().is_some_and(|f| f.exclude_private) {
+            let locked_count: i64 = if filters_owned.as_ref().is_some_and(|f| f.exclude_private)
+                || access_owned
+                    .allowed_library_ids
+                    .as_ref()
+                    .is_some_and(Vec::is_empty)
+                || lib_id
+                    .as_ref()
+                    .is_some_and(|lid| !access_owned.can_access_library(lid))
+            {
                 0
             } else {
                 let mut locked_where =
                     vec!["uf.user_id = ?".to_string(), "l.is_private = 1".to_string()];
                 let mut locked_params = vec![Value::Text(uid.clone())];
 
-                if !unlocked.is_empty() {
-                    let ph = unlocked.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+                if let Some(ref allowed) = access_owned.allowed_library_ids {
+                    let ph = allowed.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+                    locked_where.push(format!("l.id IN ({ph})"));
+                    for id in allowed {
+                        locked_params.push(Value::Text(id.clone()));
+                    }
+                }
+                if !access_owned.unlocked_private_ids.is_empty() {
+                    let ph = access_owned
+                        .unlocked_private_ids
+                        .iter()
+                        .map(|_| "?")
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     locked_where.push(format!("l.id NOT IN ({ph})"));
-                    for id in &unlocked {
+                    for id in &access_owned.unlocked_private_ids {
                         locked_params.push(Value::Text(id.clone()));
                     }
                 }
@@ -196,8 +241,12 @@ impl FavoritesRepository {
                 )?
             };
 
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let needs_join = envelope.needs_playback_join || sort_needs_playback_join;
 
             let mut base_params = Vec::new();

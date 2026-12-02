@@ -1,11 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_sqlite::Pool;
-use kadr_core::models::{MediaMetadata, MediaType};
+use kadr_core::models::{LibraryAccessEnvelope, MediaMetadata, MediaType};
 use kadr_core::search::{SearchQuery, SearchResponse, SearchResultItem};
 
 use crate::error::Result;
-use crate::repos::widget_queries::privacy_clause;
+use crate::repos::widget_queries::library_access_clause;
 
 const MAX_QUERY_TOKENS: usize = 32;
 
@@ -207,6 +207,20 @@ impl SearchRepository {
         user_id: &str,
         unlocked_library_ids: &[String],
     ) -> Result<SearchResponse> {
+        self.search_with_access(
+            user_id,
+            query,
+            &LibraryAccessEnvelope::unrestricted(unlocked_library_ids.to_vec()),
+        )
+        .await
+    }
+
+    pub async fn search_with_access(
+        &self,
+        user_id: &str,
+        query: &SearchQuery,
+        access: &LibraryAccessEnvelope,
+    ) -> Result<SearchResponse> {
         let trimmed_query = query.q.trim().to_string();
         if trimmed_query.is_empty() {
             return Ok(SearchResponse::empty(""));
@@ -216,6 +230,27 @@ impl SearchRepository {
             return Ok(SearchResponse::empty(trimmed_query));
         };
 
+        let library_filter = query
+            .library_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        if access
+            .allowed_library_ids
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+        {
+            return Ok(SearchResponse::empty(trimmed_query));
+        }
+
+        if let Some(ref lid) = library_filter {
+            if !access.can_access_library(lid) {
+                return Ok(SearchResponse::empty(trimmed_query));
+            }
+        }
+
         let limit = query.clamped_limit();
         let item_type_filter = query.item_type.map(|mt| {
             serde_json::to_string(&mt)
@@ -223,13 +258,7 @@ impl SearchRepository {
                 .trim_matches('"')
                 .to_string()
         });
-        let library_filter = query
-            .library_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let unlocked = unlocked_library_ids.to_vec();
+        let access_owned = access.clone();
         let uid = user_id.to_string();
 
         let now = SystemTime::now()
@@ -239,12 +268,12 @@ impl SearchRepository {
 
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let (priv_clause, priv_params) = privacy_clause(&unlocked);
+            let (access_clause, access_params) = library_access_clause(&access_owned, false);
 
-            let mut where_parts = vec!["media_items_fts MATCH ?".to_string(), priv_clause];
-            let mut filter_params = Vec::with_capacity(priv_params.len() + 4);
+            let mut where_parts = vec!["media_items_fts MATCH ?".to_string(), access_clause];
+            let mut filter_params = Vec::with_capacity(access_params.len() + 4);
             filter_params.push(rusqlite::types::Value::Text(fts_match));
-            filter_params.extend(priv_params);
+            filter_params.extend(access_params);
 
             if let Some(it) = item_type_filter {
                 where_parts.push("m.item_type = ?".to_string());

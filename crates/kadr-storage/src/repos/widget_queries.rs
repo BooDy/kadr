@@ -3,7 +3,9 @@ use crate::repos::filter_compiler::{compile_filter_node_for_user, CompiledFilter
 use deadpool_sqlite::Pool;
 use kadr_core::ast::WidgetFilterConfig;
 use kadr_core::filter_ast::CatalogFacets;
-use kadr_core::models::{AudioStreamInfo, MediaItem, MediaMetadata, MediaType, TechnicalInfo};
+use kadr_core::models::{
+    AudioStreamInfo, LibraryAccessEnvelope, MediaItem, MediaMetadata, MediaType, TechnicalInfo,
+};
 use rusqlite::types::Value;
 use std::path::PathBuf;
 
@@ -50,6 +52,42 @@ pub fn privacy_clause(unlocked_ids: &[String]) -> (String, Vec<Value>) {
     }
 }
 
+pub fn library_access_clause(
+    access: &LibraryAccessEnvelope,
+    exclude_private: bool,
+) -> (String, Vec<Value>) {
+    if let Some(ref allowed) = access.allowed_library_ids {
+        if allowed.is_empty() {
+            return ("(0 = 1)".to_string(), Vec::new());
+        }
+    }
+
+    let mut parts = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(ref allowed) = access.allowed_library_ids {
+        let ph = allowed.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+        parts.push(format!("(l.id IN ({ph}))"));
+        for id in allowed {
+            params.push(Value::Text(id.clone()));
+        }
+    }
+
+    if exclude_private {
+        parts.push("(l.is_private = 0)".to_string());
+    } else {
+        let (priv_sql, priv_params) = privacy_clause(&access.unlocked_private_ids);
+        parts.push(priv_sql);
+        params.extend(priv_params);
+    }
+
+    if parts.len() == 1 {
+        (parts.pop().unwrap(), params)
+    } else {
+        (format!("({})", parts.join(" AND ")), params)
+    }
+}
+
 pub fn build_filter_envelope(
     filters: Option<&WidgetFilterConfig>,
     unlocked_ids: &[String],
@@ -64,19 +102,30 @@ pub fn build_filter_envelope_for_user(
     unlocked_ids: &[String],
     current_time_epoch_secs: i64,
 ) -> CompiledFilter {
+    build_filter_envelope_for_user_with_access(
+        filters,
+        user_id,
+        &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+        current_time_epoch_secs,
+    )
+}
+
+pub fn build_filter_envelope_for_user_with_access(
+    filters: Option<&WidgetFilterConfig>,
+    user_id: Option<&str>,
+    access: &LibraryAccessEnvelope,
+    current_time_epoch_secs: i64,
+) -> CompiledFilter {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
     let mut needs_playback_join = false;
     let mut references_item_type = false;
 
-    // 1. Fail-closed outer privacy filter
-    if filters.map(|f| f.exclude_private).unwrap_or(false) {
-        clauses.push("(l.is_private = 0)".to_string());
-    } else {
-        let (priv_clause, priv_params) = privacy_clause(unlocked_ids);
-        clauses.push(priv_clause);
-        params.extend(priv_params);
-    }
+    // 1. Fail-closed outer library allowlist + privacy filter
+    let exclude_private = filters.map(|f| f.exclude_private).unwrap_or(false);
+    let (access_clause, access_params) = library_access_clause(access, exclude_private);
+    clauses.push(access_clause);
+    params.extend(access_params);
 
     if let Some(f) = filters {
         // 2. Exclude specific library IDs
@@ -352,15 +401,39 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
+        self.find_recently_added_paginated_for_user_with_access(
+            library_id,
+            user_id,
+            limit,
+            offset,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    pub async fn find_recently_added_paginated_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.unwrap_or("").to_string();
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let mut sql_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
@@ -442,15 +515,39 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
-        let unlocked = unlocked_ids.to_vec();
+        self.find_top_rated_paginated_for_user_with_access(
+            library_id,
+            user_id,
+            limit,
+            offset,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    pub async fn find_top_rated_paginated_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
+        let access_owned = access.clone();
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.unwrap_or("").to_string();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let mut sql_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
@@ -538,16 +635,43 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
+        self.find_by_genre_paginated_for_user_with_access(
+            genre,
+            library_id,
+            user_id,
+            limit,
+            offset,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_genre_paginated_for_user_with_access(
+        &self,
+        genre: &str,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Vec<MediaItem>> {
         let genre_str = genre.to_string();
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.unwrap_or("").to_string();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let mut sql_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
@@ -635,18 +759,45 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<(Vec<MediaItem>, u64)> {
+        self.find_by_library_paginated_for_user_with_access(
+            library_id,
+            user_id,
+            limit,
+            offset,
+            sort,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_library_paginated_for_user_with_access(
+        &self,
+        library_id: &str,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        sort: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
         let lib_id = library_id.to_string();
         let uid = user_id.unwrap_or("").to_string();
         let (order_clause, sort_needs_playback_join) =
             resolve_sort_clause(sort, "m.title ASC, m.id ASC");
 
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let filters_owned = filters.cloned();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let needs_join = envelope.needs_playback_join || sort_needs_playback_join;
 
             let mut base_params = Vec::new();
@@ -725,15 +876,35 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Option<MediaItem>> {
-        let unlocked = unlocked_ids.to_vec();
+        self.find_spotlight_candidate_for_user_with_access(
+            library_id,
+            user_id,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    pub async fn find_spotlight_candidate_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<Option<MediaItem>> {
+        let access_owned = access.clone();
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.unwrap_or("").to_string();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let mut sql_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
@@ -800,17 +971,44 @@ impl WidgetQueries {
         unlocked_ids: &[String],
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<(Vec<MediaItem>, u64)> {
+        self.find_custom_paginated_with_access(
+            library_id,
+            user_id,
+            limit,
+            offset,
+            sort,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            filters,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_custom_paginated_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: &str,
+        limit: u32,
+        offset: u32,
+        sort: Option<&str>,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.to_string();
         let (order_clause, sort_needs_playback_join) =
             resolve_sort_clause(sort, "m.added_at DESC, m.id DESC");
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let now = current_epoch_secs();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let envelope =
-                build_filter_envelope_for_user(filters_owned.as_ref(), Some(&uid), &unlocked, now);
+            let envelope = build_filter_envelope_for_user_with_access(
+                filters_owned.as_ref(),
+                Some(&uid),
+                &access_owned,
+                now,
+            );
             let needs_join = envelope.needs_playback_join || sort_needs_playback_join;
 
             let mut base_params = Vec::new();
@@ -877,16 +1075,28 @@ impl WidgetQueries {
         library_id: Option<&str>,
         unlocked_ids: &[String],
     ) -> Result<CatalogFacets> {
+        self.get_catalog_facets_with_access(
+            library_id,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+        )
+        .await
+    }
+
+    pub async fn get_catalog_facets_with_access(
+        &self,
+        library_id: Option<&str>,
+        access: &LibraryAccessEnvelope,
+    ) -> Result<CatalogFacets> {
         let lib_id = library_id.map(|s| s.to_string());
-        let unlocked = unlocked_ids.to_vec();
+        let access_owned = access.clone();
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
-            let (priv_clause, mut base_params) = privacy_clause(&unlocked);
+            let (access_clause, mut base_params) = library_access_clause(&access_owned, false);
             let base_where = if let Some(lid) = lib_id {
                 base_params.push(Value::Text(lid));
-                format!("{priv_clause} AND m.library_id = ?")
+                format!("{access_clause} AND m.library_id = ?")
             } else {
-                priv_clause
+                access_clause
             };
 
             let genres = query_array_facet(c, "$.genres", &base_where, &base_params)?;

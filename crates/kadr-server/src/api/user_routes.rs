@@ -64,6 +64,16 @@ fn map_user_mutation_error(err: UserMutationError) -> Response {
             err.to_string(),
             "ADMIN_REQUIRES_PIN",
         ),
+        UserMutationError::AdminCannotBeRestricted => api_error(
+            StatusCode::BAD_REQUEST,
+            err.to_string(),
+            "ADMIN_CANNOT_BE_RESTRICTED",
+        ),
+        UserMutationError::UnknownLibrary(lib_id) => api_error(
+            StatusCode::BAD_REQUEST,
+            format!("Unknown library: {lib_id}"),
+            "UNKNOWN_LIBRARY",
+        ),
         UserMutationError::Storage(e) => {
             tracing::error!(error = %e, "Storage error during user mutation");
             api_error(
@@ -358,6 +368,7 @@ pub async fn update_my_profile(
         role: None,
         pin_hash,
         avatar_color,
+        ..Default::default()
     };
 
     match user_repo.update_profile(&auth_user.id, patch).await {
@@ -434,6 +445,7 @@ pub async fn update_user_by_admin(
         role: payload.role,
         pin_hash,
         avatar_color,
+        ..Default::default()
     };
 
     match user_repo.update_profile(&id, patch).await {

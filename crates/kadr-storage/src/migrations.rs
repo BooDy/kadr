@@ -22,6 +22,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/016_scoped_layouts.sql")),
         M::up(include_str!("migrations/017_playback_errors.sql")),
         M::up(include_str!("migrations/018_user_lifecycle.sql")),
+        M::up(include_str!("migrations/019_user_library_access.sql")),
     ])
 }
 

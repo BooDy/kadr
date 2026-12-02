@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_sqlite::Pool;
-use kadr_core::models::MediaItem;
+use kadr_core::models::{LibraryAccessEnvelope, MediaItem};
 use kadr_core::playlists::{Playlist, PlaylistSummary};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -16,14 +16,29 @@ fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
-fn is_lib_visible(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaylistItemAccess {
+    Visible,
+    Locked,
+    Disallowed,
+}
+
+fn classify_playlist_item(
     lib_id: &str,
     lib_is_private_opt: Option<i64>,
-    unlocked_set: &HashSet<String>,
-) -> bool {
-    match lib_is_private_opt {
-        Some(is_priv) => is_priv == 0 || unlocked_set.contains(lib_id),
-        None => false, // Fail-closed if library lookup fails
+    access: &LibraryAccessEnvelope,
+) -> PlaylistItemAccess {
+    let Some(is_priv) = lib_is_private_opt else {
+        // Fail-closed if library lookup fails
+        return PlaylistItemAccess::Disallowed;
+    };
+    if !access.can_access_library(lib_id) {
+        return PlaylistItemAccess::Disallowed;
+    }
+    if access.is_library_visible(lib_id, is_priv != 0) {
+        PlaylistItemAccess::Visible
+    } else {
+        PlaylistItemAccess::Locked
     }
 }
 
@@ -205,9 +220,27 @@ impl PlaylistRepository {
         unlocked_ids: &[String],
         contains_item_id: Option<i64>,
     ) -> Result<Option<PlaylistSummary>> {
+        self.get_playlist_summary_for_user_with_access(
+            playlist_id,
+            user_id,
+            is_admin,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            contains_item_id,
+        )
+        .await
+    }
+
+    pub async fn get_playlist_summary_for_user_with_access(
+        &self,
+        playlist_id: &str,
+        user_id: &str,
+        is_admin: bool,
+        access: &LibraryAccessEnvelope,
+        contains_item_id: Option<i64>,
+    ) -> Result<Option<PlaylistSummary>> {
         let playlist_id = playlist_id.to_string();
         let user_id = user_id.to_string();
-        let unlocked_set: HashSet<String> = unlocked_ids.iter().cloned().collect();
+        let access_owned = access.clone();
 
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
@@ -249,7 +282,7 @@ impl PlaylistRepository {
                 owner_username,
                 &user_id,
                 is_admin,
-                &unlocked_set,
+                &access_owned,
                 contains_item_id,
             )?;
             Ok(Some(summary))
@@ -264,8 +297,24 @@ impl PlaylistRepository {
         unlocked_ids: &[String],
         contains_item_id: Option<i64>,
     ) -> Result<Vec<PlaylistSummary>> {
+        self.list_playlists_for_user_with_access(
+            user_id,
+            is_admin,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+            contains_item_id,
+        )
+        .await
+    }
+
+    pub async fn list_playlists_for_user_with_access(
+        &self,
+        user_id: &str,
+        is_admin: bool,
+        access: &LibraryAccessEnvelope,
+        contains_item_id: Option<i64>,
+    ) -> Result<Vec<PlaylistSummary>> {
         let user_id = user_id.to_string();
-        let unlocked_set: HashSet<String> = unlocked_ids.iter().cloned().collect();
+        let access_owned = access.clone();
 
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
@@ -300,7 +349,7 @@ impl PlaylistRepository {
                     owner_username,
                     &user_id,
                     is_admin,
-                    &unlocked_set,
+                    &access_owned,
                     contains_item_id,
                 )?);
             }
@@ -314,8 +363,20 @@ impl PlaylistRepository {
         playlist_id: &str,
         unlocked_ids: &[String],
     ) -> Result<(Vec<(i64, MediaItem)>, usize)> {
+        self.get_playlist_items_with_access(
+            playlist_id,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+        )
+        .await
+    }
+
+    pub async fn get_playlist_items_with_access(
+        &self,
+        playlist_id: &str,
+        access: &LibraryAccessEnvelope,
+    ) -> Result<(Vec<(i64, MediaItem)>, usize)> {
         let playlist_id = playlist_id.to_string();
-        let unlocked_set: HashSet<String> = unlocked_ids.iter().cloned().collect();
+        let access_owned = access.clone();
 
         let conn = self.pool.get().await?;
         conn.interact(move |c| {
@@ -323,7 +384,7 @@ impl PlaylistRepository {
                 "SELECT m.id, m.library_id, m.item_type, m.title, m.original_title, m.release_year,
                         m.duration_seconds, m.added_at, m.file_path, m.file_name, m.file_size,
                         m.resolution, m.video_codec, m.audio_codec, m.audio_channels, m.container, m.metadata,
-                        pi.added_at, l.is_private
+                        pi.added_at, l.is_private, m.locked_fields, m.audio_tracks_json
                  FROM playlist_items pi
                  JOIN media_items m ON pi.media_item_id = m.id
                  LEFT JOIN libraries l ON m.library_id = l.id
@@ -342,10 +403,10 @@ impl PlaylistRepository {
             let mut locked_count = 0usize;
             for row in rows {
                 let (item, item_added_at, lib_is_private_opt) = row?;
-                if is_lib_visible(&item.library_id, lib_is_private_opt, &unlocked_set) {
-                    visible.push((item_added_at, item));
-                } else {
-                    locked_count += 1;
+                match classify_playlist_item(&item.library_id, lib_is_private_opt, &access_owned) {
+                    PlaylistItemAccess::Visible => visible.push((item_added_at, item)),
+                    PlaylistItemAccess::Locked => locked_count += 1,
+                    PlaylistItemAccess::Disallowed => {}
                 }
             }
 
@@ -466,9 +527,23 @@ impl PlaylistRepository {
         ordered_visible_ids: &[i64],
         unlocked_ids: &[String],
     ) -> Result<()> {
+        self.reorder_visible_items_with_access(
+            playlist_id,
+            ordered_visible_ids,
+            &LibraryAccessEnvelope::unrestricted(unlocked_ids.to_vec()),
+        )
+        .await
+    }
+
+    pub async fn reorder_visible_items_with_access(
+        &self,
+        playlist_id: &str,
+        ordered_visible_ids: &[i64],
+        access: &LibraryAccessEnvelope,
+    ) -> Result<()> {
         let playlist_id = playlist_id.to_string();
         let ordered_visible_ids = ordered_visible_ids.to_vec();
-        let unlocked_set: HashSet<String> = unlocked_ids.iter().cloned().collect();
+        let access_owned = access.clone();
         let now = now_epoch();
 
         let conn = self.pool.get().await?;
@@ -488,7 +563,7 @@ impl PlaylistRepository {
             }
 
             let mut visible_ids = Vec::new();
-            let mut locked_ids = Vec::new();
+            let mut hidden_ids = Vec::new();
 
             {
                 let mut stmt = tx.prepare(
@@ -508,10 +583,11 @@ impl PlaylistRepository {
                 })?;
                 for r in rows {
                     let (media_id, lib_id, is_private_opt) = r?;
-                    if is_lib_visible(&lib_id, is_private_opt, &unlocked_set) {
-                        visible_ids.push(media_id);
-                    } else {
-                        locked_ids.push(media_id);
+                    match classify_playlist_item(&lib_id, is_private_opt, &access_owned) {
+                        PlaylistItemAccess::Visible => visible_ids.push(media_id),
+                        PlaylistItemAccess::Locked | PlaylistItemAccess::Disallowed => {
+                            hidden_ids.push(media_id);
+                        }
                     }
                 }
             }
@@ -529,7 +605,7 @@ impl PlaylistRepository {
 
             let final_order: Vec<i64> = ordered_visible_ids
                 .into_iter()
-                .chain(locked_ids)
+                .chain(hidden_ids)
                 .collect();
 
             for (idx, media_id) in final_order.into_iter().enumerate() {
@@ -557,7 +633,7 @@ fn build_summary_in_conn(
     owner_username: String,
     user_id: &str,
     is_admin: bool,
-    unlocked_set: &HashSet<String>,
+    access: &LibraryAccessEnvelope,
     contains_item_id: Option<i64>,
 ) -> rusqlite::Result<PlaylistSummary> {
     let mut stmt = c.prepare(
@@ -586,19 +662,23 @@ fn build_summary_in_conn(
 
     for r in rows {
         let (media_id, lib_id, dur, poster_path, is_private_opt) = r?;
-        if is_lib_visible(&lib_id, is_private_opt, unlocked_set) {
-            visible_item_count += 1;
-            total_duration_seconds += dur.max(0);
-            if cover_poster_urls.len() < 4
-                && poster_path.as_deref().is_some_and(|p| !p.trim().is_empty())
-            {
-                cover_poster_urls.push(format!("/api/v1/artwork/{media_id}/poster"));
+        match classify_playlist_item(&lib_id, is_private_opt, access) {
+            PlaylistItemAccess::Visible => {
+                visible_item_count += 1;
+                total_duration_seconds += dur.max(0);
+                if cover_poster_urls.len() < 4
+                    && poster_path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                {
+                    cover_poster_urls.push(format!("/api/v1/artwork/{media_id}/poster"));
+                }
+                if contains_item_id == Some(media_id) {
+                    found_queried_visible = true;
+                }
             }
-            if contains_item_id == Some(media_id) {
-                found_queried_visible = true;
+            PlaylistItemAccess::Locked => {
+                locked_item_count += 1;
             }
-        } else {
-            locked_item_count += 1;
+            PlaylistItemAccess::Disallowed => {}
         }
     }
 

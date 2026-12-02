@@ -75,13 +75,13 @@ async fn test_migration_018_upgrades_pre_existing_users_with_defaults_and_preser
             )
             .unwrap();
 
-            // Apply remaining migrations (018_user_lifecycle.sql)
-            run_migrations(c).expect("migrate to latest (v18)");
+            // Apply remaining migrations (018_user_lifecycle.sql+)
+            run_migrations(c).expect("migrate to latest");
 
             let post_version: i32 = c
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(post_version, 18);
+            assert!(post_version >= 18);
         })
         .await
         .unwrap();
@@ -196,9 +196,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
             "s1",
             UserUpdatePatch {
                 username: Some("Family".to_string()),
-                role: None,
-                pin_hash: None,
                 avatar_color: Some(Some("#0EA5E9".to_string())),
+                ..Default::default()
             },
         )
         .await
@@ -214,9 +213,7 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
             "s1",
             UserUpdatePatch {
                 username: Some("family".to_string()),
-                role: None,
-                pin_hash: None,
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await
@@ -230,9 +227,7 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
             "s1",
             UserUpdatePatch {
                 username: Some("ADMIN".to_string()),
-                role: None,
-                pin_hash: None,
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await,
@@ -244,10 +239,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         repo.update_profile(
             "a1",
             UserUpdatePatch {
-                username: None,
-                role: None,
                 pin_hash: Some(String::new()),
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await,
@@ -259,10 +252,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         repo.update_profile(
             "s1",
             UserUpdatePatch {
-                username: None,
                 role: Some(UserRole::Admin),
-                pin_hash: None,
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await,
@@ -274,10 +265,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         repo.update_profile(
             "a1",
             UserUpdatePatch {
-                username: None,
                 role: Some(UserRole::Standard),
-                pin_hash: None,
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await,
@@ -289,10 +278,10 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         .update_profile(
             "s1",
             UserUpdatePatch {
-                username: None,
                 role: Some(UserRole::Admin),
                 pin_hash: Some("hash_s1_admin".to_string()),
                 avatar_color: Some(None), // clears avatar_color
+                ..Default::default()
             },
         )
         .await
@@ -313,10 +302,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         .update_profile(
             "a1",
             UserUpdatePatch {
-                username: None,
                 role: Some(UserRole::Standard),
-                pin_hash: None,
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await
@@ -330,10 +317,8 @@ async fn test_update_profile_token_version_and_last_admin_guards() {
         .update_profile(
             "a1",
             UserUpdatePatch {
-                username: None,
-                role: None,
                 pin_hash: Some(String::new()),
-                avatar_color: None,
+                ..Default::default()
             },
         )
         .await
