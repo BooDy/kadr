@@ -85,10 +85,14 @@ describe('FolderBrowser Component', () => {
   };
 
   beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
     vi.clearAllMocks();
   });
 
   afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -567,6 +571,61 @@ describe('FolderBrowser Component', () => {
         '/api/v1/artwork/501/poster?v=1700000888'
       );
     });
+  });
+
+  it('normalizes folder image URLs and unindexed video thumbnail URLs via api.appendMediaAuthParams', async () => {
+    api.setToken('jwt-folder-1');
+    api.storeUnlockToken('lib-priv', 'unlock-priv-1');
+    const appendSpy = vi.spyOn(api, 'appendMediaAuthParams');
+
+    vi.spyOn(api, 'getLibraryFolders').mockResolvedValueOnce({
+      library_id: 'lib-priv',
+      library_name: 'Private Vault',
+      current_path: 'vacation',
+      parent_path: null,
+      breadcrumbs: [{ name: 'vacation', path: 'vacation' }],
+      directories: [],
+      items: [
+        {
+          id: 301,
+          title: 'clip',
+          poster_url: '/api/v1/libraries/lib-priv/thumbnail?path=clip.mp4',
+          media_type: 'video',
+        },
+      ],
+      images: [
+        {
+          name: 'beach.jpg',
+          path: 'vacation/beach.jpg',
+          url: '/api/v1/libraries/lib-priv/image?path=beach.jpg',
+          size_bytes: 1024,
+        },
+      ],
+    });
+
+    render(<FolderBrowser libraryId="lib-priv" onPlayItem={vi.fn()} />);
+
+    const thumbImg = await screen.findByRole('img', { name: 'clip' });
+    expect(thumbImg).toHaveAttribute(
+      'src',
+      '/api/v1/libraries/lib-priv/thumbnail?path=clip.mp4&token=jwt-folder-1&unlocked=unlock-priv-1'
+    );
+
+    const galleryImg = screen.getByRole('img', { name: 'beach.jpg' });
+    expect(galleryImg).toHaveAttribute(
+      'src',
+      '/api/v1/libraries/lib-priv/image?path=beach.jpg&token=jwt-folder-1&unlocked=unlock-priv-1'
+    );
+    expect(appendSpy).toHaveBeenCalledWith('/api/v1/libraries/lib-priv/image?path=beach.jpg');
+
+    // Opening ImageViewerModal also receives auth-appended image URLs
+    fireEvent.click(screen.getByText('beach.jpg'));
+    const viewerDialog = screen.getByRole('dialog', { name: /image viewer/i });
+    const modalImg = viewerDialog.querySelector('img');
+    expect(modalImg).toHaveAttribute(
+      'src',
+      '/api/v1/libraries/lib-priv/image?path=beach.jpg&token=jwt-folder-1&unlocked=unlock-priv-1'
+    );
   });
 });
 

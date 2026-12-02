@@ -150,9 +150,14 @@ describe('ApiClient', () => {
     });
 
     it('resolves subtitle stream URL correctly', () => {
+      sessionStorage.clear();
       expect(client.getSubtitleStreamUrl(99)).toBe('/api/v1/subtitles/99/stream.vtt');
       client.setToken('test-token-123');
       expect(client.getSubtitleStreamUrl(99)).toBe('/api/v1/subtitles/99/stream.vtt?token=test-token-123');
+      client.storeUnlockToken('lib-priv', 'unlock-sub-1');
+      expect(client.getSubtitleStreamUrl(7)).toBe(
+        '/api/v1/subtitles/7/stream.vtt?token=test-token-123&unlocked=unlock-sub-1'
+      );
     });
 
     it('resolves artwork URLs correctly', () => {
@@ -1815,6 +1820,78 @@ describe('User Lifecycle & Self-Service Profile API', () => {
 
     expect(client.getToken()).toBe('active-jwt-token');
     expect(client.getUser()?.username).toBe('layla');
+  });
+
+  it('getAdminUsers calls GET /api/v1/users and returns admin user views with library access', async () => {
+    client.setToken('admin-jwt');
+    const adminUsers: User[] = [
+      {
+        id: 'admin-1',
+        username: 'admin',
+        role: 'admin',
+        has_pin: true,
+        library_access_mode: 'all',
+        allowed_library_ids: [],
+        created_at: 1700000000,
+      },
+      {
+        id: 'kids-1',
+        username: 'Kids',
+        role: 'standard',
+        has_pin: false,
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids'],
+        created_at: 1700000100,
+      },
+    ];
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => JSON.stringify(adminUsers),
+    });
+
+    const res = await client.getAdminUsers();
+    expect(res).toEqual(adminUsers);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/users');
+    expect(mockFetch.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: 'Bearer admin-jwt',
+    });
+  });
+
+  it('describeApiError maps LIBRARY_FORBIDDEN, ADMIN_CANNOT_BE_RESTRICTED, and UNKNOWN_LIBRARY to friendly messages', () => {
+    expect(
+      describeApiError(
+        new ApiError(403, 'LIBRARY_FORBIDDEN', {
+          error: 'LIBRARY_FORBIDDEN',
+          code: 'LIBRARY_FORBIDDEN',
+        })
+      )
+    ).toBe('This profile does not have access to that library.');
+
+    expect(
+      describeApiError(
+        new ApiError(400, 'Administrator accounts cannot have restricted library access', {
+          error: 'Administrator accounts cannot have restricted library access',
+          code: 'ADMIN_CANNOT_BE_RESTRICTED',
+        })
+      )
+    ).toBe('Administrator profiles always have access to all libraries.');
+
+    expect(
+      describeApiError(
+        new ApiError(400, 'Unknown library: lib-missing', {
+          error: 'Unknown library: lib-missing',
+          code: 'UNKNOWN_LIBRARY',
+        })
+      )
+    ).toBe('One or more selected libraries no longer exist.');
+
+    expect(describeApiError(new ApiError(403, 'LIBRARY_FORBIDDEN'))).toBe(
+      'This profile does not have access to that library.'
+    );
   });
 });
 

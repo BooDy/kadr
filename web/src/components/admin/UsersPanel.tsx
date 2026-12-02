@@ -13,11 +13,19 @@ import {
   X,
 } from 'lucide-react';
 import { api, describeApiError } from '../../api/client';
-import type { AdminUpdateUserPayload, User, UserRole } from '../../types';
+import type {
+  AdminUpdateUserPayload,
+  CreateUserPayload,
+  Library,
+  LibraryAccessMode,
+  User,
+  UserRole,
+} from '../../types';
 import { AVATAR_PALETTE } from '../../utils/avatarPalette';
 
 export interface UsersPanelProps {
   users: User[];
+  libraries?: Library[];
   currentUser?: User | null;
   onUsersChanged: (users: User[]) => void;
   onCurrentUserUpdated?: (user: User) => void;
@@ -26,6 +34,182 @@ export interface UsersPanelProps {
 
 type EditPinAction = 'keep' | 'set' | 'remove';
 type InvalidField = 'username' | 'pin' | null;
+
+function normalizeLibraryIds(ids: string[]): string[] {
+  return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean))).sort();
+}
+
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+interface LibraryAccessFieldsetProps {
+  idPrefix: string;
+  role: UserRole;
+  libraries: Library[];
+  accessMode: LibraryAccessMode;
+  allowedIds: string[];
+  onAccessModeChange: (mode: LibraryAccessMode) => void;
+  onAllowedIdsChange: (ids: string[]) => void;
+}
+
+const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
+  idPrefix,
+  role,
+  libraries,
+  accessMode,
+  allowedIds,
+  onAccessModeChange,
+  onAllowedIdsChange,
+}) => {
+  const toggleLibrary = (libraryId: string, checked: boolean) => {
+    if (checked) {
+      onAllowedIdsChange(normalizeLibraryIds([...allowedIds, libraryId]));
+    } else {
+      onAllowedIdsChange(allowedIds.filter((id) => id !== libraryId));
+    }
+  };
+
+  return (
+    <fieldset className="space-y-2.5">
+      <legend className="text-xs font-medium text-text-main">Library Access</legend>
+
+      {role === 'admin' ? (
+        <p className="text-xs text-muted bg-canvas/60 border border-border-subtle rounded-xl px-3 py-2.5">
+          Administrators always have access to all libraries.
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-canvas border border-border-subtle">
+            <button
+              type="button"
+              aria-pressed={accessMode === 'all'}
+              onClick={() => onAccessModeChange('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight ${
+                accessMode === 'all'
+                  ? 'bg-accent text-canvas shadow-sm'
+                  : 'text-muted hover:text-text-main'
+              }`}
+            >
+              All Libraries
+            </button>
+            <button
+              type="button"
+              aria-pressed={accessMode === 'selected'}
+              onClick={() => onAccessModeChange('selected')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight ${
+                accessMode === 'selected'
+                  ? 'bg-accent text-canvas shadow-sm'
+                  : 'text-muted hover:text-text-main'
+              }`}
+            >
+              Selected Libraries Only
+            </button>
+          </div>
+
+          {accessMode === 'all' ? (
+            <p className="text-xs text-muted">
+              Can browse and stream all public libraries (and unlock private libraries with their
+              PIN).
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted">
+                  {allowedIds.length} of {libraries.length} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={libraries.length === 0}
+                    onClick={() =>
+                      onAllowedIdsChange(normalizeLibraryIds(libraries.map((lib) => lib.id)))
+                    }
+                    className="text-accent hover:underline font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight rounded px-1"
+                  >
+                    Select All
+                  </button>
+                  <span aria-hidden="true" className="text-border-subtle">
+                    •
+                  </span>
+                  <button
+                    type="button"
+                    disabled={allowedIds.length === 0}
+                    onClick={() => onAllowedIdsChange([])}
+                    className="text-muted hover:text-text-main hover:underline font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight rounded px-1"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-44 overflow-y-auto space-y-1.5 rounded-xl bg-canvas/60 border border-border-subtle p-2">
+                {libraries.length === 0 ? (
+                  <p className="text-xs text-muted px-2 py-2">No libraries configured yet.</p>
+                ) : (
+                  libraries.map((lib) => {
+                    const checkboxId = `${idPrefix}-lib-${lib.id}`;
+                    const isChecked = allowedIds.includes(lib.id);
+                    return (
+                      <div
+                        key={lib.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-panel/60 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <input
+                            id={checkboxId}
+                            name="allowed_library_ids"
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => toggleLibrary(lib.id, e.target.checked)}
+                            className="h-4 w-4 rounded bg-canvas border-border-subtle accent-accent cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
+                          />
+                          <label
+                            htmlFor={checkboxId}
+                            className="text-sm font-medium text-text-main truncate cursor-pointer flex-1"
+                          >
+                            {lib.name}
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {lib.is_private && (
+                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-semibold bg-highlight/15 text-highlight border border-highlight/30">
+                              <Lock aria-hidden="true" className="w-2.5 h-2.5" />
+                              Private
+                            </span>
+                          )}
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-canvas text-muted border border-border-subtle">
+                            {lib.media_type}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {allowedIds.length === 0 && libraries.length > 0 && (
+                <p className="text-xs text-amber-300">
+                  No libraries selected — this profile will have an empty catalog until libraries
+                  are granted.
+                </p>
+              )}
+
+              <p className="text-xs text-muted">
+                Private libraries still require entering their 4-digit library PIN to unlock.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </fieldset>
+  );
+};
 
 function validateProfileName(raw: string): string | null {
   const trimmed = raw.trim();
@@ -46,6 +230,7 @@ function validateProfileName(raw: string): string | null {
 
 export const UsersPanel: React.FC<UsersPanelProps> = ({
   users,
+  libraries = [],
   currentUser,
   onUsersChanged,
   onCurrentUserUpdated,
@@ -60,6 +245,8 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
   const [createRequirePin, setCreateRequirePin] = useState(true);
   const [createPin, setCreatePin] = useState('');
   const [createColor, setCreateColor] = useState<string | null>(null);
+  const [createAccessMode, setCreateAccessMode] = useState<LibraryAccessMode>('all');
+  const [createAllowedIds, setCreateAllowedIds] = useState<string[]>([]);
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createInvalidField, setCreateInvalidField] = useState<InvalidField>(null);
@@ -69,6 +256,8 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
   const [editUsername, setEditUsername] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('standard');
   const [editColor, setEditColor] = useState<string | null>(null);
+  const [editAccessMode, setEditAccessMode] = useState<LibraryAccessMode>('all');
+  const [editAllowedIds, setEditAllowedIds] = useState<string[]>([]);
   const [editPinAction, setEditPinAction] = useState<EditPinAction>('keep');
   const [editPin, setEditPin] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
@@ -134,6 +323,8 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
     setCreateRequirePin(true);
     setCreatePin('');
     setCreateColor(null);
+    setCreateAccessMode('all');
+    setCreateAllowedIds([]);
     setCreateError(null);
     setCreateInvalidField(null);
     setIsCreateOpen(true);
@@ -149,6 +340,14 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
     setEditUsername(user.username);
     setEditRole(user.role);
     setEditColor(user.avatar_color ? user.avatar_color.toUpperCase() : null);
+    const initialMode: LibraryAccessMode =
+      user.role === 'standard' && user.library_access_mode === 'selected'
+        ? 'selected'
+        : 'all';
+    setEditAccessMode(initialMode);
+    setEditAllowedIds(
+      initialMode === 'selected' ? normalizeLibraryIds(user.allowed_library_ids ?? []) : []
+    );
     setEditPinAction('keep');
     setEditPin('');
     setEditError(null);
@@ -196,12 +395,19 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
     setCreateInvalidField(null);
 
     try {
-      const created = await api.createUser({
+      const createPayload: CreateUserPayload = {
         username: createUsername.trim(),
         role: createRole,
         pin: effectiveCreateRequirePin ? createPin : undefined,
         avatar_color: createColor ?? undefined,
-      });
+      };
+      if (createRole === 'standard') {
+        createPayload.library_access_mode = createAccessMode;
+        if (createAccessMode === 'selected') {
+          createPayload.allowed_library_ids = normalizeLibraryIds(createAllowedIds);
+        }
+      }
+      const created = await api.createUser(createPayload);
       onUsersChanged([...users, created]);
       setIsCreateOpen(false);
       onStatusMessage?.('success', `User profile "${created.username}" created successfully.`);
@@ -258,6 +464,30 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
       payload.pin = editPin;
     } else if (editPinAction === 'remove' && editRole === 'standard' && userHasExistingPin) {
       payload.clear_pin = true;
+    }
+
+    if (editRole === 'standard') {
+      const initialAccessMode: LibraryAccessMode =
+        editingUser.role === 'standard' && editingUser.library_access_mode === 'selected'
+          ? 'selected'
+          : 'all';
+      const initialAllowedIds =
+        initialAccessMode === 'selected'
+          ? normalizeLibraryIds(editingUser.allowed_library_ids ?? [])
+          : [];
+      const nextAllowedIds = normalizeLibraryIds(editAllowedIds);
+
+      if (editAccessMode === 'all') {
+        if (editAccessMode !== initialAccessMode) {
+          payload.library_access_mode = 'all';
+        }
+      } else if (
+        editAccessMode !== initialAccessMode ||
+        !areStringArraysEqual(nextAllowedIds, initialAllowedIds)
+      ) {
+        payload.library_access_mode = 'selected';
+        payload.allowed_library_ids = nextAllowedIds;
+      }
     }
 
     if (Object.keys(payload).length === 0) {
@@ -419,6 +649,33 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
                         No PIN
                       </span>
                     )}
+
+                    {u.role === 'standard' &&
+                      (() => {
+                        const isSelectedMode = u.library_access_mode === 'selected';
+                        const count = isSelectedMode
+                          ? normalizeLibraryIds(u.allowed_library_ids ?? []).length
+                          : 0;
+                        if (!isSelectedMode) {
+                          return (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-canvas/80 text-text-main border border-border-subtle">
+                              All Libraries
+                            </span>
+                          );
+                        }
+                        if (count === 0) {
+                          return (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-amber-950/80 text-amber-300 border border-amber-500/40">
+                              No Libraries
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-accent/15 text-accent border border-accent/30">
+                            {count} {count === 1 ? 'Library' : 'Libraries'}
+                          </span>
+                        );
+                      })()}
                   </div>
                 </div>
               </div>
@@ -540,6 +797,23 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
                   <option value="admin">Administrator</option>
                 </select>
               </div>
+
+              {/* Library Access Controls */}
+              <LibraryAccessFieldset
+                idPrefix={`${baseId}-create`}
+                role={createRole}
+                libraries={libraries}
+                accessMode={createAccessMode}
+                allowedIds={createAllowedIds}
+                onAccessModeChange={(mode) => {
+                  setCreateAccessMode(mode);
+                  if (createError) setCreateError(null);
+                }}
+                onAllowedIdsChange={(ids) => {
+                  setCreateAllowedIds(ids);
+                  if (createError) setCreateError(null);
+                }}
+              />
 
               {/* Avatar Color Swatches */}
               <fieldset className="space-y-2">
@@ -784,6 +1058,23 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
                   </p>
                 )}
               </div>
+
+              {/* Library Access Controls */}
+              <LibraryAccessFieldset
+                idPrefix={`${baseId}-edit`}
+                role={editRole}
+                libraries={libraries}
+                accessMode={editAccessMode}
+                allowedIds={editAllowedIds}
+                onAccessModeChange={(mode) => {
+                  setEditAccessMode(mode);
+                  if (editError) setEditError(null);
+                }}
+                onAllowedIdsChange={(ids) => {
+                  setEditAllowedIds(ids);
+                  if (editError) setEditError(null);
+                }}
+              />
 
               {/* Avatar Color Swatches */}
               <fieldset className="space-y-2">

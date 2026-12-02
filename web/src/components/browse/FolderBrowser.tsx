@@ -35,8 +35,14 @@ interface MediaCardProps {
 
 const MediaCard: FC<MediaCardProps> = ({ item, onSelect, onPlay }) => {
   const [imageFailed, setImageFailed] = useState(false);
-  const posterUrl =
+  const rawPosterUrl =
     item.poster_url || (item.id ? api.getArtworkUrl(item.id, 'poster') : undefined);
+  const posterUrl =
+    rawPosterUrl &&
+    rawPosterUrl.startsWith('/api/v1/libraries/') &&
+    typeof api.appendMediaAuthParams === 'function'
+      ? api.appendMediaAuthParams(rawPosterUrl)
+      : rawPosterUrl;
   useEffect(() => {
     setImageFailed(false);
   }, [posterUrl]);
@@ -230,6 +236,13 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   };
 
   const hasParent = data?.parent_path !== null && data?.parent_path !== undefined;
+  const normalizedImages = data?.images?.map((img) => ({
+    ...img,
+    url:
+      typeof api.appendMediaAuthParams === 'function'
+        ? api.appendMediaAuthParams(img.url)
+        : img.url,
+  }));
 
   return (
     <div className="flex flex-col w-full h-full p-4 sm:p-6 lg:p-8 space-y-6">
@@ -325,7 +338,7 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
           )}
 
           {/* Empty State Banner */}
-          {data.directories.length === 0 && data.items.length === 0 && (!data.images || data.images.length === 0) && (
+          {data.directories.length === 0 && data.items.length === 0 && (!normalizedImages || normalizedImages.length === 0) && (
             <div className="p-16 rounded-xl bg-panel border border-border-subtle flex flex-col items-center justify-center text-center space-y-3">
               <FolderOpen className="w-12 h-12 text-muted" />
               <h3 className="text-base font-medium text-text-main">This folder is empty</h3>
@@ -384,13 +397,13 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
           )}
 
           {/* Images Gallery Grid */}
-          {data.images && data.images.length > 0 && (
+          {normalizedImages && normalizedImages.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <ImageIcon className="w-4 h-4 text-accent" />
                   <h2 className="text-xs font-semibold tracking-wider uppercase text-muted">
-                    Images ({data.images.length})
+                    Images ({normalizedImages.length})
                   </h2>
                 </div>
                 <button
@@ -407,7 +420,7 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                {data.images.map((img, idx) => (
+                {normalizedImages.map((img, idx) => (
                   <div
                     key={img.path}
                     role="button"
@@ -456,9 +469,9 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
       />
 
       {/* Image Viewer / Slideshow Modal */}
-      {data?.images && data.images.length > 0 && (
+      {normalizedImages && normalizedImages.length > 0 && (
         <ImageViewerModal
-          images={data.images}
+          images={normalizedImages}
           initialIndex={selectedImageIndex ?? 0}
           isOpen={selectedImageIndex !== null}
           autoPlay={isSlideshowAutoPlay}

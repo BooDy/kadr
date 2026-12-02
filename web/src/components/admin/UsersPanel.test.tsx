@@ -3,9 +3,35 @@ import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { UsersPanel } from './UsersPanel';
 import { api } from '../../api/client';
-import type { User } from '../../types';
+import type { Library, User } from '../../types';
 
 describe('UsersPanel', () => {
+  const sampleLibraries: Library[] = [
+    {
+      id: 'lib-movies',
+      name: 'Movies',
+      path: '/media/movies',
+      media_type: 'movie',
+      is_private: false,
+      created_at: 1700000000,
+    },
+    {
+      id: 'lib-kids',
+      name: 'Kids',
+      path: '/media/kids',
+      media_type: 'show',
+      is_private: false,
+      created_at: 1700000010,
+    },
+    {
+      id: 'lib-vault',
+      name: 'Private Vault',
+      path: '/media/vault',
+      media_type: 'home_videos',
+      is_private: true,
+      created_at: 1700000020,
+    },
+  ];
   const adminUser: User = {
     id: 'admin-1',
     username: 'admin',
@@ -116,6 +142,7 @@ describe('UsersPanel', () => {
         role: 'standard',
         pin: undefined,
         avatar_color: '#0EA5E9',
+        library_access_mode: 'all',
       });
       expect(onUsersChanged).toHaveBeenCalledWith([adminUser, createdKids]);
       expect(onStatusMessage).toHaveBeenCalledWith(
@@ -305,6 +332,221 @@ describe('UsersPanel', () => {
         clear_pin: true,
       });
       expect(onUsersChanged).toHaveBeenCalledWith([adminUser, clearedViewer]);
+    });
+  });
+
+  it('renders All Libraries, 1 Library, 2 Libraries, and No Libraries badges on Standard profile cards', () => {
+    const unrestrictedStandard: User = {
+      id: 'std-all',
+      username: 'Alice',
+      role: 'standard',
+      has_pin: true,
+      library_access_mode: 'all',
+      allowed_library_ids: [],
+    };
+    const oneLibStandard: User = {
+      id: 'std-one',
+      username: 'Bobby',
+      role: 'standard',
+      has_pin: false,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-kids'],
+    };
+    const twoLibStandard: User = {
+      id: 'std-two',
+      username: 'Clara',
+      role: 'standard',
+      has_pin: true,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-kids', 'lib-movies'],
+    };
+    const zeroLibStandard: User = {
+      id: 'std-zero',
+      username: 'LockedOut',
+      role: 'standard',
+      has_pin: false,
+      library_access_mode: 'selected',
+      allowed_library_ids: [],
+    };
+
+    render(
+      <UsersPanel
+        users={[
+          adminUser,
+          unrestrictedStandard,
+          oneLibStandard,
+          twoLibStandard,
+          zeroLibStandard,
+        ]}
+        libraries={sampleLibraries}
+        currentUser={adminUser}
+        onUsersChanged={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('All Libraries')).toBeInTheDocument();
+    expect(screen.getByText('1 Library')).toBeInTheDocument();
+    expect(screen.getByText('2 Libraries')).toBeInTheDocument();
+    expect(screen.getByText('No Libraries')).toBeInTheDocument();
+  });
+
+  it('supports Selected Libraries Only checklist, Select All / Clear, Private badge, and Admin role note in Create Profile modal', async () => {
+    const createdJunior: User = {
+      id: 'junior-1',
+      username: 'Junior',
+      role: 'standard',
+      has_pin: true,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-kids'],
+    };
+    const createSpy = vi.spyOn(api, 'createUser').mockResolvedValueOnce(createdJunior);
+    const onUsersChanged = vi.fn();
+
+    render(
+      <UsersPanel
+        users={[adminUser]}
+        libraries={sampleLibraries}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Add User Profile/i }));
+    const dialog = screen.getByRole('dialog');
+
+    fireEvent.change(within(dialog).getByLabelText(/Profile Name/i), {
+      target: { value: 'Junior' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/^4-Digit PIN$/i), {
+      target: { value: '2468' },
+    });
+
+    // Switch from All Libraries to Selected Libraries Only
+    fireEvent.click(within(dialog).getByRole('button', { name: /Selected Libraries Only/i }));
+
+    const moviesCheckbox = within(dialog).getByRole('checkbox', { name: 'Movies' });
+    const kidsCheckbox = within(dialog).getByRole('checkbox', { name: 'Kids' });
+    const vaultCheckbox = within(dialog).getByRole('checkbox', { name: 'Private Vault' });
+    expect(within(dialog).getByText('Private')).toBeInTheDocument();
+
+    // Select All checks all libraries, Clear unchecks all
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Select All$/i }));
+    expect(moviesCheckbox).toBeChecked();
+    expect(kidsCheckbox).toBeChecked();
+    expect(vaultCheckbox).toBeChecked();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Clear$/i }));
+    expect(moviesCheckbox).not.toBeChecked();
+    expect(kidsCheckbox).not.toBeChecked();
+    expect(vaultCheckbox).not.toBeChecked();
+
+    // Check only Kids
+    fireEvent.click(kidsCheckbox);
+    expect(kidsCheckbox).toBeChecked();
+
+    // Switching role to Admin hides the checklist and displays the Admin note
+    const roleSelect = within(dialog).getByLabelText(/^Role$/i);
+    fireEvent.change(roleSelect, { target: { value: 'admin' } });
+    expect(within(dialog).queryByRole('checkbox', { name: 'Kids' })).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Administrators always have access to all libraries/i)
+    ).toBeInTheDocument();
+
+    // Switch back to Standard -> checklist reappears with Kids still selected, then submit
+    fireEvent.change(roleSelect, { target: { value: 'standard' } });
+    expect(within(dialog).getByRole('checkbox', { name: 'Kids' })).toBeChecked();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Create Profile/i }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith({
+        username: 'Junior',
+        role: 'standard',
+        pin: '2468',
+        avatar_color: undefined,
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids'],
+      });
+      expect(onUsersChanged).toHaveBeenCalledWith([adminUser, createdJunior]);
+    });
+  });
+
+  it('pre-populates Edit Profile modal from user library access and submits updated allowlist or All Libraries reset', async () => {
+    const restrictedUser: User = {
+      id: 'kids-1',
+      username: 'KidsProfile',
+      role: 'standard',
+      has_pin: false,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-kids'],
+    };
+    const updatedTwoLibs: User = {
+      ...restrictedUser,
+      allowed_library_ids: ['lib-kids', 'lib-movies'],
+    };
+    const updatedAllLibs: User = {
+      ...restrictedUser,
+      library_access_mode: 'all',
+      allowed_library_ids: [],
+    };
+
+    const updateSpy = vi
+      .spyOn(api, 'updateUser')
+      .mockResolvedValueOnce({ profile: updatedTwoLibs })
+      .mockResolvedValueOnce({ profile: updatedAllLibs });
+    const onUsersChanged = vi.fn();
+
+    const { rerender } = render(
+      <UsersPanel
+        users={[adminUser, restrictedUser]}
+        libraries={sampleLibraries}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit KidsProfile' }));
+    let dialog = screen.getByRole('dialog');
+
+    const moviesCheckbox = within(dialog).getByRole('checkbox', { name: 'Movies' });
+    const kidsCheckbox = within(dialog).getByRole('checkbox', { name: 'Kids' });
+    const vaultCheckbox = within(dialog).getByRole('checkbox', { name: 'Private Vault' });
+
+    expect(kidsCheckbox).toBeChecked();
+    expect(moviesCheckbox).not.toBeChecked();
+    expect(vaultCheckbox).not.toBeChecked();
+
+    // Add Movies and save
+    fireEvent.click(moviesCheckbox);
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('kids-1', {
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids', 'lib-movies'],
+      });
+      expect(onUsersChanged).toHaveBeenCalledWith([adminUser, updatedTwoLibs]);
+    });
+
+    // Re-render with updated user and switch back to All Libraries
+    rerender(
+      <UsersPanel
+        users={[adminUser, updatedTwoLibs]}
+        libraries={sampleLibraries}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit KidsProfile' }));
+    dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^All Libraries$/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith('kids-1', {
+        library_access_mode: 'all',
+      });
     });
   });
 });

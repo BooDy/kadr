@@ -2,6 +2,7 @@
 import type { FilterNode } from './filterAst';
 
 export type UserRole = 'admin' | 'standard';
+export type LibraryAccessMode = 'all' | 'selected';
 
 export interface User {
   id: string;
@@ -9,6 +10,8 @@ export interface User {
   role: UserRole;
   has_pin?: boolean;
   avatar_color?: string;
+  library_access_mode?: LibraryAccessMode;
+  allowed_library_ids?: string[];
   created_at?: number;
 }
 
@@ -25,6 +28,8 @@ export interface CreateUserPayload {
   role: UserRole;
   pin?: string;
   avatar_color?: string;
+  library_access_mode?: LibraryAccessMode;
+  allowed_library_ids?: string[];
 }
 
 export interface UpdateSelfProfilePayload {
@@ -47,6 +52,8 @@ export interface AdminUpdateUserPayload {
   avatar_color?: string | null;
   pin?: string;
   clear_pin?: boolean;
+  library_access_mode?: LibraryAccessMode;
+  allowed_library_ids?: string[];
 }
 
 export interface AdminUpdateUserResponse {

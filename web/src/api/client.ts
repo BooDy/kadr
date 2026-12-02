@@ -400,9 +400,7 @@ export class ApiClient {
   }
 
   public getSubtitleStreamUrl(subtitleId: number): string {
-    const token = this.getToken();
-    const base = `${this.baseUrl}/api/v1/subtitles/${subtitleId}/stream.vtt`;
-    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+    return this.appendMediaAuthParams(`/api/v1/subtitles/${subtitleId}/stream.vtt`);
   }
 
   public getArtworkUrl(
@@ -415,6 +413,10 @@ export class ApiClient {
   // Authentication
   public async getProfiles(): Promise<User[]> {
     return this.request<User[]>('/api/v1/users/profiles');
+  }
+
+  public async getAdminUsers(): Promise<User[]> {
+    return this.request<User[]>('/api/v1/users');
   }
 
   public async loginWithPin(
@@ -439,6 +441,12 @@ export class ApiClient {
       ...(res.user?.has_pin !== undefined ? { has_pin: res.user.has_pin } : {}),
       ...(res.user?.avatar_color !== undefined
         ? { avatar_color: res.user.avatar_color }
+        : {}),
+      ...(res.user?.library_access_mode !== undefined
+        ? { library_access_mode: res.user.library_access_mode }
+        : {}),
+      ...(res.user?.allowed_library_ids !== undefined
+        ? { allowed_library_ids: res.user.allowed_library_ids }
         : {}),
     };
 
@@ -1292,17 +1300,36 @@ export class ApiClient {
   }
 }
 
+const FRIENDLY_API_ERROR_MESSAGES: Record<string, string> = {
+  LIBRARY_FORBIDDEN: 'This profile does not have access to that library.',
+  ADMIN_CANNOT_BE_RESTRICTED: 'Administrator profiles always have access to all libraries.',
+  UNKNOWN_LIBRARY: 'One or more selected libraries no longer exist.',
+};
+
 /** Human-readable text for an API error: prefers the server's `message` over its `error` code. */
 export function describeApiError(err: unknown): string {
   if (err instanceof ApiError) {
     const details = err.details;
-    if (
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message: unknown }).message === 'string'
-    ) {
-      return (details as { message: string }).message;
+    if (details && typeof details === 'object') {
+      if (
+        'message' in details &&
+        typeof (details as { message: unknown }).message === 'string'
+      ) {
+        return (details as { message: string }).message;
+      }
+      const rawCode =
+        ('code' in details && typeof (details as { code: unknown }).code === 'string'
+          ? (details as { code: string }).code
+          : undefined) ??
+        ('error' in details && typeof (details as { error: unknown }).error === 'string'
+          ? (details as { error: string }).error
+          : undefined);
+      if (rawCode && rawCode in FRIENDLY_API_ERROR_MESSAGES) {
+        return FRIENDLY_API_ERROR_MESSAGES[rawCode];
+      }
+    }
+    if (err.message in FRIENDLY_API_ERROR_MESSAGES) {
+      return FRIENDLY_API_ERROR_MESSAGES[err.message];
     }
     return err.message;
   }

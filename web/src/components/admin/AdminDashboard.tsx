@@ -95,11 +95,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Load initial data
   const loadData = async () => {
     setIsLoading(true);
+    const loadAdminUsers = async (): Promise<User[]> => {
+      if (typeof api.getAdminUsers === 'function') {
+        try {
+          const adminUsers = await api.getAdminUsers();
+          if (Array.isArray(adminUsers)) {
+            return adminUsers;
+          }
+        } catch {
+          // Fall back to getProfiles when getAdminUsers is unavailable or unmocked
+        }
+      }
+      return typeof api.getProfiles === 'function'
+        ? api.getProfiles().catch(() => [])
+        : [];
+    };
+
     try {
       const [libs, cfg, userList] = await Promise.all([
         api.getLibraries().catch(() => []),
         api.getSystemConfig().catch(() => null),
-        api.getProfiles().catch(() => []),
+        loadAdminUsers(),
       ]);
       setLibraries(libs);
       setUsers(userList);
@@ -677,6 +693,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {activeTab === 'users' && (
         <UsersPanel
           users={users}
+          libraries={libraries}
           currentUser={currentUser}
           onUsersChanged={setUsers}
           onCurrentUserUpdated={onCurrentUserUpdated}

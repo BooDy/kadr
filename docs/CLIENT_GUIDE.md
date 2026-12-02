@@ -64,9 +64,9 @@ http://<server-ip>:8492/api/v1
 | `If-None-Match` | String | Optional conditional `ETag` header (`"<etag>"` or `*`) for `304 Not Modified` validation on storyboard sprite sheets and `/frame` thumbnails |
 
 > [!TIP]
-> **Query-String Authentication for Media Players & Image Loaders**: Native media players (`HTMLVideoElement`, `AVPlayer`, `ExoPlayer`, Tizen `AVPlay`) and `<img>` loaders cannot always attach custom HTTP headers to byte-range, HLS segment, or image sub-requests. Kadr accepts query-parameter authentication across streaming (`/api/v1/stream/{id}`), HLS (`/api/v1/media/{id}/hls/master.m3u8`, which automatically propagates auth query params onto rewritten `.ts` segment URLs), and storyboard trickplay (`/api/v1/media/{id}/storyboard`, `/storyboard/{index}.jpg`, `/frame`):
-> - `?token=<jwt_token>`
-> - `?unlock_token=<unlock_token>` or `?unlocked=<token1>,<token2>`
+> **Query-String Authentication for Media Players & Asset Loaders**: Native media players (`HTMLVideoElement`, `AVPlayer`, `ExoPlayer`, Tizen `AVPlay`), `<track>` subtitle elements, and `<img>` loaders cannot always attach custom HTTP headers to byte-range, HLS segment, subtitle, or image sub-requests:
+> - **Mandatory `AuthUser` Media Routes**: Direct streaming (`/api/v1/stream/{id}`), HLS playlists & segments (`/api/v1/media/{id}/hls/master.m3u8`, which automatically propagates auth query params onto rewritten `.ts` segment URLs, plus `/sessions/{session_id}/segment_{seq}.ts`), and storyboard trickplay (`/api/v1/media/{id}/storyboard`, `/storyboard/{index}.jpg`, `/frame`) **strictly require** a valid user JWT via `Authorization: Bearer <jwt_token>` or `?token=<jwt_token>`, plus `?unlock_token=<unlock_token>` or `?unlocked=<token1>,<token2>` for private libraries.
+> - **Smart TV `<img src>` & `<track src>` Routes (`Option<AuthUser>`)**: Artwork (`/api/v1/artwork/{id}/poster`, `/backdrop`), folder media (`/api/v1/libraries/{id}/thumbnail`, `/image`), and WebVTT subtitles (`/api/v1/subtitles/{subtitle_id}/stream.vtt`) use `Option<AuthUser>`: omitting credentials allows public library `<img src>` / `<track src>` loads (while private libraries still require an unlock token), whereas **supplying** `Authorization` or `?token=` validates the token fail-closed (`401 Unauthorized` if invalid, expired, superseded, or revoked) and enforces per-user library RBAC (`403 LIBRARY_FORBIDDEN` before `403 LIBRARY_LOCKED`).
 >
 > Using `?token=` on `/api/v1/stream/{id}` also prevents HTTP clients from accidentally leaking `Authorization: Bearer` headers to external hosts when following `307 Temporary Redirect` responses on `direct`-mode plugin streams.
 
@@ -240,10 +240,12 @@ For PIN-less `standard` profiles (`has_pin: false`), pass an empty string (or om
     "username": "Admin",
     "role": "admin",
     "has_pin": true,
-    "avatar_color": "#E50914"
+    "avatar_color": "#E50914",
+    "library_access_mode": "all"
   }
 }
 ```
+*(When a `"standard"` profile has `library_access_mode: "selected"` and a non-empty allowlist, `user` also includes `"allowed_library_ids": ["lib-kids", ...]`.)*
 
 #### Rate Limiting & Lockout Protection
 
@@ -267,17 +269,19 @@ Kadr features an IP-based brute-force protector (`RateLimiter`). After **5 conse
 
 - **Method & Route**: `GET /api/v1/auth/me`
 - **Headers**: `Authorization: Bearer <token>`
-- **Response (`200 OK`)**:
+- **Response (`200 OK` — `AuthUserSummary`)**:
   ```json
   {
-    "id": "a1b2c3d4-0000-0000-0000-000000000001",
-    "username": "Admin",
-    "role": "admin",
-    "has_pin": true,
-    "avatar_color": "#E50914"
+    "id": "b2c3d4e5-0000-0000-0000-000000000002",
+    "username": "Kids",
+    "role": "standard",
+    "has_pin": false,
+    "avatar_color": "#0EA5E9",
+    "library_access_mode": "selected",
+    "allowed_library_ids": ["lib-kids"]
   }
   ```
-  *(Note: `avatar_color` is omitted when unset.)*
+  *(Note: `avatar_color` is omitted when unset; `library_access_mode` is `"all"` or `"selected"`, and `allowed_library_ids` is omitted when empty or when `library_access_mode == "all"`.)*
 
 #### Self-Service Profile Update — `PATCH /api/v1/users/me`
 
@@ -324,9 +328,37 @@ Any authenticated `standard` or `admin` user can rename their own display name, 
   - Changing or clearing a PIN increments the user's `token_version`, invalidating older JWTs. Clients **must** replace their stored bearer `token` and cached `user` with the fresh `token` and `user` returned by `PATCH /api/v1/users/me`.
   - Do **not** auto-logout the active session on `401` responses carrying `"code": "INVALID_CURRENT_PIN"` (or `"INVALID_PIN"`); surface the inline error so the user can re-enter their current PIN.
 
-#### Admin User Lifecycle — `POST /api/v1/users`, `PATCH /api/v1/users/{id}` & `DELETE /api/v1/users/{id}`
+#### Admin User Lifecycle & Per-User Library RBAC — `GET /api/v1/users`, `POST /api/v1/users`, `PATCH /api/v1/users/{id}` & `DELETE /api/v1/users/{id}`
 
-All three endpoints require an authenticated `admin` token (`RequireAdmin`, returning `403 Forbidden` for `standard` users).
+All four endpoints require an authenticated `admin` token (`RequireAdmin`, returning `403 Forbidden` for `standard` users).
+
+0. **List Registered Users (with Library RBAC Grants) — `GET /api/v1/users`**
+   - **Response (`200 OK` — `AdminUserView[]`, ordered case-insensitively by `username`)**:
+     ```json
+     [
+       {
+         "id": "a1b2c3d4-0000-0000-0000-000000000001",
+         "username": "Admin",
+         "role": "admin",
+         "has_pin": true,
+         "avatar_color": "#E50914",
+         "library_access_mode": "all",
+         "allowed_library_ids": [],
+         "created_at": 1728300000
+       },
+       {
+         "id": "b2c3d4e5-0000-0000-0000-000000000002",
+         "username": "Kids",
+         "role": "standard",
+         "has_pin": false,
+         "avatar_color": "#0EA5E9",
+         "library_access_mode": "selected",
+         "allowed_library_ids": ["lib-kids"],
+         "created_at": 1728300120
+       }
+     ]
+     ```
+     *(Unlike the public sign-in picker `GET /api/v1/auth/profiles`, which intentionally omits library allowlists, `GET /api/v1/users` includes `library_access_mode`, sorted `allowed_library_ids`, and `created_at`.)*
 
 1. **Create User Profile — `POST /api/v1/users`**
    - **Request Body**:
@@ -335,11 +367,17 @@ All three endpoints require an authenticated `admin` token (`RequireAdmin`, retu
        "username": "Kids",
        "role": "standard",
        "pin": "",
-       "avatar_color": "#0EA5E9"
+       "avatar_color": "#0EA5E9",
+       "library_access_mode": "selected",
+       "allowed_library_ids": ["lib-kids"]
      }
      ```
      - `pin` may be omitted or `""` when `role` is `"standard"` (creates a PIN-less `has_pin: false` profile), and **must** be 4 numeric digits when `role` is `"admin"` (`400 ADMIN_REQUIRES_PIN`, `400 INVALID_PIN`).
-   - **Response (`201 Created`)**: Returns the newly created `ProfileCard` (`{ id, username, role, has_pin, avatar_color? }`) or `409 USERNAME_TAKEN`.
+     - `library_access_mode` *(optional: `"all"` | `"selected"`, defaults to `"all"`)* & `allowed_library_ids` *(optional `string[]`, trimmed/sorted/deduplicated)*:
+       - `admin` profiles **cannot** be restricted (`400 ADMIN_CANNOT_BE_RESTRICTED` if `library_access_mode == "selected"` or `allowed_library_ids` is non-empty); admin UIs should omit both fields when `role == "admin"`.
+       - Every library ID in `allowed_library_ids` must reference an existing library (`400 UNKNOWN_LIBRARY`).
+       - Passing `library_access_mode: "selected"` with `allowed_library_ids: []` is valid and locks the `standard` profile out of all libraries (`No Libraries`).
+   - **Response (`201 Created`)**: Returns the newly created `AdminUserView` (`{ id, username, role, has_pin, avatar_color?, library_access_mode, allowed_library_ids, created_at }`) or `409 USERNAME_TAKEN`.
 
 2. **Update User Profile — `PATCH /api/v1/users/{id}`**
    - **Request Body** (admin override — no `current_pin` required):
@@ -349,11 +387,14 @@ All three endpoints require an authenticated `admin` token (`RequireAdmin`, retu
        "role": "standard",
        "avatar_color": "#10B981",
        "pin": "4321",
-       "clear_pin": false
+       "clear_pin": false,
+       "library_access_mode": "selected",
+       "allowed_library_ids": ["lib-kids", "lib-movies"]
      }
      ```
      - Omit `pin` to leave the existing PIN unchanged; pass 4 digits in `pin` to set/reset the PIN; pass `clear_pin: true` to clear the PIN on a `standard` profile (`400 CONFLICTING_PIN_ACTION` if both `pin` and `clear_pin: true` are sent).
      - Promoting a PIN-less `standard` profile to `"admin"` without supplying a 4-digit `pin`, or clearing the PIN on an `"admin"`, fails with `400 ADMIN_REQUIRES_PIN`.
+     - Promoting a restricted `standard` profile to `"admin"` automatically resets `library_access_mode` to `"all"` and clears `user_library_access` grants (`admin` UIs should omit `library_access_mode` and `allowed_library_ids` when `role == "admin"`). Attempting to restrict an `"admin"` fails with `400 ADMIN_CANNOT_BE_RESTRICTED`, and referencing a deleted library fails with `400 UNKNOWN_LIBRARY`.
      - Demoting the sole remaining `"admin"` fails with `409 LAST_ADMIN`.
    - **Response (`200 OK`)**:
      ```json
@@ -363,7 +404,10 @@ All three endpoints require an authenticated `admin` token (`RequireAdmin`, retu
          "username": "Kids Room",
          "role": "standard",
          "has_pin": true,
-         "avatar_color": "#10B981"
+         "avatar_color": "#10B981",
+         "library_access_mode": "selected",
+         "allowed_library_ids": ["lib-kids", "lib-movies"],
+         "created_at": 1728300120
        }
      }
      ```
@@ -373,17 +417,29 @@ All three endpoints require an authenticated `admin` token (`RequireAdmin`, retu
    - **Response (`200 OK`)**: `{"deleted": true, "id": "<user_id>"}`
    - **Safety Guards**: Rejects self-deletion with `409 CANNOT_DELETE_SELF` and deleting the sole remaining administrator with `409 LAST_ADMIN` (`404 NOT_FOUND` if unknown).
    - **Cascade & Immediate Session Revocation (`token_version` & `UserAuthTracker`)**:
-     - Any mutation to `role` or `pin_hash` (via `PATCH /api/v1/users/me` or `PATCH /api/v1/users/{id}`) atomically increments `users.token_version` in SQLite and updates the in-memory `UserAuthTracker`. Existing JWTs carrying an older `token_version` are immediately rejected with `401 Unauthorized` (`{"error": "Session token has been superseded"}`), and updated `role` / `username` snapshots take effect immediately across all authenticated routes without per-request DB queries.
-     - Deleting a user cascades across `user_playback_states`, `user_favorites`, owned `playlists` (`playlist_items`), and `layout_overrides`, evicts cached per-user layouts and active playback sessions, and marks the user ID revoked in `UserAuthTracker` (`401 {"error": "Session has been revoked"}`).
+     - Any mutation to `role` or `pin_hash` (via `PATCH /api/v1/users/me` or `PATCH /api/v1/users/{id}`) atomically increments `users.token_version` in SQLite and updates the in-memory `UserAuthTracker`. Existing JWTs carrying an older `token_version` are immediately rejected with `401 Unauthorized` (`{"error": "Session token has been superseded"}`). Mutations to `library_access_mode` or `allowed_library_ids` immediately update `UserAuthTracker` in memory so updated `role`, `username`, and library RBAC allowlists take effect across all authenticated routes without per-request DB queries.
+     - Deleting a user cascades across `user_library_access`, `user_playback_states`, `user_favorites`, owned `playlists` (`playlist_items`), and `layout_overrides`, evicts cached per-user layouts and active playback sessions, and marks the user ID revoked in `UserAuthTracker` (`401 {"error": "Session has been revoked"}`).
 
-### 3.4 Private Libraries & Unlock Tokens
+### 3.4 Per-User Library RBAC & Private Unlock Tokens (`LIBRARY_FORBIDDEN` vs `LIBRARY_LOCKED`)
 
-Libraries in Kadr can be designated as **Private** (`is_private: true`), secured with an independent 4-digit PIN. Private libraries are completely hidden from catalog queries, home screen carousels, and item search results until unlocked by the client.
+Kadr enforces two orthogonal layers of library protection:
+1. **Per-User Library RBAC (`library_access_mode` & `allowed_library_ids`)**:
+   - `admin` profiles and `standard` profiles with `library_access_mode: "all"` can access all libraries.
+   - `standard` profiles with `library_access_mode: "selected"` can **only** see and access libraries in `allowed_library_ids`. Unpermitted libraries are completely invisible in `GET /api/v1/libraries`, `GET /api/v1/screens`, home/catalog widgets, FTS5 search (`GET /api/v1/search`), playlists, favorites, and SSE events, and any direct request targeting an unpermitted library or item fails closed with **`403 Forbidden`**:
+     ```json
+     {
+       "error": "LIBRARY_FORBIDDEN",
+       "code": "LIBRARY_FORBIDDEN"
+     }
+     ```
+2. **Private PIN-Locked Libraries (`is_private: true`)**:
+   - Libraries designated as **Private** (`is_private: true`) are additionally secured with an independent 4-digit library PIN. Even when a user is granted RBAC access to a private library (via `"all"` or `"selected"`), its items remain hidden until unlocked with a signed HMAC-SHA256 unlock token.
+   - **Evaluation Precedence**: Kadr **always evaluates per-user library RBAC (`403 LIBRARY_FORBIDDEN`) before private-library PIN lock (`403 LIBRARY_LOCKED`)**. Possessing an unlock token never bypasses `LIBRARY_FORBIDDEN`, and clients must **not** prompt for a library PIN on `LIBRARY_FORBIDDEN` (only prompt for a library PIN on `LIBRARY_LOCKED`).
 
 #### Unlocking a Private Library
 
 - **Method & Route**: `POST /api/v1/libraries/{id}/unlock`
-- **Headers**: `Authorization: Bearer <token>`
+- **Authentication**: **Required** (`Authorization: Bearer <token>` or `?token=<token>`; returns `401 Unauthorized` if missing/invalid, and `403 LIBRARY_FORBIDDEN` before checking the PIN if the profile is not permitted to access `{id}`)
 
 ##### Request Body
 ```json
@@ -1235,8 +1291,8 @@ Kadr streams local video files directly via HTTP `206 Partial Content`, dynamica
 ### 6.1 Direct-Play Streaming Endpoint
 
 - **Method & Route**: `GET /api/v1/stream/{item_id}`
-- **Authentication**: `Authorization: Bearer <token>` header or `?token=<token>` query parameter (optional for public disk items; identifies `user_id` for plugin `/playback/resolve` calls, defaulting to `"anonymous"` when omitted).
-- **Unlock Token (Private Libraries)**: `X-Kadr-Unlocked: <token1>,<token2>` or `X-Library-Unlock-Token: <token>` header, or `?unlocked=<token1>,<token2>` / `?unlock_token=<token>` query parameter (`403 Forbidden` `{"error": "LIBRARY_LOCKED"}` when locked).
+- **Authentication (Required)**: `Authorization: Bearer <token>` header or `?token=<token>` query parameter (`401 Unauthorized` when missing, invalid, expired, or revoked; `403 LIBRARY_FORBIDDEN` when `{item_id}` belongs to a library outside the caller's `allowed_library_ids`).
+- **Unlock Token (Private Libraries)**: `X-Kadr-Unlocked: <token1>,<token2>` or `X-Library-Unlock-Token: <token>` header, or `?unlocked=<token1>,<token2>` / `?unlock_token=<token>` query parameter (`403 Forbidden` `{"error": "LIBRARY_LOCKED", "code": "LIBRARY_LOCKED"}` when locked).
 
 #### Sample Request
 
@@ -1337,8 +1393,8 @@ When direct play is not possible (or when a plugin item returns `409 PLAYBACK_RE
 
 #### 1. Master Playlist Request
 - **Method & Route**: `GET /api/v1/media/{item_id}/hls/master.m3u8`
-- **Authentication**: `Authorization: Bearer <token>` or `?token=<token>`
-- **Unlock Token (Private Libraries)**: `X-Kadr-Unlocked: <token1>,<token2>` / `X-Library-Unlock-Token: <token>` or `?unlocked=<token1>,<token2>` / `?unlock_token=<token>`
+- **Authentication (Required)**: `Authorization: Bearer <token>` or `?token=<token>` (`401 Unauthorized` when missing/invalid; `403 LIBRARY_FORBIDDEN` when unpermitted; also enforced on `/sessions/{session_id}/segment_{seq}.ts` and `DELETE /sessions/{session_id}`)
+- **Unlock Token (Private Libraries)**: `X-Kadr-Unlocked: <token1>,<token2>` / `X-Library-Unlock-Token: <token>` or `?unlocked=<token1>,<token2>` / `?unlock_token=<token>` (`403 LIBRARY_LOCKED` when private and locked)
 
 ##### Query Parameters:
 | Parameter | Type | Default | Description |
@@ -1717,10 +1773,12 @@ Multi-language releases and Blu-ray remuxes frequently bundle several container 
 
 ### 7.2 WebVTT Subtitle Streaming
 
-Clients consume all subtitle sources identically by passing `stream_url` directly to player text track APIs (`<track kind="subtitles" src="...">`, ExoPlayer `SubtitleConfiguration`, or `AVPlayer` text tracks) — **even when transcoding or direct-playing containers like MKV or MP4**:
+Clients consume all subtitle sources identically by passing `stream_url` (normalized with `?token=<jwt>&unlocked=<tokens>` when available) to player text track APIs (`<track kind="subtitles" src="...">`, ExoPlayer `SubtitleConfiguration`, or `AVPlayer` text tracks) — **even when transcoding or direct-playing containers like MKV or MP4**:
 
 - **Method & Route**: `GET /api/v1/subtitles/{subtitle_id}/stream.vtt`
-- **Authentication**: Public / query token fallback supported (`?token=<jwt>`).
+- **Authentication & Access Control (`Option<AuthUser>`)**:
+  - Supports Smart TV / HTML5 `<track src>` requests without custom headers: if neither `Authorization` nor `?token=` is supplied, public-library subtitles stream directly while private-library subtitles require `?unlocked=` / `?unlock_token=` (`403 LIBRARY_LOCKED`).
+  - When `Authorization: Bearer <jwt>` or `?token=<jwt>` **is** supplied, Kadr validates the token fail-closed (`401 Unauthorized` if invalid, expired, superseded, or revoked) and enforces per-user library RBAC (`403 LIBRARY_FORBIDDEN`) before private-library unlock checks (`403 LIBRARY_LOCKED`).
 - **Transparent Extraction, Conversion & Caching**:
   - **Embedded Container Streams (`source: "embedded"`)**: Extracts the muxed stream on demand via `ffmpeg -map 0:{stream_index} -c:s webvtt -f webvtt` (with a 60s timeout and WebVTT header validation).
   - **ASS / SSA Sidecars (`format: "ass"`)**: Converts SubStation Alpha files to WebVTT via `ffmpeg`.
@@ -1784,7 +1842,7 @@ If the user needs a subtitle track not present on disk, clients can search OpenS
 | **Unindexed Video Thumbnail** | `GET /api/v1/libraries/{id}/thumbnail?path={rel_path}` | On-demand video thumbnail extraction for files in library folders. |
 | **Raw Library Image** | `GET /api/v1/libraries/{id}/image?path={rel_path}` | Sandboxed streaming of high-resolution stills, album art, or photo files. |
 
-All image routes include appropriate `Content-Type` headers (`image/jpeg`, `image/png`, `image/webp`, `image/avif`) and security sandboxing against path traversal attacks.
+All image routes include appropriate `Content-Type` headers (`image/jpeg`, `image/png`, `image/webp`, `image/avif`), security sandboxing against path traversal attacks, and `Option<AuthUser>` access checks (allowing unauthenticated `<img src>` loads on public libraries, failing closed with `401 Unauthorized` if a supplied `Authorization` / `?token=` credential is invalid or revoked, and enforcing `403 LIBRARY_FORBIDDEN` before `403 LIBRARY_LOCKED`).
 
 ---
 
@@ -1792,11 +1850,11 @@ All image routes include appropriate `Content-Type` headers (`image/jpeg`, `imag
 
 For local on-disk video items, Kadr generates **10×10 JPEG storyboard sprite sheets** (100 tiles per sheet) in a bounded background `ffmpeg` worker pool (`[storyboard]` in `kadr.toml`), paired with an on-demand single-frame JPEG fallback endpoint (`/frame`) so players can display instant visual seek previews even while sprite sheets are still generating.
 
-#### Authentication & Private Library Unlock Support (All 3 Endpoints)
+#### Authentication & Library Access Support (All 3 Endpoints)
 
-Unlike `GET /api/v1/stream/{item_id}` (where `AuthUser` is optional on public items), **all three storyboard and frame endpoints strictly require user authentication**:
+Like `GET /api/v1/stream/{item_id}` and `/api/v1/media/{item_id}/hls/*`, **all three storyboard and frame endpoints strictly require user authentication (`AuthUser`)**:
 - **User Token (Required)**: `Authorization: Bearer <jwt_token>` header **or** `?token=<jwt_token>` query parameter. Missing or invalid tokens return `401 Unauthorized` (`{"error": "Missing authorization token"}` or `{"error": "Invalid or expired token"}`).
-- **Private Library Unlock (When `is_private == true`)**: `X-Kadr-Unlocked: <token1>,<token2>` or `X-Library-Unlock-Token: <token>` header **or** `?unlocked=<token1>,<token2>` / `?unlock_token=<token>` query parameter. Locked libraries return `403 Forbidden` (`{"error": "LIBRARY_LOCKED"}`).
+- **Per-User Library RBAC & Private Library Unlock**: Returns `403 Forbidden` (`{"error": "LIBRARY_FORBIDDEN", "code": "LIBRARY_FORBIDDEN"}`) if the user is not permitted to access the item's library. When `is_private == true`, requires `X-Kadr-Unlocked: <token1>,<token2>` or `X-Library-Unlock-Token: <token>` header **or** `?unlocked=<token1>,<token2>` / `?unlock_token=<token>` query parameter (`403 Forbidden` `{"error": "LIBRARY_LOCKED", "code": "LIBRARY_LOCKED"}` otherwise).
 - **Unsupported / Non-Video Items (`404 Not Found`)**: Returns `404 Not Found` (`{"error": "Media item has no video stream"}`) for `Music`, `Audiobook`, `Show`, `Season`, and `LiveChannel` items, all plugin-backed virtual items (`plugin://<plugin_id>/<remote_id>`), items with `duration_seconds <= 0`, audio-only files (`.mp3`, `.flac`, `.aac`, `.ogg`, `.wav`, `.m4a`, `.opus` with no video codec), and files marked `.novideo` after `ffmpeg` probes zero video frames.
 - **Subsystem Availability (`503 Service Unavailable`)**: Returns `503 Service Unavailable` (`{"error": "Storyboard generation unavailable"}`) when `storyboard.enabled = false` or `ffmpeg` is not installed on the server host.
 
@@ -2004,10 +2062,10 @@ stateDiagram-v2
 
 ### 8.1 Listing Libraries & Virtual Plugin Libraries (`GET /api/v1/libraries`)
 
-Clients can query all registered libraries on the server (both local disk libraries and plugin-published virtual libraries):
+Clients query the libraries accessible to the active user profile (both local disk libraries and plugin-published virtual libraries):
 
 - **Method & Route**: `GET /api/v1/libraries`
-- **Authentication**: Public / `Authorization: Bearer <token>`
+- **Authentication (Required)**: `Authorization: Bearer <token>` or `?token=<token>` (`401 Unauthorized` when missing/invalid; automatically filters out libraries outside a `standard` profile's `allowed_library_ids` when `library_access_mode == "selected"`)
 - **Response (`200 OK` — `Library[]`)**:
 
 ```json
@@ -2050,7 +2108,7 @@ For local disk libraries organized in customized directory hierarchies (e.g. `Mo
 - **Method & Route**: `GET /api/v1/libraries/{id}/folders`
 - **Query Parameters**:
   - `path`: Subdirectory path relative to the library root (e.g. `path=Sci-Fi/Dune`). Omit for root.
-- **Headers**: `Authorization: Bearer <token>`, optional `X-Kadr-Unlocked: <token1>,<token2>` / `X-Library-Unlock-Token: <token>`
+- **Authentication (Required)**: `Authorization: Bearer <token>` or `?token=<token>`, optional `X-Kadr-Unlocked: <token1>,<token2>` / `X-Library-Unlock-Token: <token>` (`401 Unauthorized` if unauthenticated, `403 LIBRARY_FORBIDDEN` if outside `allowed_library_ids`, `403 LIBRARY_LOCKED` if private and locked)
 - **Response Code**: `200 OK` (`404 Not Found` `{"error": "Library path not found on disk"}` if called on a `plugin://` virtual library)
 
 #### Response Payload (`LibraryFolderResponse`)
@@ -3115,12 +3173,13 @@ try {
 | `400 Bad Request` | `{"error": "Invalid target_device '...'"}` / `{"error": "Invalid local_time '...'"}` / `{"error": "Invalid time_window in widget '...': ..."}` | Unknown `target_device`, malformed `local_time` (`HH:MM`), or `time_window` with invalid `HH:MM` or `start == end`. | Pass `all\|tv\|web\|mobile`, 24-hour `00:00..23:59` timestamps, and distinct `start` / `end` bounds. |
 | `400 Bad Request` | `{"error": "Invalid audio_track index"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called with `?audio_track=<n>` not present in `AudioStreamInfo[]`. | Select `audio_index` values returned by `GET /api/v1/items/{id}/audio-tracks`. |
 | `400 Bad Request` | `{"error": "Live items do not support watch state"}` / `{"error": "item_ids must contain 1..=500 items"}` | `PUT /api/v1/playback/states/{id}` called on a `live_channel` item, or `PUT /api/v1/playback/states` called with `0` or `> 500` unique `item_ids`. | Hide Mark Watched on `live_channel` items and chunk batch watch-state updates into slices of `<= 500` unique IDs. |
-| `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | User creation or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep modal state intact. |
+| `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"ADMIN_CANNOT_BE_RESTRICTED"` / `"UNKNOWN_LIBRARY"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | User creation or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, attempting to restrict library access on an `admin` profile, unknown library ID in `allowed_library_ids`, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep modal state intact. |
 | `400 Bad Request` | `{"error": "TMDB_NOT_CONFIGURED", "message": "..."}` / `"INVALID_TITLE"` / `"INVALID_RATING"` / `"BLOCKED_URL"` / `"UNSUPPORTED_IMAGE"` / `"ARTWORK_TOO_LARGE"` | TMDb disabled or missing API key on `/tmdb/*`, empty title or out-of-range rating (`0.0..=10.0`) on `PATCH /api/v1/items/{id}/metadata`, or rejected custom artwork URL. | Prompt admin to configure TMDb under `Administration > Metadata & TMDb` or validate form inputs. |
-| `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT, or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
+| `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT — including invalid/expired/revoked credentials supplied on `Option<AuthUser>` `<img src>` / `<track src>` / SSE routes — or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
 | `401 Unauthorized` | `{"error": "Current PIN is incorrect", "code": "INVALID_CURRENT_PIN"}` | Incorrect `current_pin` supplied to `PATCH /api/v1/users/me`. | Keep user signed in and display an inline error on the Current PIN input. |
 | `403 Forbidden` | `{"error": "Forbidden"}` | Non-owner, non-admin caller attempting to update, add/remove/reorder items, or delete another user's public playlist; or `Standard` user attempting to read/save/reset `scope_user_id=global` or another user's scoped screen layout. | Hide edit/reorder/delete controls whenever `summary.is_editable == false`, and lock non-admin Layout Studio sessions to `scope_user_id=me`. |
-| `403 Forbidden` | `{"error": "LIBRARY_LOCKED"}` | Request accesses `/stream/{id}`, `/hls/*`, `/storyboard*`, `/frame`, `/items/{id}`, `/items/{id}/audio-tracks`, `/playback/states*`, `/favorites/{id}`, `/libraries/{id}/folders`, or adds/removes a locked private-library item in a playlist without a valid unlock token. | Present 4-digit Library PIN dialog, call `POST /api/v1/libraries/{id}/unlock`, attach `X-Kadr-Unlocked` / `X-Library-Unlock-Token` (or `?unlocked=`), and retry. |
+| `403 Forbidden` | `{"error": "LIBRARY_FORBIDDEN", "code": "LIBRARY_FORBIDDEN"}` | Authenticated `standard` profile with `library_access_mode: "selected"` accessed a library, folder, screen, item, stream, HLS playlist/segment, storyboard/frame, subtitle, artwork, favorite, playback state, or unlock route outside `allowed_library_ids` (evaluated **before** `LIBRARY_LOCKED`). | Show an access-restricted message (do **not** prompt for a library PIN) and refresh `/api/v1/libraries` / `/api/v1/screens`. |
+| `403 Forbidden` | `{"error": "LIBRARY_LOCKED", "code": "LIBRARY_LOCKED"}` | Request accesses a permitted private (`is_private: true`) library across `/stream/{id}`, `/hls/*`, `/storyboard*`, `/frame`, `/subtitles/{id}/stream.vtt`, `/artwork/*`, `/items/{id}`, `/items/{id}/audio-tracks`, `/playback/states*`, `/favorites/{id}`, `/libraries/{id}/folders\|image\|thumbnail`, or playlist mutations without a valid unlock token. | Present 4-digit Library PIN dialog, call `POST /api/v1/libraries/{id}/unlock`, attach `X-Kadr-Unlocked` / `X-Library-Unlock-Token` (or `?unlocked=`), and retry. |
 | `404 Not Found` | `{"error": "Playlist not found"}` | Playlist UUID does not exist, or playlist is private (`is_public == false`) and owned by another user. | Remove stale playlist reference and navigate back to Playlists overview. |
 | `404 Not Found` | `{"error": "Media item not found"}` / `{"error": "Item not found in playlist"}` / `{"error": "Media file missing from disk"}` | Referenced `media_item_id`, `library_id`, folder, subtitle, HLS session, or underlying media file does not exist. | Display a friendly error state; refresh playlist or catalog view. |
 | `404 Not Found` | `{"error": "Media item has no video stream"}` / `{"error": "Storyboard sheet index out of range"}` / `{"error": "Storyboard sheet not found"}` / `{"error": "Frame not found"}` | Storyboard or `/frame` requested for a plugin item, `LiveChannel`, audio/container item, `duration_seconds <= 0`, `.novideo` file, or out-of-range sheet index. | Disable visual scrub thumbnails for the active session and show timestamp pill only. |

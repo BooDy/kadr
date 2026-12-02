@@ -48,6 +48,7 @@ describe('AdminDashboard Component', () => {
     vi.clearAllMocks();
     vi.spyOn(api, 'getLibraries').mockResolvedValue(mockLibraries);
     vi.spyOn(api, 'getSystemConfig').mockResolvedValue(mockConfig);
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValue(mockUsers);
     vi.spyOn(api, 'getProfiles').mockResolvedValue(mockUsers);
     vi.spyOn(api, 'getMetadataSettings').mockResolvedValue({
       enabled: false,
@@ -630,6 +631,67 @@ describe('AdminDashboard Component', () => {
       expect(screen.getByRole('switch', { name: /Enable plugins/i })).toBeDefined()
     );
     expect(api.getPluginSettings).toHaveBeenCalled();
+  });
+
+  it('loads users via api.getAdminUsers when available and passes libraries to UsersPanel', async () => {
+    const adminUsers: User[] = [
+      {
+        id: 'u1',
+        username: 'admin',
+        role: 'admin',
+        has_pin: true,
+        library_access_mode: 'all',
+        allowed_library_ids: [],
+      },
+      {
+        id: 'u2',
+        username: 'viewer',
+        role: 'standard',
+        has_pin: false,
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-1'],
+      },
+    ];
+    const getAdminUsersSpy = vi
+      .spyOn(api, 'getAdminUsers')
+      .mockResolvedValueOnce(adminUsers);
+
+    render(<AdminDashboard initialTab="users" />);
+
+    await waitFor(() => {
+      expect(getAdminUsersSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('1 Library')).toBeInTheDocument();
+    });
+
+    // Open Add User Profile -> Selected Libraries Only -> verify libraries passed from AdminDashboard
+    fireEvent.click(screen.getByRole('button', { name: /Add User Profile/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Selected Libraries Only/i }));
+    expect(screen.getByRole('checkbox', { name: 'Featured Movies' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'TV Series' })).toBeInTheDocument();
+  });
+
+  it('falls back to api.getProfiles when api.getAdminUsers is absent on partial test mocks', async () => {
+    const origDesc = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(api),
+      'getAdminUsers'
+    );
+    Object.defineProperty(api, 'getAdminUsers', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      render(<AdminDashboard initialTab="users" />);
+      await waitFor(() => {
+        expect(api.getProfiles).toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'viewer' })).toBeInTheDocument();
+      });
+    } finally {
+      delete (api as unknown as Record<string, unknown>).getAdminUsers;
+      if (origDesc) {
+        Object.defineProperty(Object.getPrototypeOf(api), 'getAdminUsers', origDesc);
+      }
+    }
   });
 });
 
