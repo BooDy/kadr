@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::{Extension, Path, Query, RawQuery},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get},
     Json, Router,
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+use crate::api::access_guard::verify_library_id_access;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::plugins::playback::plugin_error_response;
@@ -29,7 +30,7 @@ use kadr_core::plugin::{ClientCapabilities, PlaybackMode, PlaybackSource};
 #[allow(clippy::too_many_arguments)]
 async fn record_hls_issue(
     error_service: &Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
-    auth_user: &Option<AuthUser>,
+    auth_user: &AuthUser,
     item: &MediaItem,
     hls_session_id: Option<String>,
     stage: PlaybackErrorStage,
@@ -49,8 +50,8 @@ async fn record_hls_issue(
             source: PlaybackErrorSource::Server,
             client_name: None,
             driver: Some("ffmpeg".to_string()),
-            user_id: auth_user.as_ref().map(|u| u.id.clone()),
-            username: auth_user.as_ref().map(|u| u.username.clone()),
+            user_id: Some(auth_user.id.clone()),
+            username: Some(auth_user.username.clone()),
             media_item_id: item.id,
             media_title: Some(item.title.clone()),
             session_id: None,
@@ -95,11 +96,12 @@ pub fn parse_segment_seq(segment: &str) -> Option<u32> {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn master_playlist(
+    auth_user: AuthUser,
     Path(item_id): Path<i64>,
     Query(query): Query<HlsQuery>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     unlocked: UnlockedLibraries,
-    auth_user: Option<AuthUser>,
     plugins: Option<Extension<PluginService>>,
     audio_probe: Option<Extension<Arc<crate::api::audio_routes::AudioProbeService>>>,
     error_service: Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
@@ -126,26 +128,18 @@ pub async fn master_playlist(
         }
     };
 
-    match lib_repo.get_by_id(&item.library_id).await {
-        Ok(Some(library)) => {
-            if library.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                )
-                    .into_response();
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::error!("Failed to fetch library for HLS streaming item {item_id}: {err}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
-            )
-                .into_response();
-        }
-    }
+    let library = match verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await
+    {
+        Ok(lib) => lib,
+        Err(err) => return err.into_response(),
+    };
 
     let start_secs = query.start_time.unwrap_or(0.0);
     let stage = if start_secs > 0.0 {
@@ -165,10 +159,6 @@ pub async fn master_playlist(
                 "Plugins are not available".to_string(),
             ));
         };
-        let user_id = auth_user
-            .as_ref()
-            .map(|u| u.id.clone())
-            .unwrap_or_else(|| "anonymous".to_string());
         let capabilities = ClientCapabilities {
             codecs: [query.video_codec.clone(), query.audio_codec.clone()]
                 .into_iter()
@@ -177,7 +167,10 @@ pub async fn master_playlist(
             containers: Vec::new(),
             max_height: query.max_height,
         };
-        match plugins.resolve_item(&item, &user_id, capabilities).await {
+        match plugins
+            .resolve_item(&item, &auth_user.id, capabilities)
+            .await
+        {
             // Direct descriptors are not SSRF-validated, so they are never handed to ffmpeg.
             Ok(d) if d.mode == PlaybackMode::Direct => {
                 return (
@@ -380,18 +373,42 @@ pub async fn master_playlist(
         }
     };
 
-    let auth_params: Vec<&str> = raw_query
+    let mut forwarded_auth_query: Vec<String> = raw_query
         .as_deref()
         .unwrap_or_default()
         .split('&')
         .filter(|p| {
             p.starts_with("token=") || p.starts_with("unlocked=") || p.starts_with("unlock_token=")
         })
+        .map(str::to_string)
         .collect();
-    let query_suffix = if auth_params.is_empty() {
+
+    if !forwarded_auth_query.iter().any(|p| p.starts_with("token=")) {
+        if let Some(bearer_token) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            forwarded_auth_query.push(format!("token={}", urlencoding::encode(bearer_token)));
+        }
+    }
+
+    if library.is_private
+        && !forwarded_auth_query
+            .iter()
+            .any(|p| p.starts_with("unlocked=") || p.starts_with("unlock_token="))
+    {
+        if let Some(raw_unlock) = unlocked.raw_token_for(&library.id) {
+            forwarded_auth_query.push(format!("unlocked={}", urlencoding::encode(raw_unlock)));
+        }
+    }
+
+    let query_suffix = if forwarded_auth_query.is_empty() {
         String::new()
     } else {
-        format!("?{}", auth_params.join("&"))
+        format!("?{}", forwarded_auth_query.join("&"))
     };
 
     let mut rewritten = String::with_capacity(playlist_content.len() + 256);
@@ -428,7 +445,7 @@ pub async fn master_playlist(
 pub async fn stream_segment(
     Path((item_id, session_id, segment)): Path<(i64, String, String)>,
     unlocked: UnlockedLibraries,
-    auth_user: Option<AuthUser>,
+    auth_result: Result<AuthUser, Response>,
     error_service: Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
@@ -453,26 +470,10 @@ pub async fn stream_segment(
         }
     };
 
-    let session = match session_mgr.get_session(&session_id).await {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Session not found" })),
-            )
-                .into_response();
-        }
+    let auth_user = match auth_result {
+        Ok(u) => u,
+        Err(resp) => return resp,
     };
-
-    if session.media_id != item_id {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Session does not match media item" })),
-        )
-            .into_response();
-    }
-
-    session.touch();
 
     let item = match media_repo.get_by_id(item_id).await {
         Ok(Some(i)) => i,
@@ -493,26 +494,38 @@ pub async fn stream_segment(
         }
     };
 
-    match lib_repo.get_by_id(&item.library_id).await {
-        Ok(Some(library)) => {
-            if library.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                )
-                    .into_response();
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::error!("Failed to fetch library for HLS segment streaming {item_id}: {err}");
+    if let Err(err) = verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await
+    {
+        return err.into_response();
+    }
+
+    let session = match session_mgr.get_session(&session_id).await {
+        Some(s) => s,
+        None => {
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Session not found" })),
             )
                 .into_response();
         }
+    };
+
+    if session.media_id != item_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Session does not match media item" })),
+        )
+            .into_response();
     }
+
+    session.touch();
 
     let stage = if seq == 0 && session.params.start_time > 0.0 {
         PlaybackErrorStage::Seek
@@ -626,6 +639,10 @@ pub async fn stream_segment(
 
 pub async fn delete_session(
     Path((item_id, session_id)): Path<(i64, String)>,
+    unlocked: UnlockedLibraries,
+    auth_result: Result<AuthUser, Response>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(session_mgr): Extension<Arc<HlsSessionManager>>,
 ) -> Response {
     if Uuid::parse_str(&session_id).is_err() {
@@ -634,6 +651,42 @@ pub async fn delete_session(
             Json(serde_json::json!({ "error": "Invalid session ID format" })),
         )
             .into_response();
+    }
+
+    let auth_user = match auth_result {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    let item = match media_repo.get_by_id(item_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Media item not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            tracing::error!("Failed to fetch media item {item_id}: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            )
+                .into_response();
+        }
+    };
+
+    if let Err(err) = verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await
+    {
+        return err.into_response();
     }
 
     if let Some(session) = session_mgr.get_session(&session_id).await {
@@ -689,6 +742,7 @@ mod tests {
         MediaItemRepository,
         Arc<HlsSessionManager>,
         Arc<PlaybackErrorService>,
+        String,
     ) {
         let pool = create_in_memory_pool().unwrap();
         initialize_database(&pool).await.unwrap();
@@ -715,14 +769,31 @@ mod tests {
             .await
             .unwrap();
 
+        let jwt_svc =
+            crate::auth::jwt::JwtService::new("hls-routes-unit-test-secret-32-bytes!", 3600);
+        let token = jwt_svc
+            .generate_token(&kadr_core::models::User {
+                id: "u-hls-test".to_string(),
+                username: "hls-viewer".to_string(),
+                pin_hash: String::new(),
+                role: kadr_core::models::UserRole::Standard,
+                created_at: 1_700_000_000,
+                avatar_color: None,
+                token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
+            })
+            .unwrap();
+
         let session_mgr = Arc::new(HlsSessionManager::new(settings));
         let router = hls_routes()
+            .layer(Extension(jwt_svc))
             .layer(Extension(media_repo.clone()))
             .layer(Extension(lib_repo))
             .layer(Extension(session_mgr.clone()))
             .layer(Extension(error_service.clone()));
 
-        (router, media_repo, session_mgr, error_service)
+        (router, media_repo, session_mgr, error_service, token)
     }
 
     async fn insert_hls_test_item(
@@ -776,7 +847,7 @@ mod tests {
             temp_dir: dir.path().join("hls-tmp"),
             ..Default::default()
         };
-        let (app, media_repo, _mgr, error_service) = setup_hls_test_router(settings).await;
+        let (app, media_repo, _mgr, error_service, token) = setup_hls_test_router(settings).await;
 
         let missing_path = dir.path().join("missing-movie.mkv");
         let item_id = insert_hls_test_item(&media_repo, "Arrival", missing_path).await;
@@ -788,6 +859,7 @@ mod tests {
                     .uri(format!(
                         "/api/v1/media/{item_id}/hls/master.m3u8?start_time=600"
                     ))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -818,7 +890,7 @@ mod tests {
             temp_dir: dir.path().join("hls-tmp"),
             ..Default::default()
         };
-        let (app, media_repo, _mgr, error_service) = setup_hls_test_router(settings).await;
+        let (app, media_repo, _mgr, error_service, token) = setup_hls_test_router(settings).await;
 
         let video_path = dir.path().join("movie.mkv");
         tokio::fs::write(&video_path, b"fake-video-payload")
@@ -831,6 +903,7 @@ mod tests {
                 Request::builder()
                     .method("GET")
                     .uri(format!("/api/v1/media/{item_id}/hls/master.m3u8"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -859,7 +932,8 @@ mod tests {
             temp_dir: dir.path().join("hls-tmp"),
             ..Default::default()
         };
-        let (app, media_repo, session_mgr, error_service) = setup_hls_test_router(settings).await;
+        let (app, media_repo, session_mgr, error_service, token) =
+            setup_hls_test_router(settings).await;
 
         let video_path = dir.path().join("movie.mkv");
         tokio::fs::write(&video_path, b"fake-video-payload")
@@ -893,6 +967,7 @@ mod tests {
                     .uri(format!(
                         "/api/v1/media/{item_id}/hls/sessions/{session_id}/segment_0002.ts"
                     ))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
             )

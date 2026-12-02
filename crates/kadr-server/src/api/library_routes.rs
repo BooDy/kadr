@@ -24,7 +24,9 @@ use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
 use tracing::{error, info};
 
-use crate::api::access_guard::{check_user_library_access, LibraryDenial};
+use crate::api::access_guard::{
+    check_user_library_access, verify_optional_user_asset_library_access, LibraryDenial,
+};
 use crate::api::auth_routes::ClientIp;
 use crate::api::unlock_token::{UnlockTokenService, UnlockedLibraries};
 use crate::auth::jwt::{AuthUser, RequireAdmin};
@@ -1338,8 +1340,9 @@ pub async fn browse_library_folders(
     }))
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ThumbnailQuery {
+    #[serde(default)]
     pub path: String,
 }
 
@@ -1347,38 +1350,25 @@ pub struct ThumbnailQuery {
 ///
 /// On-demand thumbnail extraction route for unindexed video files in library folders.
 pub async fn get_library_thumbnail(
+    auth_user: Option<AuthUser>,
     unlocked: UnlockedLibraries,
     Path(id): Path<String>,
     Query(query): Query<ThumbnailQuery>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(pipeline): Extension<Arc<IngestPipeline>>,
 ) -> Response {
-    let library = match lib_repo.get_by_id(&id).await {
-        Ok(Some(lib)) => lib,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Library not found" })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            error!(error = %e, library_id = %id, "Failed to load library");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
-            )
-                .into_response();
-        }
+    let library = match verify_optional_user_asset_library_access(
+        auth_user.as_ref(),
+        &id,
+        &unlocked,
+        &lib_repo,
+        "Library not found",
+    )
+    .await
+    {
+        Ok(lib) => lib,
+        Err(err) => return err.into_response(),
     };
-
-    if library.is_private && !unlocked.is_unlocked(&library.id) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-        )
-            .into_response();
-    }
 
     let trimmed = query.path.trim();
     if trimmed.is_empty() {
@@ -1580,8 +1570,9 @@ fn resolve_image_mime(path: &std::path::Path) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ImageQuery {
+    #[serde(default)]
     pub path: String,
 }
 
@@ -1589,37 +1580,24 @@ pub struct ImageQuery {
 ///
 /// Streams raw image files from within library folders with security sandboxing and caching.
 pub async fn get_library_image(
+    auth_user: Option<AuthUser>,
     unlocked: UnlockedLibraries,
     Path(id): Path<String>,
     Query(query): Query<ImageQuery>,
     Extension(lib_repo): Extension<LibraryRepository>,
 ) -> Response {
-    let library = match lib_repo.get_by_id(&id).await {
-        Ok(Some(lib)) => lib,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Library not found" })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            error!(error = %e, library_id = %id, "Failed to load library");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
-            )
-                .into_response();
-        }
+    let library = match verify_optional_user_asset_library_access(
+        auth_user.as_ref(),
+        &id,
+        &unlocked,
+        &lib_repo,
+        "Library not found",
+    )
+    .await
+    {
+        Ok(lib) => lib,
+        Err(err) => return err.into_response(),
     };
-
-    if library.is_private && !unlocked.is_unlocked(&library.id) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-        )
-            .into_response();
-    }
 
     let trimmed = query.path.trim();
     if trimmed.is_empty() {

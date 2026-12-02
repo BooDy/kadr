@@ -18,6 +18,7 @@ use kadr_core::models::{
     Library, LibraryAccessMode, MediaItem, MediaMetadata, MediaType, TechnicalInfo, User, UserRole,
     WatchState,
 };
+use kadr_core::subtitles::{SubtitleFormat, SubtitleSource, SubtitleTrack};
 use kadr_server::api::create_router_with_events;
 use kadr_server::auth::jwt::JwtService;
 use kadr_server::auth::pin::hash_pin;
@@ -26,6 +27,7 @@ use kadr_server::events::EventBus;
 use kadr_server::layout::{default_library_layout, LayoutRegistry};
 use kadr_server::playback::SessionRegistry;
 use kadr_server::resolver::WidgetResolver;
+use kadr_server::streaming::hls::session::HlsSessionManager;
 use kadr_server::subtitles::{OpenSubtitlesClient, SubtitleDeliveryService};
 use kadr_server::telemetry::TelemetryCollector;
 use kadr_storage::pool::{create_pool, initialize_database};
@@ -49,6 +51,9 @@ struct RbacTestEnv {
     kids_item_id: i64,
     adult_item_id: i64,
     vault_item_id: i64,
+    kids_sub_id: i64,
+    adult_sub_id: i64,
+    vault_sub_id: i64,
     shared_playlist_id: String,
     kids_playlist_id: String,
     horror_dir: PathBuf,
@@ -64,21 +69,57 @@ async fn setup_rbac_env() -> RbacTestEnv {
     let adult_dir = temp_dir.path().join("media_adult");
     let vault_dir = temp_dir.path().join("media_vault");
     let horror_dir = temp_dir.path().join("media_horror");
+    let art_dir = temp_dir.path().join("art");
     std::fs::create_dir_all(&kids_dir).unwrap();
     std::fs::create_dir_all(&adult_dir).unwrap();
     std::fs::create_dir_all(&vault_dir).unwrap();
     std::fs::create_dir_all(&horror_dir).unwrap();
+    std::fs::create_dir_all(&art_dir).unwrap();
 
     let kids_file = kids_dir.join("ToyStory.mp4");
     let adult_file = adult_dir.join("Heat.mp4");
     let vault_file = vault_dir.join("TopSecret.mp4");
     let vault_photo = vault_dir.join("cover.jpg");
     let kids_photo = kids_dir.join("banner.jpg");
+    let adult_photo = adult_dir.join("poster_still.jpg");
     std::fs::write(&kids_file, b"kids-video").unwrap();
     std::fs::write(&adult_file, b"adult-video").unwrap();
     std::fs::write(&vault_file, b"vault-video").unwrap();
     std::fs::write(&vault_photo, b"vault-photo").unwrap();
     std::fs::write(&kids_photo, b"kids-photo").unwrap();
+    std::fs::write(&adult_photo, b"adult-photo").unwrap();
+
+    let kids_poster = art_dir.join("kids_poster.jpg");
+    let kids_backdrop = art_dir.join("kids_backdrop.jpg");
+    let adult_poster = art_dir.join("adult_poster.jpg");
+    let adult_backdrop = art_dir.join("adult_backdrop.jpg");
+    let vault_poster = art_dir.join("vault_poster.jpg");
+    let vault_backdrop = art_dir.join("vault_backdrop.jpg");
+    std::fs::write(&kids_poster, b"kids-poster-jpeg").unwrap();
+    std::fs::write(&kids_backdrop, b"kids-backdrop-jpeg").unwrap();
+    std::fs::write(&adult_poster, b"adult-poster-jpeg").unwrap();
+    std::fs::write(&adult_backdrop, b"adult-backdrop-jpeg").unwrap();
+    std::fs::write(&vault_poster, b"vault-poster-jpeg").unwrap();
+    std::fs::write(&vault_backdrop, b"vault-backdrop-jpeg").unwrap();
+
+    let kids_srt = kids_dir.join("ToyStory.en.srt");
+    let adult_srt = adult_dir.join("Heat.en.srt");
+    let vault_srt = vault_dir.join("TopSecret.en.srt");
+    std::fs::write(
+        &kids_srt,
+        "1\n00:00:01,000 --> 00:00:03,000\nTo infinity and beyond!\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &adult_srt,
+        "1\n00:00:01,000 --> 00:00:03,000\nAdult dialogue line.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &vault_srt,
+        "1\n00:00:01,000 --> 00:00:03,000\nClassified vault subtitle.\n",
+    )
+    .unwrap();
 
     let user_repo = UserRepository::new(pool.clone());
     let lib_repo = LibraryRepository::new(pool.clone());
@@ -197,8 +238,8 @@ async fn setup_rbac_env() -> RbacTestEnv {
                     studio: Some("Pixar".to_string()),
                     director: Some("John Lasseter".to_string()),
                     rating: Some(8.3),
-                    poster_path: Some("/art/kids_poster.jpg".to_string()),
-                    backdrop_path: Some("/art/kids_backdrop.jpg".to_string()),
+                    poster_path: Some(kids_poster.to_string_lossy().into_owned()),
+                    backdrop_path: Some(kids_backdrop.to_string_lossy().into_owned()),
                     ..Default::default()
                 },
                 locked_fields: Vec::new(),
@@ -229,8 +270,8 @@ async fn setup_rbac_env() -> RbacTestEnv {
                     studio: Some("Warner Bros".to_string()),
                     director: Some("Michael Mann".to_string()),
                     rating: Some(9.2),
-                    poster_path: Some("/art/adult_poster.jpg".to_string()),
-                    backdrop_path: Some("/art/adult_backdrop.jpg".to_string()),
+                    poster_path: Some(adult_poster.to_string_lossy().into_owned()),
+                    backdrop_path: Some(adult_backdrop.to_string_lossy().into_owned()),
                     ..Default::default()
                 },
                 locked_fields: Vec::new(),
@@ -261,8 +302,8 @@ async fn setup_rbac_env() -> RbacTestEnv {
                     studio: Some("Vault Studio".to_string()),
                     director: Some("Vault Director".to_string()),
                     rating: Some(9.9),
-                    poster_path: Some("/art/vault_poster.jpg".to_string()),
-                    backdrop_path: Some("/art/vault_backdrop.jpg".to_string()),
+                    poster_path: Some(vault_poster.to_string_lossy().into_owned()),
+                    backdrop_path: Some(vault_backdrop.to_string_lossy().into_owned()),
                     ..Default::default()
                 },
                 locked_fields: Vec::new(),
@@ -279,6 +320,55 @@ async fn setup_rbac_env() -> RbacTestEnv {
         .unwrap();
     let vault_item_id = media_repo.list_by_library("lib-vault", 1, 0).await.unwrap()[0]
         .id
+        .unwrap();
+
+    let kids_sub_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id: kids_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "en".to_string(),
+            title: Some("Kids English".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(kids_srt.to_string_lossy().into_owned()),
+            stream_index: None,
+            is_default: true,
+            is_forced: false,
+            created_at: 1_700_005_100,
+        })
+        .await
+        .unwrap();
+    let adult_sub_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id: adult_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "en".to_string(),
+            title: Some("Adult English".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(adult_srt.to_string_lossy().into_owned()),
+            stream_index: None,
+            is_default: true,
+            is_forced: false,
+            created_at: 1_700_005_101,
+        })
+        .await
+        .unwrap();
+    let vault_sub_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id: vault_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "en".to_string(),
+            title: Some("Vault English".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(vault_srt.to_string_lossy().into_owned()),
+            stream_index: None,
+            is_default: true,
+            is_forced: false,
+            created_at: 1_700_005_102,
+        })
+        .await
         .unwrap();
 
     // Seed pre-existing favorite & in-progress state on `adult_item_id` for `u-kids`
@@ -401,6 +491,9 @@ async fn setup_rbac_env() -> RbacTestEnv {
         kids_item_id,
         adult_item_id,
         vault_item_id,
+        kids_sub_id,
+        adult_sub_id,
+        vault_sub_id,
         shared_playlist_id,
         kids_playlist_id,
         horror_dir,
@@ -1655,5 +1748,664 @@ async fn test_missing_library_row_fails_closed_across_item_metadata_and_playback
                 assert_ne!(c.id, env.vault_item_id, "home screen leaked vault_item_id");
             }
         }
+    }
+}
+
+async fn send_raw_bytes(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    unlocked_header: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    if let Some(uh) = unlocked_header {
+        builder = builder.header("X-Kadr-Unlocked", uh);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    (status, headers, bytes)
+}
+
+#[tokio::test]
+async fn test_part_b_unauthenticated_media_hls_and_storyboard_routes_return_401() {
+    let env = setup_rbac_env().await;
+    let session_uuid = uuid::Uuid::new_v4().to_string();
+
+    let unauth_endpoints: Vec<(&str, String)> = vec![
+        ("GET", format!("/api/v1/stream/{}", env.kids_item_id)),
+        (
+            "GET",
+            format!("/api/v1/media/{}/hls/master.m3u8", env.kids_item_id),
+        ),
+        (
+            "GET",
+            format!(
+                "/api/v1/media/{}/hls/sessions/{session_uuid}/segment_0000.ts",
+                env.kids_item_id
+            ),
+        ),
+        (
+            "DELETE",
+            format!(
+                "/api/v1/media/{}/hls/sessions/{session_uuid}",
+                env.kids_item_id
+            ),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{}/storyboard", env.kids_item_id),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{}/storyboard/0.jpg", env.kids_item_id),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{}/frame?t=0", env.kids_item_id),
+        ),
+    ];
+
+    for (method, uri) in unauth_endpoints {
+        let (st, body) = send_req(&env.app, method, &uri, None, None, None).await;
+        assert_eq!(
+            st,
+            StatusCode::UNAUTHORIZED,
+            "Expected 401 UNAUTHORIZED for unauthenticated {method} {uri}, got {st}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_part_b_smart_tv_unauthenticated_artwork_and_subtitles_public_vs_private_vault() {
+    let env = setup_rbac_env().await;
+
+    // 1. Unauthenticated requests to non-private artwork and stream.vtt -> 200 OK
+    let (st_kids_poster, hdr_poster, poster_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/artwork/{}/poster", env.kids_item_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_kids_poster, StatusCode::OK);
+    assert_eq!(hdr_poster.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+    assert_eq!(poster_bytes, b"kids-poster-jpeg");
+
+    let (st_kids_backdrop, _, backdrop_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/artwork/{}/backdrop", env.kids_item_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_kids_backdrop, StatusCode::OK);
+    assert_eq!(backdrop_bytes, b"kids-backdrop-jpeg");
+
+    let (st_kids_vtt, hdr_vtt, vtt_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/subtitles/{}/stream.vtt", env.kids_sub_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_kids_vtt, StatusCode::OK);
+    assert_eq!(
+        hdr_vtt.get(header::CONTENT_TYPE).unwrap(),
+        "text/vtt; charset=utf-8"
+    );
+    let vtt_str = String::from_utf8(vtt_bytes).unwrap();
+    assert!(vtt_str.starts_with("WEBVTT"));
+    assert!(vtt_str.contains("To infinity and beyond!"));
+
+    // 2. Unauthenticated requests to private vault artwork & stream.vtt WITHOUT ?unlocked= -> 403 LIBRARY_LOCKED
+    for uri in [
+        format!("/api/v1/artwork/{}/poster", env.vault_item_id),
+        format!("/api/v1/artwork/{}/backdrop", env.vault_item_id),
+        format!("/api/v1/subtitles/{}/stream.vtt", env.vault_sub_id),
+        "/api/v1/libraries/lib-vault/image?path=cover.jpg".to_string(),
+    ] {
+        let (st_locked, body_locked) = send_req(&env.app, "GET", &uri, None, None, None).await;
+        assert_eq!(
+            st_locked,
+            StatusCode::FORBIDDEN,
+            "Expected 403 LIBRARY_LOCKED for unauthenticated {uri} without unlock token, got {st_locked}: {body_locked}"
+        );
+        assert_eq!(body_locked["error"], "LIBRARY_LOCKED");
+    }
+
+    // 3. Family unlocks lib-vault; unauthenticated Smart TV requests WITH ?unlocked=<vault_unlock_token> -> 200 OK
+    let (st_unlock, unlock_body) = send_req(
+        &env.app,
+        "POST",
+        "/api/v1/libraries/lib-vault/unlock",
+        Some(&env.family_token),
+        None,
+        Some(json!({ "pin": "4321" })),
+    )
+    .await;
+    assert_eq!(st_unlock, StatusCode::OK);
+    let vault_unlock_tok = unlock_body["unlock_token"].as_str().unwrap();
+    let encoded_unlock = urlencoding::encode(vault_unlock_tok);
+
+    let (st_vault_poster_ok, _, vault_poster_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!(
+            "/api/v1/artwork/{}/poster?unlocked={encoded_unlock}",
+            env.vault_item_id
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_vault_poster_ok, StatusCode::OK);
+    assert_eq!(vault_poster_bytes, b"vault-poster-jpeg");
+
+    let (st_vault_vtt_ok, _, vault_vtt_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!(
+            "/api/v1/subtitles/{}/stream.vtt?unlocked={encoded_unlock}",
+            env.vault_sub_id
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_vault_vtt_ok, StatusCode::OK);
+    let vault_vtt_str = String::from_utf8(vault_vtt_bytes).unwrap();
+    assert!(vault_vtt_str.starts_with("WEBVTT"));
+    assert!(vault_vtt_str.contains("Classified vault subtitle."));
+}
+
+#[tokio::test]
+async fn test_part_b_kids_disallowed_media_hls_storyboard_artwork_and_subtitles_return_403_forbidden(
+) {
+    let env = setup_rbac_env().await;
+
+    // Obtain a valid unlock token for lib-vault to prove LIBRARY_FORBIDDEN beats LIBRARY_LOCKED everywhere
+    let (_, unlock_body) = send_req(
+        &env.app,
+        "POST",
+        "/api/v1/libraries/lib-vault/unlock",
+        Some(&env.family_token),
+        None,
+        Some(json!({ "pin": "4321" })),
+    )
+    .await;
+    let vault_unlock_tok = unlock_body["unlock_token"].as_str().unwrap().to_string();
+    let encoded_unlock = urlencoding::encode(&vault_unlock_tok).into_owned();
+
+    // Register an active HLS session on adult_item so we also prove Kids cannot read or DELETE it
+    let hls_dir = tempfile::tempdir().unwrap();
+    let hls_mgr = Arc::new(HlsSessionManager::new(Default::default()));
+    let active_adult_session = uuid::Uuid::new_v4().to_string();
+    let session_dir = hls_dir.path().join(&active_adult_session);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(session_dir.join("segment_0000.ts"), b"ts-bytes").unwrap();
+    hls_mgr
+        .register_test_session(&active_adult_session, env.adult_item_id, session_dir, false)
+        .await;
+    let app = env.app.clone().layer(axum::Extension(hls_mgr.clone()));
+
+    for (label, item_id, lib_id, sub_id, img_name, vid_name) in [
+        (
+            "adult",
+            env.adult_item_id,
+            "lib-adult",
+            env.adult_sub_id,
+            "poster_still.jpg",
+            "Heat.mp4",
+        ),
+        (
+            "vault_with_unlock",
+            env.vault_item_id,
+            "lib-vault",
+            env.vault_sub_id,
+            "cover.jpg",
+            "TopSecret.mp4",
+        ),
+    ] {
+        let base_cases: Vec<(&str, String, Option<Value>)> = vec![
+            ("GET", format!("/api/v1/stream/{item_id}"), None),
+            (
+                "GET",
+                format!("/api/v1/media/{item_id}/hls/master.m3u8"),
+                None,
+            ),
+            (
+                "GET",
+                format!(
+                    "/api/v1/media/{item_id}/hls/sessions/{active_adult_session}/segment_0000.ts"
+                ),
+                None,
+            ),
+            (
+                "DELETE",
+                format!("/api/v1/media/{item_id}/hls/sessions/{active_adult_session}"),
+                None,
+            ),
+            ("GET", format!("/api/v1/media/{item_id}/storyboard"), None),
+            (
+                "GET",
+                format!("/api/v1/media/{item_id}/storyboard/0.jpg"),
+                None,
+            ),
+            ("GET", format!("/api/v1/media/{item_id}/frame?t=0"), None),
+            ("GET", format!("/api/v1/artwork/{item_id}/poster"), None),
+            ("GET", format!("/api/v1/artwork/{item_id}/backdrop"), None),
+            (
+                "GET",
+                format!("/api/v1/libraries/{lib_id}/image?path={img_name}"),
+                None,
+            ),
+            (
+                "GET",
+                format!("/api/v1/libraries/{lib_id}/thumbnail?path={vid_name}"),
+                None,
+            ),
+            ("GET", format!("/api/v1/items/{item_id}/subtitles"), None),
+            ("GET", format!("/api/v1/subtitles/{item_id}/search"), None),
+            (
+                "POST",
+                format!("/api/v1/subtitles/{item_id}/download"),
+                Some(json!({ "file_id": "999", "language": "en" })),
+            ),
+            ("DELETE", format!("/api/v1/subtitles/{sub_id}"), None),
+            (
+                "GET",
+                format!("/api/v1/subtitles/{sub_id}/stream.vtt"),
+                None,
+            ),
+        ];
+
+        for (method, uri, payload) in base_cases {
+            // (a) Authorization: Bearer <kids_jwt> + X-Kadr-Unlocked header
+            let (st_bearer, body_bearer) = send_req(
+                &app,
+                method,
+                &uri,
+                Some(&env.kids_token),
+                Some(&vault_unlock_tok),
+                payload.clone(),
+            )
+            .await;
+            assert_library_forbidden(
+                st_bearer,
+                &body_bearer,
+                &format!("Kids Bearer ({label}) {method} {uri}"),
+            );
+
+            // (b) ?token=<kids_jwt>&unlocked=<vault_unlock_tok> query params (no Authorization header)
+            let sep = if uri.contains('?') { '&' } else { '?' };
+            let query_uri = format!(
+                "{uri}{sep}token={}&unlocked={encoded_unlock}",
+                urlencoding::encode(&env.kids_token)
+            );
+            let (st_query, body_query) =
+                send_req(&app, method, &query_uri, None, None, payload).await;
+            assert_library_forbidden(
+                st_query,
+                &body_query,
+                &format!("Kids ?token= ({label}) {method} {query_uri}"),
+            );
+        }
+    }
+
+    // Active adult HLS session must NOT have been terminated by Kids's forbidden DELETE attempts!
+    assert_eq!(hls_mgr.active_session_count().await, 1);
+    // Nor were adult/vault subtitles deleted!
+    let (st_admin_subs, admin_subs) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{}/subtitles", env.adult_item_id),
+        Some(&env.admin_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_admin_subs, StatusCode::OK);
+    assert_eq!(admin_subs.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_part_b_hls_master_playlist_rewrites_bearer_into_segment_token_query() {
+    let env = setup_rbac_env().await;
+
+    let hls_dir = tempfile::tempdir().unwrap();
+    let hls_mgr = Arc::new(HlsSessionManager::new(Default::default()));
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let session_path = hls_dir.path().join(&session_id);
+    std::fs::create_dir_all(&session_path).unwrap();
+
+    let m3u8_content = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.000000,\nsegment_0000.ts\n#EXT-X-ENDLIST\n";
+    std::fs::write(session_path.join("playlist.m3u8"), m3u8_content).unwrap();
+    let ts_payload = b"\x47test-mpegts-segment-payload";
+    std::fs::write(session_path.join("segment_0000.ts"), ts_payload).unwrap();
+
+    hls_mgr
+        .register_test_session(&session_id, env.kids_item_id, session_path, false)
+        .await;
+    let app = env.app.clone().layer(axum::Extension(hls_mgr));
+
+    // Call master.m3u8 using ONLY `Authorization: Bearer <kids_jwt>` (no ?token= in query string)
+    let (st_master, hdr_master, master_bytes) = send_raw_bytes(
+        &app,
+        "GET",
+        &format!("/api/v1/media/{}/hls/master.m3u8", env.kids_item_id),
+        Some(&env.kids_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_master, StatusCode::OK);
+    assert_eq!(
+        hdr_master.get(header::CONTENT_TYPE).unwrap(),
+        "application/vnd.apple.mpegurl"
+    );
+
+    let playlist_str = String::from_utf8(master_bytes).unwrap();
+    let seg_line = playlist_str
+        .lines()
+        .find(|l| l.contains("segment_0000.ts"))
+        .expect("rewritten segment_0000.ts line present");
+    assert!(
+        seg_line.contains(&format!("token={}", urlencoding::encode(&env.kids_token))),
+        "Rewritten segment URL must propagate Bearer JWT as ?token=: {seg_line}"
+    );
+
+    // Fetch the rewritten segment URL WITHOUT Authorization header (simulating <video> / hls.js)
+    let (st_seg, hdr_seg, seg_bytes) = send_raw_bytes(&app, "GET", seg_line, None, None).await;
+    assert_eq!(st_seg, StatusCode::OK);
+    assert_eq!(hdr_seg.get(header::CONTENT_TYPE).unwrap(), "video/mp2t");
+    assert_eq!(seg_bytes, ts_payload);
+}
+
+#[tokio::test]
+async fn test_part_b_live_policy_update_grants_and_revokes_streaming_without_jwt_rotation() {
+    let env = setup_rbac_env().await;
+
+    // Baseline: Kids's existing JWT cannot stream adult_item (`403 LIBRARY_FORBIDDEN`), CAN stream kids_item (`200`)
+    let (st_initial_adult, body_initial_adult) = send_req(
+        &env.app,
+        "GET",
+        &format!("/api/v1/stream/{}", env.adult_item_id),
+        Some(&env.kids_token),
+        None,
+        None,
+    )
+    .await;
+    assert_library_forbidden(
+        st_initial_adult,
+        &body_initial_adult,
+        "Kids initial stream adult_item",
+    );
+
+    let (st_initial_kids, _, kids_bytes) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/stream/{}", env.kids_item_id),
+        Some(&env.kids_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_initial_kids, StatusCode::OK);
+    assert_eq!(kids_bytes, b"kids-video");
+
+    // 1. Admin grants ["lib-kids", "lib-adult"] to u-kids via PATCH /api/v1/users/u-kids
+    let (st_grant, _) = send_req(
+        &env.app,
+        "PATCH",
+        "/api/v1/users/u-kids",
+        Some(&env.admin_token),
+        None,
+        Some(json!({
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-kids", "lib-adult"]
+        })),
+    )
+    .await;
+    assert_eq!(st_grant, StatusCode::OK);
+
+    // Kids's EXISTING JWT immediately streams adult_item (206 Partial Content & 200 OK)
+    let range_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/stream/{}", env.adult_item_id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", env.kids_token))
+                .header(header::RANGE, "bytes=0-4")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+    let range_bytes = range_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&range_bytes[..], b"adult");
+
+    // 2. Admin revokes "lib-adult" -> Kids's EXISTING JWT immediately gets 403 LIBRARY_FORBIDDEN on adult_item
+    let (st_revoke, _) = send_req(
+        &env.app,
+        "PATCH",
+        "/api/v1/users/u-kids",
+        Some(&env.admin_token),
+        None,
+        Some(json!({
+            "library_access_mode": "selected",
+            "allowed_library_ids": ["lib-kids"]
+        })),
+    )
+    .await;
+    assert_eq!(st_revoke, StatusCode::OK);
+
+    let (st_after_adult, body_after_adult) = send_req(
+        &env.app,
+        "GET",
+        &format!("/api/v1/stream/{}", env.adult_item_id),
+        Some(&env.kids_token),
+        None,
+        None,
+    )
+    .await;
+    assert_library_forbidden(
+        st_after_adult,
+        &body_after_adult,
+        "Kids after revoke stream adult_item",
+    );
+
+    // While STILL streaming kids_item with the exact same JWT!
+    let (st_after_kids, _, kids_bytes_after) = send_raw_bytes(
+        &env.app,
+        "GET",
+        &format!("/api/v1/stream/{}", env.kids_item_id),
+        Some(&env.kids_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_after_kids, StatusCode::OK);
+    assert_eq!(kids_bytes_after, b"kids-video");
+}
+
+#[tokio::test]
+async fn test_part_b_missing_library_row_fails_closed_across_stream_hls_storyboard_artwork_and_subtitles(
+) {
+    let env = setup_rbac_env().await;
+
+    let lib_repo = LibraryRepository::new(env.pool.clone());
+    let media_repo = MediaItemRepository::new(env.pool.clone());
+    let subtitle_repo = SubtitleRepository::new(env.pool.clone());
+
+    lib_repo
+        .insert(&Library {
+            id: "lib-orphan-media".to_string(),
+            name: "Orphan Media Vault".to_string(),
+            path: env.horror_dir.clone(),
+            paths: vec![env.horror_dir.clone()],
+            media_type: MediaType::Movie,
+            is_private: true,
+            pin_hash: Some(hash_pin("8888").unwrap()),
+            created_at: 1_700_000_090,
+        })
+        .await
+        .unwrap();
+
+    let orphan_video = env.horror_dir.join("OrphanStream.mp4");
+    let orphan_poster = env.horror_dir.join("orphan_poster.jpg");
+    let orphan_srt = env.horror_dir.join("OrphanStream.en.srt");
+    std::fs::write(&orphan_video, b"orphan-stream-bytes").unwrap();
+    std::fs::write(&orphan_poster, b"orphan-poster-bytes").unwrap();
+    std::fs::write(&orphan_srt, "1\n00:00:01,000 --> 00:00:02,000\nOrphan.\n").unwrap();
+
+    media_repo
+        .upsert_batch(&[MediaItem {
+            id: None,
+            library_id: "lib-orphan-media".to_string(),
+            item_type: MediaType::Movie,
+            title: "Orphan Stream Film".to_string(),
+            original_title: None,
+            release_year: Some(2025),
+            added_at: 1_700_007_000,
+            file_path: orphan_video,
+            file_name: "OrphanStream.mp4".to_string(),
+            file_size: 19,
+            technical: TechnicalInfo {
+                duration_seconds: 120,
+                video_codec: Some("h264".to_string()),
+                container: Some("mp4".to_string()),
+                ..Default::default()
+            },
+            metadata: MediaMetadata {
+                poster_path: Some(orphan_poster.to_string_lossy().into_owned()),
+                backdrop_path: Some(orphan_poster.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            locked_fields: Vec::new(),
+        }])
+        .await
+        .unwrap();
+
+    let orphan_item_id = media_repo
+        .list_by_library("lib-orphan-media", 1, 0)
+        .await
+        .unwrap()[0]
+        .id
+        .unwrap();
+    let orphan_sub_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id: orphan_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "en".to_string(),
+            title: None,
+            format: SubtitleFormat::Srt,
+            file_path: Some(orphan_srt.to_string_lossy().into_owned()),
+            stream_index: None,
+            is_default: true,
+            is_forced: false,
+            created_at: 1_700_007_001,
+        })
+        .await
+        .unwrap();
+
+    let conn = env.pool.get().await.unwrap();
+    conn.interact(|conn| {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DELETE FROM libraries WHERE id = 'lib-orphan-media';
+             PRAGMA foreign_keys = ON;",
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    // Restricted user (`Kids`) gets 403 LIBRARY_FORBIDDEN first
+    let (st_kids_stream, body_kids_stream) = send_req(
+        &env.app,
+        "GET",
+        &format!("/api/v1/stream/{orphan_item_id}"),
+        Some(&env.kids_token),
+        None,
+        None,
+    )
+    .await;
+    assert_library_forbidden(st_kids_stream, &body_kids_stream, "Kids orphan stream");
+
+    // Unrestricted user (`Family`) and unauthenticated asset fetches fail CLOSED (`404 Not Found`), NEVER `200 OK`!
+    let sess_uuid = uuid::Uuid::new_v4().to_string();
+    for (method, uri, tok) in [
+        (
+            "GET",
+            format!("/api/v1/stream/{orphan_item_id}"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{orphan_item_id}/hls/master.m3u8"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{orphan_item_id}/hls/sessions/{sess_uuid}/segment_0000.ts"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/media/{orphan_item_id}/hls/sessions/{sess_uuid}"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "GET",
+            format!("/api/v1/media/{orphan_item_id}/storyboard"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "GET",
+            format!("/api/v1/artwork/{orphan_item_id}/poster"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/subtitles/{orphan_sub_id}/stream.vtt"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/items/{orphan_item_id}/subtitles"),
+            Some(env.family_token.as_str()),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/subtitles/{orphan_sub_id}"),
+            Some(env.family_token.as_str()),
+        ),
+    ] {
+        let (st, body) = send_req(&env.app, method, &uri, tok, None, None).await;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "Expected 404 fail-closed on orphan {method} {uri}, got {st}: {body}"
+        );
     }
 }

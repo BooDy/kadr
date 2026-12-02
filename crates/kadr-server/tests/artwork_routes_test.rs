@@ -578,3 +578,160 @@ async fn test_on_demand_thumbnail_fallback_when_poster_missing() {
     assert!(poster_path.exists());
     assert!(poster_path.starts_with(&thumbs_dir));
 }
+
+#[tokio::test]
+async fn test_artwork_enforces_private_library_unlock_and_user_library_rbac() {
+    use kadr_core::models::{LibraryAccessMode, User, UserRole};
+    use kadr_server::api::unlock_token::UnlockTokenService;
+    use kadr_server::auth::pin::hash_pin;
+
+    let pool = create_in_memory_pool().expect("failed to create pool");
+    initialize_database(&pool)
+        .await
+        .expect("failed to initialize db");
+
+    let user_repo = UserRepository::new(pool.clone());
+    let playback_repo = PlaybackRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool.clone());
+    let lib_repo = LibraryRepository::new(pool.clone());
+
+    let dir = tempdir().expect("tempdir failed");
+    let poster_path = dir.path().join("vault_poster.jpg");
+    std::fs::write(&poster_path, b"vault-poster").unwrap();
+    let backdrop_path = dir.path().join("vault_backdrop.png");
+    std::fs::write(&backdrop_path, b"vault-backdrop").unwrap();
+    let video_path = dir.path().join("vault.mp4");
+    std::fs::write(&video_path, b"vault-video").unwrap();
+
+    lib_repo
+        .insert(&Library {
+            id: "lib-kids".to_string(),
+            name: "Kids".to_string(),
+            path: dir.path().join("kids"),
+            media_type: MediaType::Movie,
+            created_at: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    lib_repo
+        .insert(&Library {
+            id: "lib-vault".to_string(),
+            name: "Vault".to_string(),
+            path: dir.path().join("vault"),
+            media_type: MediaType::Movie,
+            is_private: true,
+            pin_hash: Some(hash_pin("4321").unwrap()),
+            created_at: 1001,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    media_repo
+        .upsert_batch(&[MediaItem {
+            id: None,
+            library_id: "lib-vault".to_string(),
+            item_type: MediaType::Movie,
+            title: "Vault Film".to_string(),
+            original_title: None,
+            release_year: Some(2024),
+            added_at: 1002,
+            file_path: video_path,
+            file_name: "vault.mp4".to_string(),
+            file_size: 11,
+            technical: TechnicalInfo::default(),
+            metadata: MediaMetadata {
+                poster_path: Some(poster_path.to_str().unwrap().to_string()),
+                backdrop_path: Some(backdrop_path.to_str().unwrap().to_string()),
+                ..Default::default()
+            },
+            locked_fields: Vec::new(),
+        }])
+        .await
+        .unwrap();
+    let vault_item_id = media_repo.list_by_library("lib-vault", 1, 0).await.unwrap()[0]
+        .id
+        .unwrap();
+
+    let kids_user = User {
+        id: "u-kids".to_string(),
+        username: "Kids".to_string(),
+        pin_hash: hash_pin("1111").unwrap(),
+        role: UserRole::Standard,
+        created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-kids".to_string()],
+    };
+    user_repo.create(&kids_user).await.unwrap();
+
+    let secret = "super-secret-key-that-is-at-least-32-bytes-long";
+    let jwt = JwtService::new(secret, 3600);
+    let kids_token = jwt.generate_token(&kids_user).unwrap();
+    let (unlock_tok, _) = UnlockTokenService::new(secret, 3600)
+        .generate_token("lib-vault")
+        .unwrap();
+
+    let app = create_router(
+        user_repo,
+        playback_repo,
+        media_repo,
+        lib_repo,
+        jwt,
+        RateLimiter::new(5, Duration::from_secs(300), Duration::from_secs(300)),
+        Arc::new(SessionRegistry::new()),
+    );
+
+    // 1. Unauthenticated private poster without unlock -> 403 LIBRARY_LOCKED
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/artwork/{vault_item_id}/poster"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 2. Unauthenticated private poster WITH ?unlocked= -> 200 OK
+    let res_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/artwork/{vault_item_id}/poster?unlocked={}",
+                    urlencoding::encode(&unlock_tok)
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ok.status(), StatusCode::OK);
+
+    // 3. Disallowed Kids user EVEN WITH ?unlocked= -> 403 LIBRARY_FORBIDDEN
+    let res_forb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/artwork/{vault_item_id}/backdrop?unlocked={}",
+                    urlencoding::encode(&unlock_tok)
+                ))
+                .header("authorization", format!("Bearer {kids_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_forb.status(), StatusCode::FORBIDDEN);
+    let body_bytes = axum::body::to_bytes(res_forb.into_body(), 1024)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json["error"], "LIBRARY_FORBIDDEN");
+}

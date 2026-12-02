@@ -5,7 +5,9 @@ use tower::ServiceExt;
 
 mod test_helpers {
     use axum::Router;
-    use kadr_core::models::{Library, MediaItem, MediaMetadata, MediaType, TechnicalInfo};
+    use kadr_core::models::{
+        Library, MediaItem, MediaMetadata, MediaType, TechnicalInfo, User, UserRole,
+    };
     use kadr_server::api::create_router;
     use kadr_server::auth::jwt::JwtService;
     use kadr_server::auth::rate_limiter::RateLimiter;
@@ -24,6 +26,7 @@ mod test_helpers {
         pub media_repo: MediaItemRepository,
         pub lib_repo: LibraryRepository,
         pub jwt_secret: String,
+        pub auth_token: String,
     }
 
     pub async fn create_test_app() -> (Router, TestState) {
@@ -36,6 +39,21 @@ mod test_helpers {
         let lib_repo = LibraryRepository::new(pool.clone());
         let jwt_secret = "test-secret-with-sufficient-length-for-hmac-sha256".to_string();
         let jwt_svc = JwtService::new(&jwt_secret, 3600);
+
+        let user = User {
+            id: "u-hls-1".to_string(),
+            username: "viewer".to_string(),
+            pin_hash: kadr_server::auth::pin::hash_pin("1234").unwrap(),
+            role: UserRole::Standard,
+            created_at: 1_700_000_000,
+            avatar_color: None,
+            token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
+        };
+        user_repo.create(&user).await.unwrap();
+        let auth_token = jwt_svc.generate_token(&user).unwrap();
+
         let limiter = RateLimiter::new(5, Duration::from_secs(60), Duration::from_secs(60));
         let session_registry = Arc::new(SessionRegistry::new());
 
@@ -59,6 +77,7 @@ mod test_helpers {
                 media_repo,
                 lib_repo,
                 jwt_secret,
+                auth_token,
             },
         )
     }
@@ -70,11 +89,12 @@ mod test_helpers {
         file_path: PathBuf,
     ) -> (Library, MediaItem) {
         let lib_id = format!("lib-{}", uuid::Uuid::new_v4());
+        let lib_path = PathBuf::from(format!("/tmp/{lib_id}"));
         let lib = Library {
             id: lib_id.clone(),
             name: "Test Library".to_string(),
-            path: PathBuf::from("/tmp/test"),
-            paths: vec![PathBuf::from("/tmp/test")],
+            path: lib_path.clone(),
+            paths: vec![lib_path],
             media_type: MediaType::Movie,
             is_private,
             pin_hash: if is_private {
@@ -148,19 +168,39 @@ async fn test_hls_delete_session_success() {
     let (app, state) = test_helpers::create_test_app().await;
 
     let temp_dir = tempfile::tempdir().unwrap();
+    let video_file = temp_dir.path().join("delete_target.mp4");
+    tokio::fs::write(&video_file, b"content").await.unwrap();
+    let (_lib, item) =
+        test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, false, video_file).await;
+    let item_id = item.id.unwrap();
+
     let session_id = uuid::Uuid::new_v4().to_string();
     let session_path = temp_dir.path().join(&session_id);
     tokio::fs::create_dir_all(&session_path).await.unwrap();
 
     state
         .hls_manager
-        .register_test_session(&session_id, 42, session_path.clone(), false)
+        .register_test_session(&session_id, item_id, session_path.clone(), false)
         .await;
 
     assert_eq!(state.hls_manager.active_session_count().await, 1);
 
+    // Unauthenticated DELETE -> 401 and session remains active
+    let unauth_req = Request::builder()
+        .uri(format!("/api/v1/media/{item_id}/hls/sessions/{session_id}"))
+        .method("DELETE")
+        .body(Body::empty())
+        .unwrap();
+    let unauth_resp = app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(state.hls_manager.active_session_count().await, 1);
+
     let req = Request::builder()
-        .uri(format!("/api/v1/media/42/hls/sessions/{}", session_id))
+        .uri(format!("/api/v1/media/{item_id}/hls/sessions/{session_id}"))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("DELETE")
         .body(Body::empty())
         .unwrap();
@@ -172,10 +212,22 @@ async fn test_hls_delete_session_success() {
 
 #[tokio::test]
 async fn test_hls_master_playlist_not_found_item() {
-    let (app, _state) = test_helpers::create_test_app().await;
+    let (app, state) = test_helpers::create_test_app().await;
+
+    let unauth_req = Request::builder()
+        .uri("/api/v1/media/99999/hls/master.m3u8")
+        .method("GET")
+        .body(Body::empty())
+        .unwrap();
+    let unauth_resp = app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
 
     let req = Request::builder()
         .uri("/api/v1/media/99999/hls/master.m3u8")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -196,9 +248,13 @@ async fn test_hls_master_playlist_locked_library_forbidden() {
         test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, true, video_file).await;
     let item_id = item.id.unwrap();
 
-    // 1. Without unlock token: 403 Forbidden
+    // 1. Authenticated without unlock token: 403 Forbidden
     let req = Request::builder()
         .uri(format!("/api/v1/media/{}/hls/master.m3u8", item_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -242,6 +298,10 @@ async fn test_hls_master_playlist_rewrites_urls() {
 
     let req = Request::builder()
         .uri(format!("/api/v1/media/{}/hls/master.m3u8", item_id))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -256,13 +316,14 @@ async fn test_hls_master_playlist_rewrites_urls() {
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let body_str = String::from_utf8_lossy(&body);
 
+    let encoded_tok = urlencoding::encode(&state.auth_token);
     assert!(body_str.contains(&format!(
-        "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts",
-        item_id, session_id
+        "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts?token={}",
+        item_id, session_id, encoded_tok
     )));
     assert!(body_str.contains(&format!(
-        "/api/v1/media/{}/hls/sessions/{}/segment_0001.ts",
-        item_id, session_id
+        "/api/v1/media/{}/hls/sessions/{}/segment_0001.ts?token={}",
+        item_id, session_id, encoded_tok
     )));
 }
 
@@ -286,14 +347,23 @@ async fn test_hls_stream_segment_invalid_segment_format() {
 
 #[tokio::test]
 async fn test_hls_stream_segment_not_found_session() {
-    let (app, _state) = test_helpers::create_test_app().await;
+    let (app, state) = test_helpers::create_test_app().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let video_file = temp_dir.path().join("movie.mp4");
+    tokio::fs::write(&video_file, b"video").await.unwrap();
+    let (_lib, item) =
+        test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, false, video_file).await;
+    let item_id = item.id.unwrap();
     let session_id = uuid::Uuid::new_v4().to_string();
 
     let req = Request::builder()
         .uri(format!(
-            "/api/v1/media/1/hls/sessions/{}/segment_0000.ts",
-            session_id
+            "/api/v1/media/{item_id}/hls/sessions/{session_id}/segment_0000.ts"
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -307,20 +377,34 @@ async fn test_hls_stream_segment_media_id_mismatch() {
     let (app, state) = test_helpers::create_test_app().await;
     let session_id = uuid::Uuid::new_v4().to_string();
     let temp_dir = tempfile::tempdir().unwrap();
+    let file_a = temp_dir.path().join("a.mp4");
+    let file_b = temp_dir.path().join("b.mp4");
+    tokio::fs::write(&file_a, b"a").await.unwrap();
+    tokio::fs::write(&file_b, b"b").await.unwrap();
+    let (_lib_a, item_a) =
+        test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, false, file_a).await;
+    let (_lib_b, item_b) =
+        test_helpers::seed_media_item(&state.media_repo, &state.lib_repo, false, file_b).await;
+
     let session_path = temp_dir.path().join(&session_id);
     tokio::fs::create_dir_all(&session_path).await.unwrap();
 
     state
         .hls_manager
-        .register_test_session(&session_id, 10, session_path, false)
+        .register_test_session(&session_id, item_a.id.unwrap(), session_path, false)
         .await;
 
-    // Requested media_id is 99, but session.media_id is 10
+    // Requested media_id is item_b, but session.media_id is item_a
     let req = Request::builder()
         .uri(format!(
-            "/api/v1/media/99/hls/sessions/{}/segment_0000.ts",
+            "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts",
+            item_b.id.unwrap(),
             session_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -356,8 +440,8 @@ async fn test_hls_stream_segment_success() {
 
     let req = Request::builder()
         .uri(format!(
-            "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts",
-            item_id, session_id
+            "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts?token={}",
+            item_id, session_id, state.auth_token
         ))
         .method("GET")
         .body(Body::empty())
@@ -404,12 +488,16 @@ async fn test_hls_stream_segment_locked_library_without_token() {
         .register_test_session(&session_id, item_id, session_path, false)
         .await;
 
-    // 1. Without token: 403 Forbidden
+    // 1. Authenticated without unlock token: 403 Forbidden
     let req = Request::builder()
         .uri(format!(
             "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts",
             item_id, session_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .method("GET")
         .body(Body::empty())
         .unwrap();
@@ -417,7 +505,7 @@ async fn test_hls_stream_segment_locked_library_without_token() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    // 2. With valid unlock token: 200 OK
+    // 2. Authenticated with valid unlock token: 200 OK
     let unlock_svc =
         kadr_server::api::unlock_token::UnlockTokenService::new(&state.jwt_secret, 3600);
     let (token, _) = unlock_svc.generate_token(&lib.id).unwrap();
@@ -427,6 +515,10 @@ async fn test_hls_stream_segment_locked_library_without_token() {
             "/api/v1/media/{}/hls/sessions/{}/segment_0000.ts",
             item_id, session_id
         ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", state.auth_token),
+        )
         .header("X-Kadr-Unlocked", token)
         .method("GET")
         .body(Body::empty())

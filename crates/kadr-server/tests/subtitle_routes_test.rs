@@ -797,3 +797,244 @@ async fn test_lazy_embedded_mkv_discovery_and_webvtt_extraction() {
         "Cached WebVTT file should exist on disk"
     );
 }
+
+#[tokio::test]
+async fn test_subtitles_enforce_private_library_locks_and_user_library_rbac() {
+    use kadr_core::models::LibraryAccessMode;
+    use kadr_server::api::unlock_token::UnlockTokenService;
+
+    let pool = create_in_memory_pool().unwrap();
+    initialize_database(&pool).await.unwrap();
+
+    let user_repo = UserRepository::new(pool.clone());
+    let playback_repo = PlaybackRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool.clone());
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let subtitle_repo = SubtitleRepository::new(pool.clone());
+
+    let temp_dir = tempdir().unwrap();
+    let video_path = temp_dir.path().join("vault.mp4");
+    std::fs::write(&video_path, b"video").unwrap();
+    let srt_path = temp_dir.path().join("vault.en.srt");
+    std::fs::write(&srt_path, SAMPLE_SRT).unwrap();
+
+    lib_repo
+        .insert(&Library {
+            id: "lib-kids".to_string(),
+            name: "Kids".to_string(),
+            path: temp_dir.path().join("kids"),
+            media_type: MediaType::Movie,
+            created_at: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    lib_repo
+        .insert(&Library {
+            id: "lib-vault".to_string(),
+            name: "Vault".to_string(),
+            path: temp_dir.path().join("vault"),
+            media_type: MediaType::Movie,
+            is_private: true,
+            pin_hash: Some(hash_pin("4321").unwrap()),
+            created_at: 1001,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let admin = User {
+        id: "admin-1".to_string(),
+        username: "admin".to_string(),
+        pin_hash: hash_pin("1234").unwrap(),
+        role: UserRole::Admin,
+        created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::All,
+        allowed_library_ids: Vec::new(),
+    };
+    let kids = User {
+        id: "kids-1".to_string(),
+        username: "kids".to_string(),
+        pin_hash: hash_pin("2222").unwrap(),
+        role: UserRole::Standard,
+        created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: LibraryAccessMode::Selected,
+        allowed_library_ids: vec!["lib-kids".to_string()],
+    };
+    user_repo.create(&admin).await.unwrap();
+    user_repo.create(&kids).await.unwrap();
+
+    let secret = "super-secret-key-that-is-at-least-32-bytes-long";
+    let jwt_svc = JwtService::new(secret, 3600);
+    let admin_token = jwt_svc.generate_token(&admin).unwrap();
+    let kids_token = jwt_svc.generate_token(&kids).unwrap();
+    let (vault_unlock, _) = UnlockTokenService::new(secret, 3600)
+        .generate_token("lib-vault")
+        .unwrap();
+
+    media_repo
+        .upsert_batch(&[MediaItem {
+            id: None,
+            library_id: "lib-vault".to_string(),
+            item_type: MediaType::Movie,
+            title: "Vault Secret".to_string(),
+            original_title: None,
+            release_year: Some(2024),
+            added_at: 1000,
+            file_path: video_path,
+            file_name: "vault.mp4".to_string(),
+            file_size: 5,
+            technical: TechnicalInfo::default(),
+            metadata: MediaMetadata::default(),
+            locked_fields: Vec::new(),
+        }])
+        .await
+        .unwrap();
+    let vault_item_id = media_repo.list_by_library("lib-vault", 1, 0).await.unwrap()[0]
+        .id
+        .unwrap();
+
+    let vault_sub_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id: vault_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "eng".to_string(),
+            title: Some("Vault English".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(srt_path.to_str().unwrap().to_string()),
+            stream_index: None,
+            is_default: true,
+            is_forced: false,
+            created_at: 1000,
+        })
+        .await
+        .unwrap();
+
+    let subtitle_service = Arc::new(SubtitleDeliveryService::new(
+        temp_dir.path().join("cache"),
+        subtitle_repo,
+        media_repo.clone(),
+    ));
+    let app = create_router_with_subtitles(
+        user_repo,
+        playback_repo.clone(),
+        media_repo.clone(),
+        lib_repo,
+        jwt_svc,
+        RateLimiter::new(100, Duration::from_secs(300), Duration::from_secs(300)),
+        Arc::new(SessionRegistry::new()),
+        LayoutRegistry::new(),
+        Arc::new(WidgetResolver::new(media_repo, playback_repo)),
+        subtitle_service,
+        Arc::new(OpenSubtitlesClient::new(None, None)),
+    );
+
+    // 1. Unauthenticated stream.vtt on private library without unlock -> 403 LIBRARY_LOCKED
+    let res_locked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/subtitles/{vault_sub_id}/stream.vtt"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_locked.status(), StatusCode::FORBIDDEN);
+
+    // 2. Unauthenticated stream.vtt on private library WITH ?unlocked= -> 200 OK
+    let res_unlocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/subtitles/{vault_sub_id}/stream.vtt?unlocked={}",
+                    urlencoding::encode(&vault_unlock)
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unlocked.status(), StatusCode::OK);
+
+    // 3. Admin listing private subtitles with X-Kadr-Unlocked gets decorated stream_url
+    let res_admin_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/items/{vault_item_id}/subtitles"))
+                .header("authorization", format!("Bearer {admin_token}"))
+                .header("X-Kadr-Unlocked", &vault_unlock)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_admin_list.status(), StatusCode::OK);
+    let list_bytes = axum::body::to_bytes(res_admin_list.into_body(), 4096)
+        .await
+        .unwrap();
+    let list_json: Value = serde_json::from_slice(&list_bytes).unwrap();
+    assert!(list_json[0]["stream_url"]
+        .as_str()
+        .unwrap()
+        .contains("unlocked="));
+
+    // 4. Kids gets 403 LIBRARY_FORBIDDEN across list, search, download, delete, and stream.vtt even with valid unlock token
+    for (method, uri, body) in [
+        (
+            "GET",
+            format!("/api/v1/items/{vault_item_id}/subtitles"),
+            Body::empty(),
+        ),
+        (
+            "GET",
+            format!("/api/v1/subtitles/{vault_item_id}/search"),
+            Body::empty(),
+        ),
+        (
+            "POST",
+            format!("/api/v1/subtitles/{vault_item_id}/download"),
+            Body::from(r#"{"file_id":"1","language":"en"}"#),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/subtitles/{vault_sub_id}"),
+            Body::empty(),
+        ),
+        (
+            "GET",
+            format!("/api/v1/subtitles/{vault_sub_id}/stream.vtt"),
+            Body::empty(),
+        ),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {kids_token}"))
+                    .header("X-Kadr-Unlocked", &vault_unlock)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "Expected 403 for {method} {uri}"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let err: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(err["error"], "LIBRARY_FORBIDDEN");
+    }
+}

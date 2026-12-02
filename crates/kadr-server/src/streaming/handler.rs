@@ -11,6 +11,7 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
+use crate::api::access_guard::verify_library_id_access;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::plugins::PluginService;
@@ -61,7 +62,7 @@ fn stage_from_range_header(headers: &HeaderMap) -> PlaybackErrorStage {
 #[allow(clippy::too_many_arguments)]
 async fn record_stream_issue(
     error_service: &Option<Extension<Arc<crate::playback::PlaybackErrorService>>>,
-    auth_user: &Option<AuthUser>,
+    auth_user: &AuthUser,
     item: &MediaItem,
     stage: PlaybackErrorStage,
     severity: PlaybackErrorSeverity,
@@ -79,8 +80,8 @@ async fn record_stream_issue(
             source: PlaybackErrorSource::Server,
             client_name: None,
             driver: Some("direct-stream".to_string()),
-            user_id: auth_user.as_ref().map(|u| u.id.clone()),
-            username: auth_user.as_ref().map(|u| u.username.clone()),
+            user_id: Some(auth_user.id.clone()),
+            username: Some(auth_user.username.clone()),
             media_item_id: item.id,
             media_title: Some(item.title.clone()),
             session_id: None,
@@ -98,7 +99,7 @@ async fn record_stream_issue(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_media_item(
-    auth_user: Option<AuthUser>,
+    auth_user: AuthUser,
     Path(item_id): Path<i64>,
     headers: HeaderMap,
     unlocked: UnlockedLibraries,
@@ -126,25 +127,16 @@ pub async fn stream_media_item(
         }
     };
 
-    match lib_repo.get_by_id(&item.library_id).await {
-        Ok(Some(library)) => {
-            if library.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": "LIBRARY_LOCKED" })),
-                )
-                    .into_response();
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::error!("Failed to fetch library for streaming item {item_id}: {err}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database error" })),
-            )
-                .into_response();
-        }
+    if let Err(err) = verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await
+    {
+        return err.into_response();
     }
 
     if item.plugin_ref().is_some() {
@@ -155,12 +147,13 @@ pub async fn stream_media_item(
             )
                 .into_response();
         };
-        let user_id = auth_user
-            .as_ref()
-            .map(|u| u.id.clone())
-            .unwrap_or_else(|| "anonymous".to_string());
-        return crate::plugins::playback::stream_plugin_item(&plugins, &item, &user_id, &headers)
-            .await;
+        return crate::plugins::playback::stream_plugin_item(
+            &plugins,
+            &item,
+            &auth_user.id,
+            &headers,
+        )
+        .await;
     }
 
     let stage = stage_from_range_header(&headers);
@@ -341,8 +334,12 @@ mod tests {
         assert_eq!(resolve_mime("unknown"), "application/octet-stream");
     }
 
-    async fn setup_stream_test_router() -> (Router, MediaItemRepository, Arc<PlaybackErrorService>)
-    {
+    async fn setup_stream_test_router() -> (
+        Router,
+        MediaItemRepository,
+        Arc<PlaybackErrorService>,
+        String,
+    ) {
         let pool = create_in_memory_pool().unwrap();
         initialize_database(&pool).await.unwrap();
 
@@ -368,13 +365,30 @@ mod tests {
             .await
             .unwrap();
 
+        let jwt_svc =
+            crate::auth::jwt::JwtService::new("stream-handler-unit-test-secret-32-bytes!", 3600);
+        let token = jwt_svc
+            .generate_token(&kadr_core::models::User {
+                id: "u-stream-test".to_string(),
+                username: "streamer".to_string(),
+                pin_hash: String::new(),
+                role: kadr_core::models::UserRole::Standard,
+                created_at: 1_700_000_000,
+                avatar_color: None,
+                token_version: 0,
+                library_access_mode: Default::default(),
+                allowed_library_ids: Vec::new(),
+            })
+            .unwrap();
+
         let router = Router::new()
             .route("/api/v1/stream/{item_id}", get(stream_media_item))
+            .layer(Extension(jwt_svc))
             .layer(Extension(media_repo.clone()))
             .layer(Extension(lib_repo))
             .layer(Extension(error_service.clone()));
 
-        (router, media_repo, error_service)
+        (router, media_repo, error_service, token)
     }
 
     async fn insert_test_item(
@@ -424,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_file_on_nonzero_range_records_stream_file_missing_seek() {
-        let (app, media_repo, error_service) = setup_stream_test_router().await;
+        let (app, media_repo, error_service, token) = setup_stream_test_router().await;
         let dir = tempfile::tempdir().unwrap();
         let missing_path = dir.path().join("does-not-exist.mkv");
         let item_id =
@@ -435,6 +449,7 @@ mod tests {
                 Request::builder()
                     .method("GET")
                     .uri(format!("/api/v1/stream/{item_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .header(header::RANGE, "bytes=1048576-")
                     .body(Body::empty())
                     .unwrap(),
@@ -459,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsatisfiable_range_records_warning() {
-        let (app, media_repo, error_service) = setup_stream_test_router().await;
+        let (app, media_repo, error_service, token) = setup_stream_test_router().await;
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("tiny.mp4");
         tokio::fs::write(&file_path, b"0123456789abcdef")
@@ -472,6 +487,7 @@ mod tests {
                 Request::builder()
                     .method("GET")
                     .uri(format!("/api/v1/stream/{item_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .header(header::RANGE, "bytes=99999999-")
                     .body(Body::empty())
                     .unwrap(),

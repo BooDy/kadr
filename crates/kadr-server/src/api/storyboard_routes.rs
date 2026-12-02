@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
+use crate::api::access_guard::verify_library_id_access;
 use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::storyboard::{
@@ -26,13 +27,14 @@ pub struct FrameQuery {
     pub w: Option<u32>,
 }
 
-type ApiErr = (StatusCode, &'static str);
+type ApiErr = (StatusCode, Json<serde_json::Value>);
 
-fn err_response((status, msg): ApiErr) -> Response {
-    (status, Json(serde_json::json!({ "error": msg }))).into_response()
+fn json_err(status: StatusCode, msg: &'static str) -> ApiErr {
+    (status, Json(serde_json::json!({ "error": msg })))
 }
 
 async fn load_and_authorize_item(
+    auth_user: &AuthUser,
     item_id: i64,
     unlocked: &UnlockedLibraries,
     media_repo: &MediaItemRepository,
@@ -42,41 +44,46 @@ async fn load_and_authorize_item(
     let item = match media_repo.get_by_id(item_id).await {
         Ok(Some(i)) => i,
         Ok(None) => {
-            return Err((StatusCode::NOT_FOUND, "Media item not found"));
+            return Err(json_err(StatusCode::NOT_FOUND, "Media item not found"));
         }
         Err(err) => {
             tracing::error!("Failed to fetch media item {item_id}: {err}");
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Database error"));
+            return Err(json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Database error",
+            ));
         }
     };
 
-    match lib_repo.get_by_id(&item.library_id).await {
-        Ok(Some(library)) => {
-            if library.is_private && !unlocked.is_unlocked(&item.library_id) {
-                return Err((StatusCode::FORBIDDEN, "LIBRARY_LOCKED"));
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::error!("Failed to fetch library for media item {item_id}: {err}");
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Database error"));
-        }
-    }
+    verify_library_id_access(
+        auth_user,
+        &item.library_id,
+        unlocked,
+        lib_repo,
+        "Media item not found",
+    )
+    .await?;
 
     if !storyboard_svc.is_available() {
-        return Err((
+        return Err(json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "Storyboard generation unavailable",
         ));
     }
 
     if !has_video_stream(&item) {
-        return Err((StatusCode::NOT_FOUND, "Media item has no video stream"));
+        return Err(json_err(
+            StatusCode::NOT_FOUND,
+            "Media item has no video stream",
+        ));
     }
 
     match tokio::fs::metadata(&item.file_path).await {
         Ok(meta) if meta.is_file() => Ok(item),
-        _ => Err((StatusCode::NOT_FOUND, "Media file missing from disk")),
+        _ => Err(json_err(
+            StatusCode::NOT_FOUND,
+            "Media file missing from disk",
+        )),
     }
 }
 
@@ -143,20 +150,26 @@ async fn serve_cached_jpeg(
 }
 
 pub async fn get_storyboard_manifest(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Path(item_id): Path<i64>,
     unlocked: UnlockedLibraries,
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(storyboard_svc): Extension<Arc<StoryboardService>>,
 ) -> Response {
-    let item =
-        match load_and_authorize_item(item_id, &unlocked, &media_repo, &lib_repo, &storyboard_svc)
-            .await
-        {
-            Ok(i) => i,
-            Err(err) => return err_response(err),
-        };
+    let item = match load_and_authorize_item(
+        &auth_user,
+        item_id,
+        &unlocked,
+        &media_repo,
+        &lib_repo,
+        &storyboard_svc,
+    )
+    .await
+    {
+        Ok(i) => i,
+        Err(err) => return err.into_response(),
+    };
 
     match storyboard_svc
         .get_or_enqueue_manifest(item_id, &item.file_path, item.technical.duration_seconds)
@@ -186,7 +199,7 @@ pub async fn get_storyboard_manifest(
 }
 
 pub async fn get_storyboard_sheet(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Path((item_id, sheet_name)): Path<(i64, String)>,
     headers: HeaderMap,
     unlocked: UnlockedLibraries,
@@ -194,6 +207,20 @@ pub async fn get_storyboard_sheet(
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(storyboard_svc): Extension<Arc<StoryboardService>>,
 ) -> Response {
+    let item = match load_and_authorize_item(
+        &auth_user,
+        item_id,
+        &unlocked,
+        &media_repo,
+        &lib_repo,
+        &storyboard_svc,
+    )
+    .await
+    {
+        Ok(i) => i,
+        Err(err) => return err.into_response(),
+    };
+
     let Some(index_str) = sheet_name.strip_suffix(".jpg") else {
         return (
             StatusCode::NOT_FOUND,
@@ -208,14 +235,6 @@ pub async fn get_storyboard_sheet(
         )
             .into_response();
     };
-
-    let item =
-        match load_and_authorize_item(item_id, &unlocked, &media_repo, &lib_repo, &storyboard_svc)
-            .await
-        {
-            Ok(i) => i,
-            Err(err) => return err_response(err),
-        };
 
     match storyboard_svc
         .get_or_enqueue_sheet(
@@ -258,7 +277,7 @@ pub async fn get_storyboard_sheet(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn get_single_frame(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Path(item_id): Path<i64>,
     Query(query): Query<FrameQuery>,
     headers: HeaderMap,
@@ -267,13 +286,19 @@ pub async fn get_single_frame(
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(storyboard_svc): Extension<Arc<StoryboardService>>,
 ) -> Response {
-    let item =
-        match load_and_authorize_item(item_id, &unlocked, &media_repo, &lib_repo, &storyboard_svc)
-            .await
-        {
-            Ok(i) => i,
-            Err(err) => return err_response(err),
-        };
+    let item = match load_and_authorize_item(
+        &auth_user,
+        item_id,
+        &unlocked,
+        &media_repo,
+        &lib_repo,
+        &storyboard_svc,
+    )
+    .await
+    {
+        Ok(i) => i,
+        Err(err) => return err.into_response(),
+    };
 
     let raw_t = query.t.unwrap_or(0.0);
     let Some(snapped_t) = snap_frame_time(raw_t, item.technical.duration_seconds) else {

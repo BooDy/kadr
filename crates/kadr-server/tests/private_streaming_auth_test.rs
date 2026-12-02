@@ -172,17 +172,26 @@ async fn setup_app_with_private_item() -> (axum::Router, String, i64, String) {
 
 #[tokio::test]
 async fn test_streaming_private_item_requires_unlock_token() {
-    let (app, _admin_token, private_item_id, unlock_token) = setup_app_with_private_item().await;
+    let (app, admin_token, private_item_id, unlock_token) = setup_app_with_private_item().await;
 
-    // 1. Stream without unlock token -> 403 Forbidden
+    // 0. Unauthenticated stream -> 401 Unauthorized
+    let req_unauth = Request::get(format!("/api/v1/stream/{}", private_item_id))
+        .body(Body::empty())
+        .unwrap();
+    let resp_unauth = app.clone().oneshot(req_unauth).await.unwrap();
+    assert_eq!(resp_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 1. Authenticated stream without unlock token -> 403 Forbidden
     let req = Request::get(format!("/api/v1/stream/{}", private_item_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .body(Body::empty())
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    // 2. Stream with unlock token -> 206 Partial Content (or 200 OK)
+    // 2. Authenticated stream with unlock token -> 206 Partial Content
     let req_with_token = Request::get(format!("/api/v1/stream/{}", private_item_id))
+        .header("Authorization", format!("Bearer {}", admin_token))
         .header("X-Kadr-Unlocked", &unlock_token)
         .header("Range", "bytes=0-100")
         .body(Body::empty())
@@ -206,10 +215,10 @@ async fn test_streaming_private_item_forbidden_payload_and_query_param() {
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"], "LIBRARY_LOCKED");
 
-    // 2. Stream with query param unlocked token
+    // 2. Stream with query param JWT token + unlocked token
     let req_with_query = Request::get(format!(
-        "/api/v1/stream/{}?unlocked={}",
-        private_item_id, unlock_token
+        "/api/v1/stream/{}?token={}&unlocked={}",
+        private_item_id, admin_token, unlock_token
     ))
     .header("Range", "bytes=0-50")
     .body(Body::empty())

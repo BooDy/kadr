@@ -108,3 +108,42 @@ pub async fn verify_library_id_access(
         }
     }
 }
+
+/// Verifies optional `user` asset access (`403 LIBRARY_FORBIDDEN` checked first when a user is
+/// present), loads the library from `lib_repo` (propagating DB errors as `500` and failing closed
+/// with `404` when missing), and enforces private-library unlock tokens (`403 LIBRARY_LOCKED`).
+pub async fn verify_optional_user_asset_library_access(
+    user: Option<&AuthUser>,
+    library_id: &str,
+    unlocked: &UnlockedLibraries,
+    lib_repo: &LibraryRepository,
+    not_found_msg: &'static str,
+) -> Result<Library, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(u) = user {
+        if !u.can_access_library(library_id) {
+            return Err(LibraryDenial::Forbidden.into_api_error());
+        }
+    }
+    match lib_repo.get_by_id(library_id).await {
+        Ok(Some(lib)) => {
+            check_optional_user_asset_access(user, &lib, unlocked)
+                .map_err(LibraryDenial::into_api_error)?;
+            Ok(lib)
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": not_found_msg })),
+        )),
+        Err(err) => {
+            tracing::error!(
+                library_id = %library_id,
+                error = %err,
+                "Database error loading library for optional asset access check"
+            );
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ))
+        }
+    }
+}

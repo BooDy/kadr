@@ -8,9 +8,13 @@ use axum::{
     Json,
 };
 use kadr_ingest::watcher::IngestPipeline;
-use kadr_storage::repos::MediaItemRepository;
+use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
+
+use crate::api::access_guard::verify_optional_user_asset_library_access;
+use crate::api::unlock_token::UnlockedLibraries;
+use crate::auth::jwt::AuthUser;
 
 /// Resolves the MIME content type based on the file extension.
 /// Supported extensions:
@@ -39,9 +43,12 @@ enum ArtworkType {
 }
 
 async fn stream_artwork(
+    auth_user: Option<AuthUser>,
+    unlocked: UnlockedLibraries,
     item_id: i64,
     artwork_type: ArtworkType,
     media_repo: MediaItemRepository,
+    lib_repo: LibraryRepository,
     pipeline: Arc<IngestPipeline>,
 ) -> Response {
     let item = match media_repo.get_by_id(item_id).await {
@@ -62,6 +69,18 @@ async fn stream_artwork(
                 .into_response();
         }
     };
+
+    if let Err(err) = verify_optional_user_asset_library_access(
+        auth_user.as_ref(),
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await
+    {
+        return err.into_response();
+    }
 
     let artwork_path = match artwork_type {
         ArtworkType::Poster => {
@@ -146,18 +165,42 @@ async fn stream_artwork(
 
 /// Handler for `GET /api/v1/artwork/{item_id}/poster`.
 pub async fn get_poster(
+    auth_user: Option<AuthUser>,
+    unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(pipeline): Extension<Arc<IngestPipeline>>,
 ) -> Response {
-    stream_artwork(item_id, ArtworkType::Poster, media_repo, pipeline).await
+    stream_artwork(
+        auth_user,
+        unlocked,
+        item_id,
+        ArtworkType::Poster,
+        media_repo,
+        lib_repo,
+        pipeline,
+    )
+    .await
 }
 
 /// Handler for `GET /api/v1/artwork/{item_id}/backdrop`.
 pub async fn get_backdrop(
+    auth_user: Option<AuthUser>,
+    unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(pipeline): Extension<Arc<IngestPipeline>>,
 ) -> Response {
-    stream_artwork(item_id, ArtworkType::Backdrop, media_repo, pipeline).await
+    stream_artwork(
+        auth_user,
+        unlocked,
+        item_id,
+        ArtworkType::Backdrop,
+        media_repo,
+        lib_repo,
+        pipeline,
+    )
+    .await
 }

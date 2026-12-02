@@ -338,6 +338,7 @@ async fn test_get_audio_tracks_synthesizes_track_zero_for_synthetic_file() {
     let hls_req = Request::get(format!(
         "/api/v1/media/{item_id}/hls/master.m3u8?audio_track=9"
     ))
+    .header("authorization", format!("Bearer {}", env.user_token))
     .body(Body::empty())
     .unwrap();
     let hls_resp = env.app.clone().oneshot(hls_req).await.unwrap();
@@ -496,6 +497,7 @@ async fn test_get_audio_tracks_lazy_ffprobe_backfill_and_hls_validation_on_real_
     let hls_req = Request::get(format!(
         "/api/v1/media/{item_id}/hls/master.m3u8?audio_track=9"
     ))
+    .header("authorization", format!("Bearer {}", env.user_token))
     .body(Body::empty())
     .unwrap();
     let hls_resp = env.app.clone().oneshot(hls_req).await.unwrap();
@@ -523,6 +525,7 @@ async fn test_get_audio_tracks_lazy_ffprobe_backfill_and_hls_validation_on_real_
     let hls_valid_req = Request::get(format!(
         "/api/v1/media/{item_id}/hls/master.m3u8?audio_track=1"
     ))
+    .header("authorization", format!("Bearer {}", env.user_token))
     .body(Body::empty())
     .unwrap();
     let hls_valid_resp = app_with_hls.clone().oneshot(hls_valid_req).await.unwrap();

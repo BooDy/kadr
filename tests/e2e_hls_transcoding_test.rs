@@ -4,9 +4,12 @@ use tower::ServiceExt;
 
 mod test_helpers {
     use axum::Router;
-    use kadr_core::models::{Library, MediaItem, MediaMetadata, MediaType, TechnicalInfo};
+    use kadr_core::models::{
+        Library, MediaItem, MediaMetadata, MediaType, TechnicalInfo, User, UserRole,
+    };
     use kadr_server::api::create_router;
     use kadr_server::auth::jwt::JwtService;
+    use kadr_server::auth::pin::hash_pin;
     use kadr_server::auth::rate_limiter::RateLimiter;
     use kadr_server::config::TranscodingSettings;
     use kadr_server::playback::session::SessionRegistry;
@@ -19,7 +22,7 @@ mod test_helpers {
     use std::sync::Arc;
     use std::time::Duration;
 
-    pub async fn setup_e2e_with_media(video_path: &Path) -> (Router, i64) {
+    pub async fn setup_e2e_with_media(video_path: &Path) -> (Router, i64, String) {
         let pool = create_in_memory_pool().expect("Failed to create in-memory pool");
         initialize_database(&pool)
             .await
@@ -29,6 +32,19 @@ mod test_helpers {
         let playback_repo = PlaybackRepository::new(pool.clone());
         let media_repo = MediaItemRepository::new(pool.clone());
         let lib_repo = LibraryRepository::new(pool.clone());
+
+        let user = User {
+            id: "e2e-user".to_string(),
+            username: "viewer".to_string(),
+            pin_hash: hash_pin("1234").expect("hash pin"),
+            role: UserRole::Standard,
+            created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
+        };
+        user_repo.create(&user).await.expect("create user");
 
         let library_dir = video_path.parent().unwrap_or(video_path);
         lib_repo
@@ -83,6 +99,7 @@ mod test_helpers {
         let media_id = items[0].id.expect("Media item missing ID");
 
         let jwt_svc = JwtService::new("test-secret-at-least-32-bytes-long", 3600);
+        let token = jwt_svc.generate_token(&user).expect("generate token");
         let rate_limiter = RateLimiter::new(5, Duration::from_secs(300), Duration::from_secs(300));
         let session_registry = Arc::new(SessionRegistry::new());
 
@@ -104,7 +121,7 @@ mod test_helpers {
         let session_mgr = Arc::new(HlsSessionManager::new(settings));
         let app = app.layer(axum::Extension(session_mgr));
 
-        (app, media_id)
+        (app, media_id, token)
     }
 }
 
@@ -142,13 +159,14 @@ async fn test_e2e_hls_transcoding_and_segment_delivery() {
     assert!(status.status.success());
 
     // 3. Initialize test server and seed item in database
-    let (app, media_id) = test_helpers::setup_e2e_with_media(&video_path).await;
+    let (app, media_id, token) = test_helpers::setup_e2e_with_media(&video_path).await;
 
-    // 4. Request master playlist
+    // 4. Request master playlist using Bearer auth (which also rewrites ?token= onto segment URLs)
     let req = Request::builder()
         .uri(format!(
             "/api/v1/media/{media_id}/hls/master.m3u8?video_codec=h264&audio_codec=aac"
         ))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .method("GET")
         .body(axum::body::Body::empty())
         .unwrap();
@@ -167,11 +185,12 @@ async fn test_e2e_hls_transcoding_and_segment_delivery() {
     assert!(playlist_str.contains("#EXTM3U"));
     assert!(playlist_str.contains(".ts"));
 
-    // 5. Extract first segment URL and fetch it
+    // 5. Extract first segment URL (already containing rewritten ?token=) and fetch it without Authorization header
     let segment_line = playlist_str
         .lines()
         .find(|l| l.contains("segment_0000.ts"))
         .expect("Should contain segment_0000.ts");
+    assert!(segment_line.contains("token="));
 
     let seg_req = Request::builder()
         .uri(segment_line)
@@ -194,7 +213,7 @@ async fn test_e2e_hls_transcoding_and_segment_delivery() {
     assert_eq!(seg_bytes[0], 0x47);
 
     // 6. Verify session teardown
-    // Segment URL format: /api/v1/media/{media_id}/hls/sessions/{session_id}/segment_0000.ts
+    // Segment URL format: /api/v1/media/{media_id}/hls/sessions/{session_id}/segment_0000.ts?token=...
     let parts: Vec<&str> = segment_line.split('/').collect();
     let session_idx = parts
         .iter()
@@ -206,6 +225,7 @@ async fn test_e2e_hls_transcoding_and_segment_delivery() {
         .uri(format!(
             "/api/v1/media/{media_id}/hls/sessions/{session_id}"
         ))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .method("DELETE")
         .body(axum::body::Body::empty())
         .unwrap();

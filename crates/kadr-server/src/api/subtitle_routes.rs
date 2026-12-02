@@ -7,9 +7,13 @@ use axum::response::Response;
 use axum::{Extension, Json};
 use kadr_core::events::SystemEvent;
 use kadr_core::subtitles::{OnlineSubtitleMatch, SubtitleFormat, SubtitleSource, SubtitleTrack};
-use kadr_storage::repos::MediaItemRepository;
+use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 use serde::{Deserialize, Serialize};
 
+use crate::api::access_guard::{
+    verify_library_id_access, verify_optional_user_asset_library_access,
+};
+use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::AuthUser;
 use crate::events::EventBus;
 use crate::subtitles::{OpenSubtitlesClient, SubtitleDeliveryService, SubtitleServiceError};
@@ -74,9 +78,11 @@ pub struct DownloadSubtitleRequest {
 /// Handler for `GET /api/v1/items/{item_id}/subtitles`.
 /// Lists all subtitle tracks for a media item.
 pub async fn list_subtitles(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(subtitle_service): Extension<Arc<SubtitleDeliveryService>>,
 ) -> Result<Json<Vec<SubtitleTrackResponse>>, (StatusCode, Json<serde_json::Value>)> {
     // 1. Verify media item exists
@@ -98,7 +104,17 @@ pub async fn list_subtitles(
         }
     };
 
-    // 2. Fetch subtitle tracks for media item (with lazy probing for supported containers)
+    // 2. Enforce per-user library RBAC and private library unlock token
+    let lib = verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await?;
+
+    // 3. Fetch subtitle tracks for media item (with lazy probing for supported containers)
     let tracks = subtitle_service
         .list_or_probe_subtitles(&item)
         .await
@@ -112,19 +128,76 @@ pub async fn list_subtitles(
 
     let responses: Vec<SubtitleTrackResponse> = tracks
         .into_iter()
-        .map(SubtitleTrackResponse::from_track)
+        .map(|track| {
+            let mut resp = SubtitleTrackResponse::from_track(track);
+            if lib.is_private {
+                resp.stream_url = unlocked.decorate_private_asset_url(&lib.id, resp.stream_url);
+            }
+            resp
+        })
         .collect();
 
     Ok(Json(responses))
 }
 
 /// Handler for `GET /api/v1/subtitles/{subtitle_id}/stream.vtt`.
-/// Public WebVTT streaming endpoint with disk caching and bounded memory streaming.
+/// WebVTT streaming endpoint preserving Smart TV compatibility while enforcing RBAC & private locks.
 pub async fn stream_webvtt(
+    auth_user: Option<AuthUser>,
+    unlocked: UnlockedLibraries,
     Path(subtitle_id): Path<i64>,
     Extension(subtitle_service): Extension<Arc<SubtitleDeliveryService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    // 1. Obtain WebVTT file path (converts on-the-fly and caches if needed)
+    // 1. Resolve subtitle track -> media item -> library and enforce RBAC + private unlock
+    let track = match subtitle_service.get_track(subtitle_id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Subtitle not found" })),
+            ));
+        }
+        Err(err) => {
+            tracing::error!("Database error fetching subtitle track {subtitle_id}: {err}");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ));
+        }
+    };
+
+    let item = match media_repo.get_by_id(track.media_item_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Subtitle not found" })),
+            ));
+        }
+        Err(err) => {
+            tracing::error!(
+                "Database error fetching media item {} for subtitle {subtitle_id}: {err}",
+                track.media_item_id
+            );
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ));
+        }
+    };
+
+    verify_optional_user_asset_library_access(
+        auth_user.as_ref(),
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Subtitle not found",
+    )
+    .await?;
+
+    // 2. Obtain WebVTT file path (converts on-the-fly and caches if needed)
     let vtt_path = match subtitle_service.get_webvtt_path(subtitle_id).await {
         Ok(path) => path,
         Err(SubtitleServiceError::NotFound) | Err(SubtitleServiceError::SourceFileNotFound) => {
@@ -142,7 +215,7 @@ pub async fn stream_webvtt(
         }
     };
 
-    // 2. Open file for bounded streaming (zero whole-file in-memory buffering)
+    // 3. Open file for bounded streaming (zero whole-file in-memory buffering)
     let file = tokio::fs::File::open(&vtt_path).await.map_err(|e| {
         tracing::error!("Failed to open WebVTT file {}: {e}", vtt_path.display());
         (
@@ -174,10 +247,12 @@ pub async fn stream_webvtt(
 /// Handler for `GET /api/v1/subtitles/{item_id}/search`.
 /// Searches OpenSubtitles for subtitle matches for the specified media item.
 pub async fn search_online_subtitles(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Query(query): Query<SubtitleSearchQuery>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(opensubtitles_client): Extension<Arc<OpenSubtitlesClient>>,
 ) -> Result<Json<OnlineSubtitleSearchResponse>, (StatusCode, Json<serde_json::Value>)> {
     // 1. Verify media item exists
@@ -199,7 +274,17 @@ pub async fn search_online_subtitles(
         }
     };
 
-    // 2. Check if OpenSubtitles client is configured
+    // 2. Enforce library RBAC and private library unlock token
+    verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await?;
+
+    // 3. Check if OpenSubtitles client is configured
     if !opensubtitles_client.is_configured() {
         return Ok(Json(OnlineSubtitleSearchResponse {
             configured: false,
@@ -207,7 +292,7 @@ pub async fn search_online_subtitles(
         }));
     }
 
-    // 3. Parse language filter
+    // 4. Parse language filter
     let languages: Vec<String> = query
         .languages
         .as_deref()
@@ -217,7 +302,7 @@ pub async fn search_online_subtitles(
         .filter(|s| !s.is_empty())
         .collect();
 
-    // 4. Perform search
+    // 5. Perform search
     let year = item.release_year.map(|y| y as u32);
     let matches = opensubtitles_client
         .search(&item.title, year, &languages)
@@ -238,17 +323,20 @@ pub async fn search_online_subtitles(
 
 /// Handler for `POST /api/v1/subtitles/{item_id}/download`.
 /// Downloads an online subtitle file, writes it to disk, and indexes it in the database.
+#[allow(clippy::too_many_arguments)]
 pub async fn download_subtitle(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Path(item_id): Path<i64>,
     Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
     Extension(subtitle_service): Extension<Arc<SubtitleDeliveryService>>,
     Extension(opensubtitles_client): Extension<Arc<OpenSubtitlesClient>>,
     event_bus: Option<Extension<Arc<EventBus>>>,
     Json(body): Json<DownloadSubtitleRequest>,
 ) -> Result<(StatusCode, Json<SubtitleTrackResponse>), (StatusCode, Json<serde_json::Value>)> {
     // 1. Verify media item exists
-    let item_exists = media_repo.find_by_id(item_id).await.map_err(|e| {
+    let item = media_repo.find_by_id(item_id).await.map_err(|e| {
         tracing::error!("Database error fetching media item {item_id}: {e}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -256,14 +344,24 @@ pub async fn download_subtitle(
         )
     })?;
 
-    if item_exists.is_none() {
+    let Some(item) = item else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Media item not found" })),
         ));
-    }
+    };
 
-    // 2. Check if OpenSubtitles client is configured
+    // 2. Enforce library RBAC and private library unlock token
+    let lib = verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Media item not found",
+    )
+    .await?;
+
+    // 3. Check if OpenSubtitles client is configured
     if !opensubtitles_client.is_configured() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -271,7 +369,7 @@ pub async fn download_subtitle(
         ));
     }
 
-    // 3. Download subtitle file from OpenSubtitles
+    // 4. Download subtitle file from OpenSubtitles
     let (bytes, _file_name) = opensubtitles_client
         .download(&body.file_id)
         .await
@@ -286,7 +384,7 @@ pub async fn download_subtitle(
             )
         })?;
 
-    // 4. Save to target path: <data_dir>/subtitles/{item_id}/{file_id}.srt
+    // 5. Save to target path: <data_dir>/subtitles/{item_id}/{file_id}.srt
     let item_subtitles_dir = subtitle_service
         .data_dir()
         .join("subtitles")
@@ -325,7 +423,7 @@ pub async fn download_subtitle(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    // 5. Insert subtitle record into database
+    // 6. Insert subtitle record into database
     let track = SubtitleTrack {
         id: 0,
         media_item_id: item_id,
@@ -364,19 +462,70 @@ pub async fn download_subtitle(
         });
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(SubtitleTrackResponse::from_track(created_track)),
-    ))
+    let mut resp = SubtitleTrackResponse::from_track(created_track);
+    if lib.is_private {
+        resp.stream_url = unlocked.decorate_private_asset_url(&lib.id, resp.stream_url);
+    }
+
+    Ok((StatusCode::CREATED, Json(resp)))
 }
 
 /// Handler for `DELETE /api/v1/subtitles/{subtitle_id}`.
 /// Deletes a subtitle track record and cleans up cached WebVTT and downloaded source files.
 pub async fn delete_subtitle(
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
+    unlocked: UnlockedLibraries,
     Path(subtitle_id): Path<i64>,
     Extension(subtitle_service): Extension<Arc<SubtitleDeliveryService>>,
+    Extension(media_repo): Extension<MediaItemRepository>,
+    Extension(lib_repo): Extension<LibraryRepository>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let track = match subtitle_service.get_track(subtitle_id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Subtitle track not found" })),
+            ));
+        }
+        Err(err) => {
+            tracing::error!("Database error fetching subtitle track {subtitle_id}: {err}");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ));
+        }
+    };
+
+    let item = match media_repo.get_by_id(track.media_item_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Subtitle track not found" })),
+            ));
+        }
+        Err(err) => {
+            tracing::error!(
+                "Database error fetching media item {} for subtitle {subtitle_id}: {err}",
+                track.media_item_id
+            );
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database error" })),
+            ));
+        }
+    };
+
+    verify_library_id_access(
+        &auth_user,
+        &item.library_id,
+        &unlocked,
+        &lib_repo,
+        "Subtitle track not found",
+    )
+    .await?;
+
     let deleted = subtitle_service
         .delete_track(subtitle_id)
         .await

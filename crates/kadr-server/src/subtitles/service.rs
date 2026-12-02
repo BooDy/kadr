@@ -91,6 +91,14 @@ impl SubtitleDeliveryService {
         &self.media_repo
     }
 
+    /// Retrieves a subtitle track record by ID.
+    pub async fn get_track(
+        &self,
+        subtitle_id: i64,
+    ) -> Result<Option<SubtitleTrack>, SubtitleServiceError> {
+        Ok(self.subtitle_repo.find_by_id(subtitle_id).await?)
+    }
+
     /// Returns the number of currently active in-flight subtitle extractions.
     pub fn in_flight_count(&self) -> usize {
         self.in_flight_extractions.lock().unwrap().len()
