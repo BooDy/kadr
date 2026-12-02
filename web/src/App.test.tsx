@@ -82,6 +82,9 @@ describe('App Shell', () => {
       debounce_millis: 500,
       use_ffprobe: true,
     });
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValue([
+      { id: 'admin-1', username: 'admin', role: 'admin' },
+    ]);
     vi.spyOn(api, 'getProfiles').mockResolvedValue([
       { id: 'admin-1', username: 'admin', role: 'admin' },
     ]);
@@ -957,6 +960,10 @@ describe('App Shell', () => {
       debounce_millis: 500,
       use_ffprobe: true,
     });
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValue([
+      { id: 'admin-1', username: 'Boody', role: 'admin', has_pin: true },
+      { id: 'admin-2', username: 'SecondAdmin', role: 'admin', has_pin: true },
+    ]);
     vi.spyOn(api, 'getProfiles').mockResolvedValue([
       { id: 'admin-1', username: 'Boody', role: 'admin', has_pin: true },
       { id: 'admin-2', username: 'SecondAdmin', role: 'admin', has_pin: true },

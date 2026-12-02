@@ -693,6 +693,86 @@ describe('AdminDashboard Component', () => {
       }
     }
   });
+
+  it('does NOT fall back to public api.getProfiles when api.getAdminUsers rejects', async () => {
+    const getAdminUsersSpy = vi
+      .spyOn(api, 'getAdminUsers')
+      .mockRejectedValueOnce(new Error('HTTP 500: Internal Server Error'));
+    const getProfilesSpy = vi.spyOn(api, 'getProfiles');
+
+    render(<AdminDashboard initialTab="users" />);
+
+    await waitFor(() => {
+      expect(getAdminUsersSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/User Profiles \(0\)/i)).toBeInTheDocument();
+    });
+
+    expect(getProfilesSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: 'viewer' })).not.toBeInTheDocument();
+  });
+
+  it('falls back to api.getProfiles when an unconfigured test spy for api.getAdminUsers returns undefined synchronously', async () => {
+    vi.spyOn(api, 'getAdminUsers').mockReturnValueOnce(
+      undefined as unknown as Promise<User[]>
+    );
+
+    render(<AdminDashboard initialTab="users" />);
+
+    await waitFor(() => {
+      expect(api.getProfiles).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('heading', { name: 'viewer' })).toBeInTheDocument();
+    });
+  });
+
+  it('prunes deleted library IDs from users.allowed_library_ids when handleDeleteLibrary succeeds', async () => {
+    const restrictedUsers: User[] = [
+      {
+        id: 'u1',
+        username: 'admin',
+        role: 'admin',
+        has_pin: true,
+        library_access_mode: 'all',
+        allowed_library_ids: [],
+      },
+      {
+        id: 'u2',
+        username: 'kids',
+        role: 'standard',
+        has_pin: false,
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-1'],
+      },
+    ];
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValueOnce(restrictedUsers);
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+
+    render(<AdminDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Featured Movies')).toBeInTheDocument();
+    });
+
+    // Delete Featured Movies (lib-1)
+    const removeLibraryButtons = screen.getAllByTitle('Remove library');
+    fireEvent.click(removeLibraryButtons[0]);
+
+    await waitFor(() => {
+      expect(api.deleteLibrary).toHaveBeenCalledWith('lib-1');
+      expect(screen.queryByText('Featured Movies')).not.toBeInTheDocument();
+    });
+
+    // Switch to User Profiles tab -> kids's sole permitted library (lib-1) was pruned -> "No Libraries"
+    fireEvent.click(screen.getByRole('button', { name: /User Profiles/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'kids' })).toBeInTheDocument();
+      expect(screen.getByText('No Libraries')).toBeInTheDocument();
+      expect(screen.queryByText('1 Library')).not.toBeInTheDocument();
+    });
+
+    // Open Edit modal -> "0 of 1 selected" (only TV Series remains)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit kids' }));
+    expect(screen.getByText('0 of 1 selected')).toBeInTheDocument();
+  });
 });
 
 

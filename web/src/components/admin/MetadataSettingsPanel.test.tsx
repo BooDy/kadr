@@ -119,6 +119,7 @@ describe('MetadataSettingsPanel & AdminDashboard TMDb Integration', () => {
       debounce_millis: 500,
       use_ffprobe: true,
     });
+    vi.spyOn(api, 'getAdminUsers').mockResolvedValue([]);
     vi.spyOn(api, 'getProfiles').mockResolvedValue([]);
     vi.spyOn(api, 'getMetadataSettings').mockResolvedValue({
       enabled: true,

@@ -549,4 +549,106 @@ describe('UsersPanel', () => {
       });
     });
   });
+
+  it('prunes stale deleted library IDs from badges, modal counters, and Edit Profile payloads while distinguishing libraries={[]} from omitted libraries prop', async () => {
+    const soleStaleUser: User = {
+      id: 'std-sole-stale',
+      username: 'Orphaned',
+      role: 'standard',
+      has_pin: false,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-deleted'],
+    };
+    const partialStaleUser: User = {
+      id: 'std-partial-stale',
+      username: 'KidsAndStale',
+      role: 'standard',
+      has_pin: false,
+      library_access_mode: 'selected',
+      allowed_library_ids: ['lib-kids', 'lib-deleted'],
+    };
+
+    const cleanedKidsOnly: User = {
+      ...partialStaleUser,
+      allowed_library_ids: ['lib-kids'],
+    };
+    const cleanedKidsAndMovies: User = {
+      ...partialStaleUser,
+      allowed_library_ids: ['lib-kids', 'lib-movies'],
+    };
+
+    const updateSpy = vi
+      .spyOn(api, 'updateUser')
+      .mockResolvedValueOnce({ profile: cleanedKidsOnly })
+      .mockResolvedValueOnce({ profile: cleanedKidsAndMovies });
+    const onUsersChanged = vi.fn();
+
+    const { rerender, unmount } = render(
+      <UsersPanel
+        users={[adminUser, soleStaleUser, partialStaleUser]}
+        libraries={sampleLibraries}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+
+    // Card badges prune 'lib-deleted': Orphaned -> No Libraries, KidsAndStale -> 1 Library
+    expect(screen.getByText('No Libraries')).toBeInTheDocument();
+    expect(screen.getByText('1 Library')).toBeInTheDocument();
+    expect(screen.queryByText('2 Libraries')).not.toBeInTheDocument();
+
+    // Open Edit modal on KidsAndStale -> counter shows "1 of 3 selected" (not "2 of 3 selected")
+    fireEvent.click(screen.getByRole('button', { name: 'Edit KidsAndStale' }));
+    let dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument();
+
+    // Saving immediately cleans up the pruned stale ID against raw editingUser.allowed_library_ids
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Changes/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('std-partial-stale', {
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids'],
+      });
+    });
+
+    // Re-open with stale ID still on user prop, check Movies, and verify 'lib-deleted' is NOT sent
+    fireEvent.click(screen.getByRole('button', { name: 'Edit KidsAndStale' }));
+    dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Movies' }));
+    expect(within(dialog).getByText('2 of 3 selected')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith('std-partial-stale', {
+        library_access_mode: 'selected',
+        allowed_library_ids: ['lib-kids', 'lib-movies'],
+      });
+    });
+
+    // Zero libraries configured (libraries={[]}) still filters stale IDs -> No Libraries & 0 of 0 selected
+    rerender(
+      <UsersPanel
+        users={[adminUser, soleStaleUser]}
+        libraries={[]}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+    expect(screen.getByText('No Libraries')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Orphaned' }));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('0 of 0 selected')).toBeInTheDocument();
+
+    unmount();
+
+    // Standalone unit test omitting libraries prop (libraries === undefined) preserves raw count
+    render(
+      <UsersPanel
+        users={[adminUser, soleStaleUser]}
+        currentUser={adminUser}
+        onUsersChanged={onUsersChanged}
+      />
+    );
+    expect(screen.getByText('1 Library')).toBeInTheDocument();
+  });
 });

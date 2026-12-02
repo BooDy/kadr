@@ -97,17 +97,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setIsLoading(true);
     const loadAdminUsers = async (): Promise<User[]> => {
       if (typeof api.getAdminUsers === 'function') {
+        let maybePromise: Promise<User[]> | undefined;
         try {
-          const adminUsers = await api.getAdminUsers();
-          if (Array.isArray(adminUsers)) {
-            return adminUsers;
-          }
+          maybePromise = api.getAdminUsers();
         } catch {
-          // Fall back to getProfiles when getAdminUsers is unavailable or unmocked
+          return [];
+        }
+        if (maybePromise !== undefined) {
+          return await Promise.resolve(maybePromise)
+            .then((adminUsers) => (Array.isArray(adminUsers) ? adminUsers : []))
+            .catch(() => []);
         }
       }
       return typeof api.getProfiles === 'function'
-        ? api.getProfiles().catch(() => [])
+        ? Promise.resolve(api.getProfiles())
+            .then((profiles) => (Array.isArray(profiles) ? profiles : []))
+            .catch(() => [])
         : [];
     };
 
@@ -289,6 +294,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       await api.deleteLibrary(id);
       setLibraries((prev) => prev.filter((l) => l.id !== id));
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.allowed_library_ids
+            ? {
+                ...u,
+                allowed_library_ids: u.allowed_library_ids.filter((libId) => libId !== id),
+              }
+            : u
+        )
+      );
       showStatus('success', `Library "${name}" was successfully removed.`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to delete library';

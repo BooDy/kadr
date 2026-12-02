@@ -39,6 +39,17 @@ function normalizeLibraryIds(ids: string[]): string[] {
   return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean))).sort();
 }
 
+function filterKnownLibraryIds(
+  ids: string[],
+  knownLibraryIds: ReadonlySet<string> | null
+): string[] {
+  const normalized = normalizeLibraryIds(ids);
+  if (!knownLibraryIds) {
+    return normalized;
+  }
+  return normalized.filter((id) => knownLibraryIds.has(id));
+}
+
 function areStringArraysEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -66,11 +77,15 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
   onAccessModeChange,
   onAllowedIdsChange,
 }) => {
+  const libraryIdSet = new Set(libraries.map((lib) => lib.id));
+  const selectedIds = normalizeLibraryIds(allowedIds).filter((id) => libraryIdSet.has(id));
+  const selectedCount = selectedIds.length;
+
   const toggleLibrary = (libraryId: string, checked: boolean) => {
     if (checked) {
-      onAllowedIdsChange(normalizeLibraryIds([...allowedIds, libraryId]));
+      onAllowedIdsChange(normalizeLibraryIds([...selectedIds, libraryId]));
     } else {
-      onAllowedIdsChange(allowedIds.filter((id) => id !== libraryId));
+      onAllowedIdsChange(selectedIds.filter((id) => id !== libraryId));
     }
   };
 
@@ -120,7 +135,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">
-                  {allowedIds.length} of {libraries.length} selected
+                  {selectedCount} of {libraries.length} selected
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -138,7 +153,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
                   </span>
                   <button
                     type="button"
-                    disabled={allowedIds.length === 0}
+                    disabled={selectedCount === 0}
                     onClick={() => onAllowedIdsChange([])}
                     className="text-muted hover:text-text-main hover:underline font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight rounded px-1"
                   >
@@ -153,7 +168,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
                 ) : (
                   libraries.map((lib) => {
                     const checkboxId = `${idPrefix}-lib-${lib.id}`;
-                    const isChecked = allowedIds.includes(lib.id);
+                    const isChecked = selectedIds.includes(lib.id);
                     return (
                       <div
                         key={lib.id}
@@ -193,7 +208,7 @@ const LibraryAccessFieldset: React.FC<LibraryAccessFieldsetProps> = ({
                 )}
               </div>
 
-              {allowedIds.length === 0 && libraries.length > 0 && (
+              {selectedCount === 0 && libraries.length > 0 && (
                 <p className="text-xs text-amber-300">
                   No libraries selected — this profile will have an empty catalog until libraries
                   are granted.
@@ -230,13 +245,16 @@ function validateProfileName(raw: string): string | null {
 
 export const UsersPanel: React.FC<UsersPanelProps> = ({
   users,
-  libraries = [],
+  libraries,
   currentUser,
   onUsersChanged,
   onCurrentUserUpdated,
   onStatusMessage,
 }) => {
   const baseId = useId();
+  const resolvedLibraries = libraries ?? [];
+  const knownLibraryIds =
+    libraries !== undefined ? new Set(libraries.map((lib) => lib.id)) : null;
 
   // Create modal state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -346,7 +364,9 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
         : 'all';
     setEditAccessMode(initialMode);
     setEditAllowedIds(
-      initialMode === 'selected' ? normalizeLibraryIds(user.allowed_library_ids ?? []) : []
+      initialMode === 'selected'
+        ? filterKnownLibraryIds(user.allowed_library_ids ?? [], knownLibraryIds)
+        : []
     );
     setEditPinAction('keep');
     setEditPin('');
@@ -404,7 +424,10 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
       if (createRole === 'standard') {
         createPayload.library_access_mode = createAccessMode;
         if (createAccessMode === 'selected') {
-          createPayload.allowed_library_ids = normalizeLibraryIds(createAllowedIds);
+          createPayload.allowed_library_ids = filterKnownLibraryIds(
+            createAllowedIds,
+            knownLibraryIds
+          );
         }
       }
       const created = await api.createUser(createPayload);
@@ -475,7 +498,7 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
         initialAccessMode === 'selected'
           ? normalizeLibraryIds(editingUser.allowed_library_ids ?? [])
           : [];
-      const nextAllowedIds = normalizeLibraryIds(editAllowedIds);
+      const nextAllowedIds = filterKnownLibraryIds(editAllowedIds, knownLibraryIds);
 
       if (editAccessMode === 'all') {
         if (editAccessMode !== initialAccessMode) {
@@ -654,7 +677,8 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
                       (() => {
                         const isSelectedMode = u.library_access_mode === 'selected';
                         const count = isSelectedMode
-                          ? normalizeLibraryIds(u.allowed_library_ids ?? []).length
+                          ? filterKnownLibraryIds(u.allowed_library_ids ?? [], knownLibraryIds)
+                              .length
                           : 0;
                         if (!isSelectedMode) {
                           return (
@@ -802,7 +826,7 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
               <LibraryAccessFieldset
                 idPrefix={`${baseId}-create`}
                 role={createRole}
-                libraries={libraries}
+                libraries={resolvedLibraries}
                 accessMode={createAccessMode}
                 allowedIds={createAllowedIds}
                 onAccessModeChange={(mode) => {
@@ -1063,7 +1087,7 @@ export const UsersPanel: React.FC<UsersPanelProps> = ({
               <LibraryAccessFieldset
                 idPrefix={`${baseId}-edit`}
                 role={editRole}
-                libraries={libraries}
+                libraries={resolvedLibraries}
                 accessMode={editAccessMode}
                 allowedIds={editAllowedIds}
                 onAccessModeChange={(mode) => {
