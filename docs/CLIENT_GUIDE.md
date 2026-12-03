@@ -12,7 +12,9 @@ Welcome to the **Kadr Client Developer Guide**. This document is the definitive 
    - [3.0 First-Run Server Onboarding (`POST /api/v1/setup`), Headless Bootstrap & Secret Hardening](#30-first-run-server-onboarding-post-apiv1setup-headless-bootstrap--secret-hardening)
 4. [Declarative Screen Layout Engine (AST)](#4-declarative-screen-layout-engine-ast)
 5. [Media Details, Global Search & Metadata Management](#5-media-details-global-search--metadata-management)
+   - [5.7 Zero-Key Public Metadata & Poster Auto-Enrichment](#57-zero-key-public-metadata--poster-auto-enrichment)
 6. [Video Streaming, HLS Transcoding Fallback, Plugin Playback & Scrobbling](#6-video-streaming-hls-transcoding-fallback-plugin-playback--scrobbling)
+   - [6.6 Client & Server Playback Error Diagnostics](#66-client--server-playback-error-diagnostics)
 7. [Subtitles, Storyboard Trickplay & Media Assets](#7-subtitles-storyboard-trickplay--media-assets)
    - [7.1b Audio Track Discovery (`GET /api/v1/items/{item_id}/audio-tracks`)](#71b-audio-track-discovery-get-apiv1itemsitem_idaudio-tracks)
 8. [Libraries, Hierarchical Folder Browsing & Real-Time Events (SSE)](#8-libraries-hierarchical-folder-browsing--real-time-events-sse)
@@ -99,7 +101,7 @@ Before displaying an IP entry screen, clients should perform local network disco
   "app": "kadr",
   "server_id": "8f3e2b1a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
   "name": "Living Room Server",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "protocol_version": 1,
   "port": 8492,
   "setup_completed": true,
@@ -804,6 +806,7 @@ interface CardViewModel {
   episode?: number;               // Episode number (for episodes)
   duration_seconds?: number;      // Runtime in seconds (> 0); omitted when 0 / live_channel / show
   is_favorite?: boolean;          // true when favorited by the active user; omitted when false
+  poster_is_placeholder?: boolean;// true when poster_url is a fallback video-frame thumbnail rather than real poster artwork; omitted when false
 }
 ```
 
@@ -811,7 +814,7 @@ interface CardViewModel {
 - **`RESUME`**: Calculated when the active user has an in-progress playback state (>60 seconds or >2% played, and <90% played). Live channels (`duration_seconds <= 0` or `is_live == true`) never emit `playback_progress` or `"RESUME"`.
 - **`NEW`**: Calculated when the media item was ingested or published within the past 14 days.
 - **`4K`**: Calculated when technical resolution metadata contains `4K` or `2160`.
-- **Optional Artwork URLs**: `poster_url` and `backdrop_url` are omitted when no local artwork file is indexed on disk (for example, plugin-published live channels or remote streams). Client cards should always render a clean fallback placeholder tile (such as a channel monogram or media-type icon) when `poster_url` is absent or returns `404`.
+- **Optional Artwork URLs & Poster Cache-Busting**: `poster_url` and `backdrop_url` are omitted when no local artwork file is indexed on disk (for example, plugin-published live channels or remote streams). When real poster artwork is stored (`poster_is_placeholder` omitted/`false`), Kadr appends `?v=<poster_rev>` onto `poster_url` so browser and Smart TV image caches invalidate immediately after auto-enrichment or manual artwork edits. When `poster_is_placeholder === true`, clients may batch-enqueue visible `movie` / `show` cards via `POST /api/v1/items/auto-enrich-batch` (see [Section 5.7](#57-zero-key-public-metadata--poster-auto-enrichment)).
 
 ### 4.7 Widget Item Pagination
 
@@ -1263,12 +1266,13 @@ TMDb scraping is **disabled by default** (`enabled: false`, zero external networ
   {
     "enabled": true,
     "auto_fetch_on_scan": false,
+    "public_auto_enrich": true,
     "language": "en-US",
     "api_key_configured": true,
     "api_key_hint": "••••9f2a"
   }
   ```
-- **`PUT` Request Body**: Partial `{ "enabled"?: bool, "auto_fetch_on_scan"?: bool, "language"?: string, "api_key"?: string }` (passing `"api_key": ""` clears the stored credential). Returns updated `MetadataSettingsResponse`.
+- **`PUT` Request Body**: Partial `{ "enabled"?: bool, "auto_fetch_on_scan"?: bool, "public_auto_enrich"?: bool, "language"?: string, "api_key"?: string }` (passing `"api_key": ""` clears the stored credential). Returns updated `MetadataSettingsResponse`.
 
 #### 2. Interactive TMDb Search ("Identify") — `GET /api/v1/items/{id}/tmdb/search`
 - **Permissions**: `Admin` role (+ unlock token for private libraries).
@@ -1301,7 +1305,32 @@ TMDb scraping is **disabled by default** (`enabled: false`, zero external networ
 - **Permissions**: `Admin` role (+ unlock token if library is private).
 - **Response (`200 OK`)**: `{"scanned": 42, "matched": 38, "skipped": 4, "errors": 0}`. Skips items that already carry a `tmdb_id` or user-locked title/metadata.
 
-### 5.4 Plugin Items & Live Channels (`media_type: "live_channel"`)
+### 5.7 Zero-Key Public Metadata & Poster Auto-Enrichment
+
+When `public_auto_enrich` is `true` (the default on fresh installations), Kadr automatically enriches movies and TV series using zero-API-key public providers (**IMDb** suggestion index, **TVMaze**, **Wikidata**, and **Wikipedia** REST summaries), caching posters locally under `<data_dir>/artwork/` while strictly preserving `locked_fields` and local sidecar artwork.
+
+#### 1. On-Demand Single-Item Auto-Enrich — `POST /api/v1/items/{id}/auto-enrich`
+- **Permissions**: Any authenticated profile (`AuthUser`) with library RBAC access (+ unlock token if the library is private).
+- **Request Body** *(optional; empty body defaults to `{"force": false}`)*: `{"force"?: boolean}`.
+- **Behavior & Response (`200 OK`)**: When `{id}` is an `episode`, Kadr automatically resolves and enriches its parent `Show`. Emits `library:updated` when `"status": "updated"` and returns:
+  ```json
+  {
+    "status": "updated",
+    "details": { "card": { "id": 101, "title": "Inception", "poster_url": "/api/v1/artwork/101/poster?v=1733230000", "media_type": "movie" }, "...": "..." }
+  }
+  ```
+  (`status` is `"updated"`, `"skipped"`, or `"not_found"`.)
+
+#### 2. Visible-Shelf Batch Auto-Enrich — `POST /api/v1/items/auto-enrich-batch`
+- **Permissions**: `AuthUser` (items outside the caller's allowed/unlocked libraries are silently filtered out).
+- **Request Body**: `{"item_ids": [101, 102, 103]}` (up to `500` unique positive IDs).
+- **Response (`202 Accepted`)**: `{"queued": 3}`. Background worker resolves missing metadata/posters and broadcasts `library:updated` SSE events as items update.
+
+#### 3. Admin Full-Library Public Auto-Enrich — `POST /api/v1/admin/libraries/{id}/auto-enrich`
+- **Permissions**: `Admin` role (+ unlock token if library is private).
+- **Response (`200 OK`)**: `{"scanned": 42, "matched": 35, "skipped": 7, "errors": 0}`.
+
+### 5.8 Plugin Items & Live Channels (`media_type: "live_channel"`)
 
 When a Kadr server has out-of-process HTTP plugins enabled (see [`docs/PLUGIN_GUIDE.md`](./PLUGIN_GUIDE.md) for plugin author details), plugins can publish virtual VOD items (`"movie"`, `"episode"`, etc.) as well as continuous live TV streams (`media_type: "live_channel"`). Calling `GET /api/v1/items/{item_id}` on a plugin-backed live channel returns:
 
@@ -1713,6 +1742,39 @@ Users can explicitly mark individual movies/episodes — or entire TV seasons an
   - **Unique ID Limit (`1..=500`)**: Server deduplicates `item_ids` in order and enforces `1 <= unique_ids.len() <= 500`. Passing an empty array or more than `500` unique IDs returns **`400 Bad Request`** (`{"error": "item_ids must contain 1..=500 items"}`). For long-running anime or multi-season TV series exceeding 500 episodes, clients should slice episode IDs into sequential chunks of `<= 500` items per `PUT /api/v1/playback/states` call.
   - **Private Library Enforcement**: Returns **`403 Forbidden`** (`{"error": "LIBRARY_LOCKED"}`) before writing any rows if any matched item belongs to a locked private library.
   - **Live & Missing Items**: Non-existent IDs and `live_channel` items are safely filtered out; if `updated > 0`, Kadr broadcasts a single `layout:changed` SSE event for `screen_id: "home"`.
+
+### 6.6 Client & Server Playback Error Diagnostics
+
+Kadr records bounded playback failure and HLS fallback diagnostics (capped at `500` rows in SQLite `playback_errors`, deduplicated across a 5-second window, with query-string auth/unlock tokens automatically redacted to `[REDACTED]`).
+
+#### 1. Report Client Playback Error or Fallback — `POST /api/v1/playback/errors`
+- **Permissions**: `AuthUser` (if `media_item_id` is supplied, enforces `403 LIBRARY_FORBIDDEN` / `403 LIBRARY_LOCKED` / `404 Media item not found`).
+- **Request Body**:
+  ```json
+  {
+    "severity": "error",
+    "client_name": "Kadr Tizen TV",
+    "driver": "AVPlay",
+    "media_item_id": 101,
+    "session_id": "d3b07384-...",
+    "hls_session_id": "9f8e7d6c-...",
+    "stage": "start",
+    "delivery_mode": "hls",
+    "position_seconds": 0,
+    "target_seconds": 120,
+    "error_code": "PLAYER_ERR_CONNECTION_FAILED",
+    "message": "AVPlay failed to open HLS stream",
+    "details": "HTTP 504 on master.m3u8"
+  }
+  ```
+  (`severity`: `"error"` | `"warning"`, default `"error"`; `stage`: `"start"` | `"seek"` | `"stream"` | `"fallback"`, default `"start"`; `delivery_mode`: `"direct"` | `"hls"` | `"plugin_direct"` | `"plugin_proxy"`, default `"direct"`.)
+- **Responses**:
+  - **`201 Created`**: Persisted `PlaybackErrorRecord` (enriched with item file/codec summary and broadcast to connected admins as SSE `playback:error`).
+  - **`202 Accepted`**: `{"deduplicated": true}` when an identical `(source, media_item_id, session_id, hls_session_id, stage, error_code)` event was already recorded within the past 5 seconds.
+
+#### 2. Admin Playback Error Log — `GET` & `DELETE /api/v1/system/playback-errors`
+- **`GET /api/v1/system/playback-errors?limit=<1..500>&severity=<error|warning>&source=<client|server>`** (`Admin`): Returns `200 OK` `{"items": PlaybackErrorRecord[]}` ordered newest-first.
+- **`DELETE /api/v1/system/playback-errors`** (`Admin`): Clears all stored records and returns `200 OK` `{"deleted": N}`.
 
 ---
 
@@ -2271,6 +2333,7 @@ data: {"type":"plugin:error","payload":{"plugin_id":"iptv","message":"Plugin una
 | `playlist:updated` | `{"playlist_id": string, "user_id": string, "action": string, "timestamp": number}` | Refresh playlist lists, active playlist detail views, or `playlist_items` AST rails matching `playlist_id`. |
 | `favorite:updated` | `{"user_id": string, "item_id": number, "is_favorite": boolean, "timestamp": number}` | When `user_id` matches the active profile, update `card.is_favorite` across mounted cards and refresh `Home` / `Favorites` views (carries IDs only so private library titles never leak over SSE). |
 | `plugin:error` | `{"plugin_id": string, "message": string, "timestamp": number}` | Surface an admin toast or mark items/libraries from `plugin_id` as temporarily degraded when an enabled plugin transitions to `unhealthy`. |
+| `playback:error` | `PlaybackErrorRecord` (`id`, `created_at`, `severity`, `source`, `error_code`, `message`, `media_item_id`?, `media_title`?, `client_name`?, `driver`?, `stage`, `delivery_mode`, `details`?) | Admin-only live playback diagnostics feed in Telemetry Dashboard. |
 | `system:telemetry` | `{"active_sessions_count": number, "rss_memory_bytes": number, ...}` | Admin dashboard live resource meter update. |
 
 #### `playlist:updated` Payload & Privacy Design
@@ -3260,5 +3323,5 @@ try {
 
 ---
 
-*Document Version: 1.5.0 (Kadr 0.4.0 with Scoped Per-User/Device Layouts, Time-Window Shelves, DenseList Widgets, Per-User Favorites, Declarative Filter AST, Managed Git Plugins, Global FTS5 Search, Inline Metadata & TMDb Scraper, Storyboard Trickplay, Playlists & Universal HLS Fallback)*  
+*Document Version: 1.6.0 (Kadr 0.5.0 with Zero-Default-Credential Setup Wizard, Household User Lifecycle & Optional PINs, Per-User Library RBAC, Zero-Key Public Metadata Auto-Enrichment, Playback Error Diagnostics, Scoped Per-User/Device Layouts, Time-Window Shelves, DenseList Widgets, Per-User Favorites, Declarative Filter AST, Managed Git Plugins, Global FTS5 Search, Storyboard Trickplay, Playlists & Universal HLS Fallback)*  
 *Maintained by the Kadr Core Engineering Team.*

@@ -8,7 +8,11 @@ pub const DEFAULT_IMDB_SUGGESTION_BASE_URL: &str = "https://v3.sg.media-imdb.com
 pub const DEFAULT_TVMAZE_BASE_URL: &str = "https://api.tvmaze.com";
 pub const DEFAULT_WIKIDATA_API_URL: &str = "https://www.wikidata.org/w/api.php";
 pub const DEFAULT_WIKIPEDIA_BASE_TEMPLATE: &str = "https://{lang}.wikipedia.org";
-pub const PUBLIC_RESOLVER_USER_AGENT: &str = "KadrMediaServer/0.4 (+https://github.com/BooDy/kadr)";
+pub const PUBLIC_RESOLVER_USER_AGENT: &str = concat!(
+    "KadrMediaServer/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/BooDy/kadr)"
+);
 
 const PER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESOLVE_OVERALL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -1395,7 +1399,7 @@ mod tests {
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
                     assert!(
-                        ua.starts_with("KadrMediaServer/0.4"),
+                        ua.starts_with("KadrMediaServer/0.5"),
                         "expected polite User-Agent, got {ua}"
                     );
                     if uri.path() == "/x/inception%202010.json" {

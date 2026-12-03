@@ -8,7 +8,7 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/BooDy/kadr/main/scripts/install.sh | sudo bash
 #
 # Environment variables:
-#   KADR_VERSION    Target release tag (e.g. v0.4.0). Default: latest GitHub release.
+#   KADR_VERSION    Target release tag (e.g. v0.5.0). Default: latest GitHub release.
 #   KADR_DRY_RUN    Set to 1 to test architecture and version resolution without system changes.
 # =============================================================================
 
@@ -87,7 +87,7 @@ if [ -z "${TAG}" ]; then
     fi
     # Fallback to current release if API lookup fails or is rate-limited
     if [ -z "${TAG}" ]; then
-        TAG="v0.4.0"
+        TAG="v0.5.0"
         echo -e "${YELLOW}Notice: Could not query GitHub API (rate limit or offline). Falling back to ${TAG}.${NC}"
     fi
 fi
@@ -230,6 +230,9 @@ else
     echo -e "${GREEN}${BOLD}=== Kadr ${TAG} successfully installed! ===${NC}"
 fi
 echo "Default Web Interface: http://localhost:8492"
+if [ "${IS_UPGRADE}" = "false" ]; then
+    echo "First-Run Onboarding:  Open the Web Interface to complete the Setup Wizard (zero default credentials)"
+fi
 echo "Data Directory:        /var/lib/kadr"
 echo "Config Directory:      /etc/kadr"
 echo ""

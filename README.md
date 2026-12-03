@@ -8,7 +8,7 @@
 
   [![CI](https://github.com/BooDy/kadr/actions/workflows/ci.yml/badge.svg)](https://github.com/BooDy/kadr/actions/workflows/ci.yml)
   [![Release](https://github.com/BooDy/kadr/actions/workflows/release.yml/badge.svg)](https://github.com/BooDy/kadr/actions/workflows/release.yml)
-  [![Version](https://img.shields.io/badge/version-v0.4.0-blue.svg)](CHANGELOG.md)
+  [![Version](https://img.shields.io/badge/version-v0.5.0-blue.svg)](CHANGELOG.md)
   [![GitHub Release](https://img.shields.io/github/v/release/BooDy/kadr?include_prereleases&logo=github&color=blue)](https://github.com/BooDy/kadr/releases)
   [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
   [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -36,7 +36,7 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
 - **Storyboard Seek Preview Thumbnails (Trickplay)**: Lazy on-demand and optional scan-time 10×10 JPEG sprite sheet generation (`ffmpeg` paired with a pure-Rust JPEG SOF dimension parser), serving manifest and cached sprite sheets (`/api/v1/media/:item_id/storyboard`, `/api/v1/media/:item_id/storyboard/:index.jpg`) with `202 Accepted` async generation status and `ETag` / `304 Not Modified` caching, on-demand single-frame extraction (`/api/v1/media/:item_id/frame`), private library lock enforcement, and automatic cache cleanup on re-ingest or deletion.
 - **Out-of-Process HTTP Plugin Framework, Git Installation & Process Supervision**: Install managed plugins directly from **GitHub**, **GitLab**, or **Gitea / Forgejo** release archives (`flate2` `rust_backend` + `tar` pure-Rust unpacker with SHA-256 verification and zero C dependencies) or register external HTTP plugin processes. Managed plugins wait in `pending` until admin permission approval (`items:publish`, `playback:resolve`), run under `PluginSupervisor` (`127.0.0.1:<ephemeral_port>`, `env_clear()` isolation, crash backoff, 1-click updates), publish virtual libraries and `live_channel` streams, and resolve playback via `direct` (`307`), `proxy`, or `transcode` (HLS).
 - **Global SQLite FTS5 Search & Instant Search Modal**: Sub-millisecond full-text catalog search (`GET /api/v1/search`) backed by SQLite FTS5 (`unicode61 remove_diacritics 2`), trigger-synchronized indexing across titles, series/episode `SxxExx` codes, cast, directors, writers, genres, tags, studios, overviews, filenames, and years, BM25 column weighting, safe punctuation/Unicode query sanitization, fail-closed PIN-locked private library isolation, and an instant `Ctrl+K` / `/` search modal in the Web UI.
-- **Inline Metadata & Artwork Editor + Opt-In TMDb Scraper**: Edit titles, credits, genres, tags, ratings, and cached local posters/backdrops directly from Item Details (`PATCH /api/v1/items/:id/metadata`) with per-field lock protection (`locked_fields`) that survives filesystem rescans, paired with an opt-in TMDb v3/v4 scraper (`Identify` modal, per-library `Fetch Missing Metadata`, and optional `auto_fetch_on_scan` ingest enrichment) that caches artwork locally under `<data_dir>/artwork/` for offline operation.
+- **Zero-Key Public Metadata Auto-Enrichment, Inline Editor & Opt-In TMDb Scraper**: Automatically enriches movies and TV series out of the box with zero API keys via public providers (IMDb, TVMaze, Wikidata, and Wikipedia REST summaries via `POST /api/v1/items/:id/auto-enrich`, `POST /api/v1/items/auto-enrich-batch`, and post-scan hooks with `poster_is_placeholder` + `?v=<poster_rev>` poster cache-busting), alongside inline metadata & cached poster/backdrop editing (`PATCH /api/v1/items/:id/metadata`) with per-field lock protection (`locked_fields`) across rescans and an opt-in TMDb v3/v4 scraper (`Identify` modal, per-library enrichment, and optional `auto_fetch_on_scan`).
 - **Playlists & Queue Playback**: Manual ordered playlists with per-user ownership and server-wide multi-user sharing (`is_public`), 1-step Create & Add, batch TV Show / Season / sandboxed Folder expansion, fail-closed PIN-locked library isolation (`locked_item_count`), `playlist_items` Declarative Widget AST rails, and multi-track queue playback (auto-advance, Prev/Next, shuffle, and interactive queue popover) in Cinema Player and native clients.
 - **Per-User Favorites & Watchlist**: Strictly per-profile isolated favorites (`user_favorites`) across movies, TV shows, episodes, anime, music, home videos, audiobooks, and live channels, with zero-extra-roundtrip `is_favorite` card hydration, optimistic heart toggles across every browse surface, a dedicated `Favorites` screen with type filters, sorting, and `Play All` / `Shuffle` queue playback, a factory-default `Home` `"My Favorites"` rail (`"favorites"` macro), and `"is_favorite"` Declarative Filter AST rules.
 - **Zero-Default-Credential Onboarding, Headless Bootstrap & Secret Hardening**: Ships with zero default accounts or hardcoded PINs (`setup_completed: false` on `GET /api/v1/discovery`), launching a 2-step Web `<SetupWizard />` (`POST /api/v1/setup` + optional first media library picker) with automatic stale-session recovery, optional non-interactive `KADR_ADMIN_PIN` / `KADR_ADMIN_USER` bootstrap for headless/Docker deployments, SQLite-persisted `server.name` across restarts, and atomic `0600` owner-only `<data_dir>/jwt.secret` file permissions on Unix.
@@ -49,15 +49,15 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
 - **Multi-Path & Private PIN-Locked Libraries**: Media libraries spanning multiple local filesystem paths with directory picking, 4-digit PIN protection, database query isolation, and signed HMAC unlock tokens.
 - **Embedded, Sidecar & Online Subtitles with In-Player Search**: Automatic discovery of embedded container text subtitle streams (`SRT`/`SubRip`, `ASS`/`SSA`, `WebVTT`, `mov_text`/`tx3g` via `ffprobe`, with lazy backfill probing for pre-existing catalog items while ignoring bitmap subtitle streams) and local sidecars (`.srt`, `.vtt`, `.ass`, `.sub`), language tag normalization, on-demand `ffmpeg` extraction/conversion and pure-Rust bounded streaming SRT $\to$ WebVTT transcoding, singleflight disk caching, and live in-player OpenSubtitles search and on-the-fly download.
 - **Video Thumbnail Extraction Engine**: Background `ffmpeg` frame extraction during library scans with SHA-256 disk caching and on-demand fallback routes (`/api/v1/artwork/:item_id/poster`, `/api/v1/libraries/:id/thumbnail`).
-- **Real-Time Event Bus (SSE)**: Bounded in-memory event bus (`tokio::sync::broadcast`) broadcasting domain events (`library:updated`, `layout:changed`, `session:synced`, `subtitle:downloaded`, `plugin:error`, `playlist:updated`, `favorite:updated`, `system:telemetry`) over `/api/v1/events` with 15s keep-alive pings.
-- **System Telemetry & Health**: Non-blocking collector querying Linux process RSS memory via `/proc/self/statm`, SQLite DB/WAL file sizes, and active playback session counters.
+- **Real-Time Event Bus (SSE)**: Bounded in-memory event bus (`tokio::sync::broadcast`) broadcasting domain events (`library:updated`, `layout:changed`, `session:synced`, `subtitle:downloaded`, `plugin:error`, `playback:error`, `playlist:updated`, `favorite:updated`, `system:telemetry`) over `/api/v1/events` with 15s keep-alive pings and per-user/library RBAC filtering.
+- **System Telemetry, Health & Playback Error Diagnostics**: Non-blocking collector querying Linux process RSS memory via `/proc/self/statm`, SQLite DB/WAL file sizes, and active playback session counters, paired with bounded client & server **Playback Error Diagnostics** (`POST /api/v1/playback/errors`, `GET`/`DELETE /api/v1/system/playback-errors`, 5s deduplication, token redaction, and `playback:error` SSE alerts).
 - **Integrated Cinema Web App & Studio**:
   - **Cinema Player**: Full-screen dark video player with dynamic `hls.js` automatic HLS fallback (including `video_codec=none` audio-only HLS for `music` & `audiobook` streams), multi-audio track selector (`/audio-tracks`), 10×10 storyboard seek-bar hover previews (with `/frame` fallback), multi-track queue playback (auto-advance, Prev/Next track controls, interactive Queue popover, return-to-previous-view navigation), native HTML5 `<track>` WebVTT subtitles (with HLS `start_time` cue offset sync), in-player subtitle downloading, auto-resume seeking, 10s playback scrobbling heartbeats, media keyboard shortcuts, and single / season / series Mark Watched controls across catalog cards and Item Details.
   - **Playlists & Favorites Views**: Top-bar `Playlists` screen with `PlaylistDetailView` (Play All, Shuffle, drag-and-drop / button item reordering, public/private visibility toggle) and 1-step `AddToPlaylistModal`, alongside a dedicated per-profile `Favorites` watchlist screen with media-type filter pills, sort controls, locked-vault notices, and `Play All` / `Shuffle` queue playback.
   - **Global Search & Metadata Tools**: Instant `Ctrl+K` / `/` Global Search modal across public and unlocked libraries, plus inline `Edit Metadata` & TMDb `Identify` modals on Item Details.
   - **Plugins & Metadata Admin Panels**: Live administration tabs (`Administration > Plugins` and `Administration > Metadata & TMDb`) to install/update managed Git plugins or external URL plugins, approve permissions, configure opt-in TMDb credentials & scan enrichment, and monitor plugin health.
   - **Personal & Admin Layout Studio**: Top-bar **`Studio`** workspace accessible to every profile (`Standard` users customize and reset their own personal/device layout overrides; `Admin` users manage `Global` and any household profile's layouts across `All Devices`, `Web`, `TV`, and `Mobile`), featuring visual viewport simulation (TV 16:9, Tablet 4:3, Mobile 9:16), **`Dense List`** & carousel/grid/hero widget authoring, **Active Time Window** (`HH:MM` start/end with overnight wraparound) scheduling, **Simulate Time** (`Live` vs custom `HH:MM`) shelf preview, `favorites` & `playlist_items` rail pickers, recursive Declarative Rule Builder (`is_favorite`, `watch_state`, ratings, genres, technical specs), and custom screen persistence.
-  - **Telemetry Dashboard**: Real-time resource gauges and live streaming SSE log feed.
+  - **Telemetry & Playback Diagnostics Dashboard**: Real-time resource gauges, client & server playback error/fallback inspection (`Playback Diagnostics`), and live streaming SSE log feed.
   - **Static File Serving**: Served directly by the Axum server with HTML5 history pushState fallback to `index.html`.
 
 ---
@@ -90,7 +90,7 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
                |                           |                          |
 +--------------v---------------------------|-----------+              |
 |        kadr-storage                      |           |              |
-| (SQLite WAL Pool, Migrations 001-018)    |           |              |
+| (SQLite WAL Pool, Migrations 001-019)    |           |              |
 +--------------+---------------------------+-----------+              |
                |                           |                          |
 +--------------v-----------+   +-----------+-----------+              |
@@ -115,7 +115,7 @@ The project is organized as a Cargo workspace with four focused crates, a fronte
 | Directory | Crate / Component | Description |
 |:---|:---|:---|
 | `crates/kadr-core` | `kadr-core` | Shared domain models (`locked_fields`, metadata overrides), unified video container definitions (`video_formats`), Declarative Widget & Filter AST definitions (`TargetDevice`, `TimeWindow`, `WidgetNode::DenseList`, `ResolvedLayoutScope`, `favorites`, `playlist_items`, `is_favorite`, recursive filter rules), search, favorites, plugin & playlist domain types, transcoding decision engine & `ffmpeg` builder, pure-Rust SRT $\to$ WebVTT transcoder, and domain events. |
-| `crates/kadr-storage` | `kadr-storage` | Embedded SQLite WAL storage engine, connection pooling, migrations (`001–018`, including FTS5 full-text index, audio tracks, filter AST indexes, `user_favorites`, `layout_overrides`, `playback_errors` & user lifecycle `avatar_color`/`token_version`), and repositories (`User`, `Library`, `MediaItem`, `Search`, `Playback`, `Favorites`, `LayoutOverride`, `Subtitle`, `Playlist`, `Plugin`, `Settings`). |
+| `crates/kadr-storage` | `kadr-storage` | Embedded SQLite WAL storage engine, connection pooling, migrations (`001–019`, including FTS5 full-text index, audio tracks, filter AST indexes, `user_favorites`, `layout_overrides`, `playback_errors`, user lifecycle `avatar_color`/`token_version` & per-user `user_library_access`), and repositories (`User`, `Library`, `MediaItem`, `Search`, `Playback`, `PlaybackError`, `Favorites`, `LayoutOverride`, `Subtitle`, `Playlist`, `Plugin`, `Settings`). |
 | `crates/kadr-ingest` | `kadr-ingest` | Filesystem watcher (`notify`), media scanner, 256-byte pure-Rust container inspector, `ffprobe` technical & embedded subtitle stream parser, sidecar subtitle detector, background `ffmpeg` thumbnail extractor, and batch ingestion worker. |
 | `crates/kadr-server` | `kadr-server` | Axum HTTP server, JWT/PIN authentication, HTTP 206 Direct Play & HLS fallback streaming, storyboard seek-preview service, managed Git plugin installer & supervisor + HTTP plugin framework, global FTS5 search, inline metadata & opt-in TMDb scraper, per-user favorites, ordered playlists, 4-tier scoped `LayoutRegistry` & time-window AST widget resolver, embedded/sidecar/OpenSubtitles WebVTT delivery, SSE event bus, and static web serving. |
 | `web/` | `kadr-web` | Modern single-page web app built with React 19, TypeScript, Vite 6, Tailwind CSS, and Lucide React (Browse, `DenseListWidget`, Global Search, Cinema Player, Playlists, Favorites, Metadata & TMDb Editor, Personal & Admin Layout Studio, Plugins Admin, and Telemetry Dashboard). |
@@ -126,7 +126,7 @@ The project is organized as a Cargo workspace with four focused crates, a fronte
 
 ## Quick Install for Users (Linux)
 
-Pre-compiled, zero-dependency static binaries and packages are automatically built and published for **`x86_64` (amd64)** and **`aarch64` (arm64 / Raspberry Pi 4 & 5)** on every release tag (e.g. `v0.4.0`).
+Pre-compiled, zero-dependency static binaries and packages are automatically built and published for **`x86_64` (amd64)** and **`aarch64` (arm64 / Raspberry Pi 4 & 5)** on every release tag (e.g. `v0.5.0`).
 
 ### Option 1: Automated One-Line Installer (Recommended — All Linux Distributions)
 
@@ -146,9 +146,9 @@ Download the appropriate `.deb` package from the [Kadr Releases Page](https://gi
 
 ```bash
 # Install the Debian package (creates 'kadr' user, registers systemd service, installs web app)
-sudo dpkg -i kadr_0.4.0_amd64.deb    # For 64-bit PC / Server
+sudo dpkg -i kadr_0.5.0_amd64.deb    # For 64-bit PC / Server
 # OR
-sudo dpkg -i kadr_0.4.0_arm64.deb    # For Raspberry Pi 4/5 / ARM64
+sudo dpkg -i kadr_0.5.0_arm64.deb    # For Raspberry Pi 4/5 / ARM64
 
 # Start Kadr and enable automatic start on system boot
 sudo systemctl enable --now kadr
@@ -165,8 +165,8 @@ For offline installation on generic Linux distributions:
 
 ```bash
 # 1. Download and extract the standalone bundle from Releases
-tar -xzf kadr-v0.4.0-x86_64-unknown-linux-musl.tar.gz
-cd kadr-v0.4.0-x86_64-unknown-linux-musl
+tar -xzf kadr-v0.5.0-x86_64-unknown-linux-musl.tar.gz
+cd kadr-v0.5.0-x86_64-unknown-linux-musl
 
 # 2. Run the automated installer (installs binary, web assets, and systemd service)
 sudo ./install.sh
@@ -194,7 +194,7 @@ curl -fsSL https://raw.githubusercontent.com/BooDy/kadr/main/scripts/install.sh 
 Download the updated package and reinstall with `dpkg`:
 
 ```bash
-sudo dpkg -i kadr_0.4.0_amd64.deb    # or kadr_0.4.0_arm64.deb
+sudo dpkg -i kadr_0.5.0_amd64.deb    # or kadr_0.5.0_arm64.deb
 sudo systemctl restart kadr
 ```
 
@@ -203,8 +203,8 @@ sudo systemctl restart kadr
 Extract the new archive and execute the bundled installer (it automatically detects the active service and upgrades in-place):
 
 ```bash
-tar -xzf kadr-v0.4.0-x86_64-unknown-linux-musl.tar.gz
-cd kadr-v0.4.0-x86_64-unknown-linux-musl
+tar -xzf kadr-v0.5.0-x86_64-unknown-linux-musl.tar.gz
+cd kadr-v0.5.0-x86_64-unknown-linux-musl
 sudo ./install.sh
 ```
 
@@ -250,8 +250,8 @@ sudo ./install.sh
 For maintainers, pushing any semantic version tag triggers the automated build and release pipeline:
 
 ```bash
-git tag -a v0.4.0 -m "Release v0.4.0"
-git push origin v0.4.0
+git tag -a v0.5.0 -m "Release v0.5.0"
+git push origin v0.5.0
 ```
 
 The GitHub Actions release pipeline ([`.github/workflows/release.yml`](.github/workflows/release.yml)) will:
@@ -379,10 +379,13 @@ The server will start at `http://localhost:8492` (or configured host/port).
 Kadr maintains a 100% passing test suite across all crates, frontend suites, and end-to-end integration tests:
 
 ```bash
-# Run all Rust workspace unit, integration, and E2E tests (622 tests across 101 suites in 4 crates)
+# Run all Rust workspace unit, integration, and E2E tests (656 tests across 110 suites in 4 crates)
 cargo test --workspace
 
 # Run end-to-end user journey test suites specifically
+cargo test --test e2e_setup_wizard_test
+cargo test --test e2e_user_lifecycle_test
+cargo test --test e2e_library_rbac_test
 cargo test --test e2e_streaming_auth_test
 cargo test --test e2e_hls_transcoding_test
 cargo test --test e2e_widget_ast_test
@@ -395,15 +398,15 @@ cargo test --test e2e_web_serving_test
 cargo test --test e2e_ingest_test
 cargo test --test e2e_metadata_search_test
 
-# Run storyboard trickplay, search, metadata/TMDb, scoped layouts & HTTP plugin framework test suites
+# Run storyboard trickplay, search, metadata/auto-enrich, RBAC/bootstrap, scoped layouts & HTTP plugin test suites
 cargo test --test storyboard_routes_test --test storyboard_service_test
-cargo test --test search_fts_test --test search_routes_test --test metadata_overrides_test --test metadata_tmdb_routes_test --test layout_override_repo_test
+cargo test --test search_fts_test --test search_routes_test --test metadata_overrides_test --test metadata_tmdb_routes_test --test auto_enrich_api_test --test layout_override_repo_test --test library_access_repo_test --test secret_and_bootstrap_test
 cargo test --test plugin_admin_test --test plugin_settings_test --test plugin_publish_test \
   --test plugin_playback_test --test plugin_live_playback_test --test plugin_connection_test \
   --test plugin_health_test --test plugin_client_test --test plugin_auth_test --test plugin_url_guard_test \
   --test plugin_forge_test --test plugin_installer_test --test plugin_supervisor_test --test plugin_install_test
 
-# Run frontend tests (Vitest — 411 tests across 35 test suites)
+# Run frontend tests (Vitest — 436 tests across 36 test suites)
 cd web
 npm test -- --run
 cd ..
@@ -482,9 +485,12 @@ All protected user/admin endpoints require an `Authorization: Bearer <token>` he
 - `GET /api/v1/search?q=<query>&item_type=<optional>&library_id=<optional>&limit=<1..100>` — Global SQLite FTS5 catalog search ranked by BM25 with viewer `playback_progress` & `is_favorite` hydration and PIN-locked library isolation.
 - `GET /api/v1/items/:item_id` (or `/api/v1/items/:item_id/details`) — Detailed metadata payload for modal inspection (including credits, `locked_fields`, `tmdb_id`, directory, series/season episodes, and live/plugin fields).
 - `PATCH /api/v1/items/:item_id/metadata` — Update item metadata fields, lock edited fields against rescans (`reset_locks: true` to clear locks), and optionally download/cache custom `poster_url` / `backdrop_url` artwork (admin).
+- `POST /api/v1/items/:item_id/auto-enrich` — Zero-API-key public metadata & poster enrichment (`AuthUser`; optional `{"force": true}`, automatically targeting the parent `Show` for episodes, preserving `locked_fields` & sidecar artwork, and returning `{ status, details }`).
+- `POST /api/v1/items/auto-enrich-batch` — Enqueue up to `500` permitted item IDs (`{"item_ids": [...]}`) for background public metadata & poster auto-enrichment (`202 Accepted {"queued": N}`).
+- `POST /api/v1/admin/libraries/:id/auto-enrich` — Batch-enrich unmatched items in a library via zero-key public providers, returning `{ scanned, matched, skipped, errors }` (admin).
 - `GET /api/v1/items/:item_id/tmdb/search?q=&year=&media_type=` — Search TMDb (`movie` or `tv`) for candidate matches on an item (admin).
 - `POST /api/v1/items/:item_id/tmdb/apply` — Apply a TMDb entry (`{"tmdb_id": 603, "media_type": "movie", "download_artwork": true}`) and cache poster/backdrop locally under `<data_dir>/artwork/` (admin).
-- `GET /api/v1/admin/settings/metadata` / `PUT /api/v1/admin/settings/metadata` — Retrieve (with masked `api_key_hint`) or update opt-in TMDb settings (`enabled`, `auto_fetch_on_scan`, `language`, `api_key`) (admin).
+- `GET /api/v1/admin/settings/metadata` / `PUT /api/v1/admin/settings/metadata` — Retrieve (with masked `api_key_hint`) or update metadata enrichment settings (`public_auto_enrich` — `true` by default — plus opt-in TMDb `enabled`, `auto_fetch_on_scan`, `language`, `api_key`) (admin).
 - `POST /api/v1/admin/libraries/:id/tmdb/enrich` — Batch-enrich unmatched items in a library via TMDb, returning `{ scanned, matched, skipped, errors }` (admin).
 
 ### Playback & Scrobbling
@@ -495,6 +501,7 @@ All protected user/admin endpoints require an `Authorization: Bearer <token>` he
 - `PUT /api/v1/playback/states/:item_id` — Manually mark a playable VOD item watched or unwatched (`{"watched": true|false}`, returning `PlaybackState` and broadcasting `layout:changed` for `home`).
 - `PUT /api/v1/playback/states` — Batch mark `1..=500` items watched or unwatched (`{"item_ids": [...], "watched": true|false}` -> `{"updated": N, "watched": bool}`), ideal for marking entire TV seasons or series.
 - `GET /api/v1/playback/continue-watching` — List items currently in progress for Continue Watching carousel.
+- `POST /api/v1/playback/errors` — Report a client playback error or HLS fallback (`AuthUser`; `error_code`, `message`, optional `severity`, `client_name`, `driver`, `media_item_id`, `session_id`, `hls_session_id`, `stage`, `delivery_mode`, `position_seconds`, `target_seconds`, `details`), returning `201 Created` (or `202 Accepted {"deduplicated": true}` within the 5-second dedup window) and broadcasting `playback:error` to admins.
 
 ### Playlists & Queue Playback
 - `GET /api/v1/playlists?contains_item_id=<optional i64>` — List playlists owned by the user plus shared public playlists (`PlaylistSummary[]`, with optional `contains_queried_item` membership flag).
@@ -537,6 +544,8 @@ All protected user/admin endpoints require an `Authorization: Bearer <token>` he
 ### Real-Time Events & Telemetry
 - `GET /api/v1/events` — Server-Sent Events (SSE) stream (`Option<AuthUser>` via `Authorization: Bearer <jwt>` or `?token=<jwt>`; fails closed with `401 Unauthorized` on invalid/expired/revoked credentials, and when authenticated filters `library:updated`, `layout:changed`, `subtitle:downloaded`, `session:synced`, `favorite:updated`, and private `playlist:updated` by user & library RBAC while restricting `system:telemetry`, `playback:error`, and `plugin:error` to admins).
 - `GET /api/v1/system/telemetry` — Admin-only instantaneous metrics snapshot (`active_sessions_count`, `rss_memory_bytes`, `db_size_bytes`, `wal_size_bytes`, `timestamp`).
+- `GET /api/v1/system/playback-errors?limit=<1..500>&severity=<error|warning>&source=<client|server>` — List bounded playback diagnostic records (capped at 500 rows with query tokens automatically redacted) (admin).
+- `DELETE /api/v1/system/playback-errors` — Clear all stored playback diagnostic records (`{"deleted": N}`) (admin).
 
 ---
 
