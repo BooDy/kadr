@@ -14,6 +14,7 @@ pub mod playback;
 pub mod playlist_routes;
 pub mod screen_routes;
 pub mod search_routes;
+pub mod setup_routes;
 pub mod storyboard_routes;
 pub mod streaming;
 pub mod subtitle_routes;
@@ -40,7 +41,7 @@ use axum::{
 use kadr_storage::repos::{
     FavoritesRepository, LayoutOverrideRepository, LibraryRepository, MediaItemRepository,
     PlaybackErrorRepository, PlaybackRepository, PlaylistRepository, SearchRepository,
-    SubtitleRepository, UserRepository,
+    SettingsRepository, SubtitleRepository, UserRepository,
 };
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
@@ -109,6 +110,7 @@ pub fn create_router_with_ingest(
     let layout_override_repo = LayoutOverrideRepository::new(media_repo.pool().clone());
     let playlist_repo = PlaylistRepository::new(media_repo.pool().clone());
     let search_repo = SearchRepository::new(media_repo.pool().clone());
+    let settings_repo = SettingsRepository::new(media_repo.pool().clone());
     let metadata_service = Arc::new(crate::metadata::MetadataService::new(
         media_repo.clone(),
         config.clone(),
@@ -130,8 +132,9 @@ pub fn create_router_with_ingest(
         .merge(playlist_routes::playlist_routes())
         .merge(search_routes::search_routes())
         .merge(metadata_routes::metadata_routes())
-        // Public discovery route
+        // Public discovery & first-run setup routes
         .route("/api/v1/discovery", get(discovery_routes::get_discovery))
+        .route("/api/v1/setup", post(setup_routes::complete_initial_setup))
         // Public profile list & auth
         .route("/api/v1/users/profiles", get(user_routes::list_profiles))
         .route("/api/v1/auth/profiles", get(user_routes::list_profiles))
@@ -305,6 +308,7 @@ pub fn create_router_with_ingest(
         .layer(Extension(layout_override_repo))
         .layer(Extension(playlist_repo))
         .layer(Extension(search_repo))
+        .layer(Extension(settings_repo))
         .layer(Extension(UnlockTokenService::new(
             jwt_svc.secret(),
             86400 * 7,

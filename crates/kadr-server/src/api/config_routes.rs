@@ -3,6 +3,8 @@ use std::sync::Arc;
 use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::Json;
+use kadr_core::models::{validate_server_name, SERVER_NAME_SETTING_KEY};
+use kadr_storage::repos::SettingsRepository;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
@@ -63,14 +65,40 @@ pub async fn get_config(
 pub async fn update_config(
     _admin: RequireAdmin,
     Extension(config): Extension<Arc<RwLock<AppConfig>>>,
+    settings_repo: Option<Extension<SettingsRepository>>,
     Json(payload): Json<UpdateConfigPayload>,
-) -> (StatusCode, Json<SystemConfigResponse>) {
+) -> Result<(StatusCode, Json<SystemConfigResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let clean_name = match payload.name.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match validate_server_name(raw) {
+            Ok(clean) => Some(clean),
+            Err(msg) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": msg,
+                        "code": "INVALID_SERVER_NAME",
+                    })),
+                ));
+            }
+        },
+        _ => None,
+    };
+
     let mut cfg = config.write().await;
-    if let Some(name) = payload.name {
-        let trimmed = name.trim();
-        if !trimmed.is_empty() {
-            cfg.server.name = trimmed.to_string();
+    if let Some(clean) = clean_name {
+        if let Some(Extension(ref repo)) = settings_repo {
+            if let Err(e) = repo.set(SERVER_NAME_SETTING_KEY, &clean).await {
+                tracing::error!(error = %e, "Failed to persist server.name to settings");
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": "Failed to persist server configuration",
+                        "code": "INTERNAL_ERROR",
+                    })),
+                ));
+            }
         }
+        cfg.server.name = clean;
     }
     if let Some(host) = payload.host {
         cfg.server.host = host;
@@ -100,5 +128,5 @@ pub async fn update_config(
         debounce_millis: cfg.scanner.debounce_millis,
         use_ffprobe: cfg.scanner.use_ffprobe,
     };
-    (StatusCode::OK, Json(resp))
+    Ok((StatusCode::OK, Json(resp)))
 }
