@@ -22,6 +22,8 @@ import type {
   FavoritesQueryParams,
   FsBrowseResponse,
   HlsUrlOptions,
+  InitialSetupPayload,
+  InitialSetupResponse,
   ItemDetailsPayload,
   Library,
   LibraryFolderResponse,
@@ -75,12 +77,21 @@ import type {
 export class ApiError extends Error {
   public status: number;
   public details?: unknown;
+  public code?: string;
 
-  constructor(status: number, message: string, details?: unknown) {
+  constructor(status: number, message: string, details?: unknown, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.details = details;
+    this.code =
+      code ??
+      (details &&
+      typeof details === 'object' &&
+      'code' in details &&
+      typeof (details as { code: unknown }).code === 'string'
+        ? (details as { code: string }).code
+        : undefined);
   }
 }
 
@@ -156,6 +167,11 @@ export class ApiClient {
     } else {
       localStorage.removeItem(USER_STORAGE_KEY);
     }
+  }
+
+  public clearToken(): void {
+    this.setToken(null);
+    this.setUser(null);
   }
 
   // Unlocked Libraries Management (sessionStorage)
@@ -315,7 +331,7 @@ export class ApiClient {
         this.logout();
       }
 
-      throw new ApiError(response.status, errorMessage, errorDetails);
+      throw new ApiError(response.status, errorMessage, errorDetails, errorCode);
     }
 
     if (response.status === 204) {
@@ -1040,9 +1056,19 @@ export class ApiClient {
     });
   }
 
-  // Autodiscovery
+  // Autodiscovery & First-Run Setup
   public async getDiscoveryInfo(): Promise<DiscoveryResponse> {
     return this.request<DiscoveryResponse>('/api/v1/discovery');
+  }
+
+  public async completeSetup(payload: InitialSetupPayload): Promise<InitialSetupResponse> {
+    const res = await this.request<InitialSetupResponse>('/api/v1/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    this.setToken(res.token);
+    this.setUser(res.user);
+    return res;
   }
 
   // User Management
@@ -1304,6 +1330,9 @@ const FRIENDLY_API_ERROR_MESSAGES: Record<string, string> = {
   LIBRARY_FORBIDDEN: 'This profile does not have access to that library.',
   ADMIN_CANNOT_BE_RESTRICTED: 'Administrator profiles always have access to all libraries.',
   UNKNOWN_LIBRARY: 'One or more selected libraries no longer exist.',
+  SETUP_ALREADY_COMPLETED:
+    'Initial setup has already been completed. Please sign in with an existing profile.',
+  INVALID_SERVER_NAME: 'Please enter a valid server name (1–80 characters).',
 };
 
 /** Human-readable text for an API error: prefers the server's `message` over its `error` code. */
@@ -1327,6 +1356,9 @@ export function describeApiError(err: unknown): string {
       if (rawCode && rawCode in FRIENDLY_API_ERROR_MESSAGES) {
         return FRIENDLY_API_ERROR_MESSAGES[rawCode];
       }
+    }
+    if (err.code && err.code in FRIENDLY_API_ERROR_MESSAGES) {
+      return FRIENDLY_API_ERROR_MESSAGES[err.code];
     }
     if (err.message in FRIENDLY_API_ERROR_MESSAGES) {
       return FRIENDLY_API_ERROR_MESSAGES[err.message];

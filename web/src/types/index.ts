@@ -659,6 +659,19 @@ export interface DiscoveryResponse {
   status: 'online';
 }
 
+export interface InitialSetupPayload {
+  username: string;
+  pin: string;
+  avatar_color?: string;
+  server_name?: string;
+}
+
+export interface InitialSetupResponse {
+  token: string;
+  user: User;
+  server_name: string;
+}
+
 // System Configuration Types
 export interface SystemConfig {
   name: string;

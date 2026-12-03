@@ -35,14 +35,40 @@ describe('ProfileSelect Component', () => {
     });
   });
 
-  it('falls back to seeded admin account if api.getProfiles fails', async () => {
-    vi.spyOn(api, 'getProfiles').mockRejectedValueOnce(new Error('Network error'));
+  it('renders error alert and Retry button without ghost admin card when api.getProfiles fails, and reloads on Retry', async () => {
+    const getProfilesSpy = vi
+      .spyOn(api, 'getProfiles')
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValueOnce(mockProfiles);
 
     render(<ProfileSelect onSuccess={onSuccess} />);
 
     await waitFor(() => {
-      expect(screen.getByText('admin')).toBeDefined();
+      expect(screen.getByRole('alert')).toHaveTextContent(/Network error/i);
     });
+
+    expect(screen.queryByText('admin')).toBeNull();
+
+    const retryBtn = screen.getByRole('button', { name: /retry/i });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(getProfilesSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('admin')).toBeInTheDocument();
+      expect(screen.getByText('family')).toBeInTheDocument();
+    });
+  });
+
+  it('invokes onSetupRequired when api.getProfiles resolves an empty list', async () => {
+    const onSetupRequired = vi.fn();
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce([]);
+
+    render(<ProfileSelect onSuccess={onSuccess} onSetupRequired={onSetupRequired} />);
+
+    await waitFor(() => {
+      expect(onSetupRequired).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText('admin')).toBeNull();
   });
 
   it('opens PinKeypad when clicking a profile', async () => {

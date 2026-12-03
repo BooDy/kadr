@@ -21,6 +21,7 @@ import {
 import { api } from './api/client';
 import type { Library, MediaType, PlaylistItemView, User } from './types';
 import { ProfileSelect } from './components/auth/ProfileSelect';
+import { SetupWizard } from './components/auth/SetupWizard';
 import { ProfileSettingsModal } from './components/auth/ProfileSettingsModal';
 import { PinKeypad } from './components/auth/PinKeypad';
 import { BrowseScreen } from './components/browse/BrowseScreen';
@@ -71,6 +72,8 @@ export const App: FC = () => {
   const [previousView, setPreviousView] = useState<Exclude<NavView, 'player'>>('home');
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(() => api.getUser());
+  const [isSetupRequired, setIsSetupRequired] = useState(false);
+  const [initialServerName, setInitialServerName] = useState('Kadr Media Server');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
   const [activePlayingItemId, setActivePlayingItemId] = useState<number | null>(null);
@@ -101,7 +104,48 @@ export const App: FC = () => {
   }, [refreshLibraries]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    let isMounted = true;
+    const maybe =
+      typeof api.getDiscoveryInfo === 'function' ? api.getDiscoveryInfo() : undefined;
+    if (maybe && typeof maybe.then === 'function') {
+      maybe
+        .then((res) => {
+          if (!isMounted || !res) return;
+          if (res.name) {
+            setInitialServerName(res.name);
+          }
+          if (res.setup_completed === false) {
+            api.clearToken();
+            api.clearUnlockedTokens();
+            setUnlockedLibraryIds([]);
+            setLibraries([]);
+            setActiveLibrary(null);
+            setLibraryToUnlock(null);
+            setPendingFolderNav(null);
+            setActiveFolderNav(null);
+            setActivePlaylistId(null);
+            setActivePlayingItemId(null);
+            setPlayerQueue(null);
+            setPlayerQueueIndex(0);
+            setIsSearchOpen(false);
+            setSearchSelectedItemId(null);
+            setIsAuthModalOpen(false);
+            setIsProfileSettingsOpen(false);
+            setCurrentUser(null);
+            setIsSetupRequired(true);
+          }
+        })
+        .catch(() => {
+          // Ignore discovery errors; ProfileSelect or normal auth handles offline state
+        });
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser || isSetupRequired) return;
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -156,6 +200,7 @@ export const App: FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [
     currentUser,
+    isSetupRequired,
     isSearchOpen,
     isAuthModalOpen,
     isProfileSettingsOpen,
@@ -320,7 +365,7 @@ export const App: FC = () => {
                 Home
               </button>
 
-              {currentUser && (
+              {currentUser && !isSetupRequired && (
                 <>
                   <button
                     type="button"
@@ -358,42 +403,43 @@ export const App: FC = () => {
               )}
 
               {/* Dynamic Library Navigation Tabs */}
-              {libraries.map((lib) => {
-                const isUnlocked = unlockedLibraryIds.includes(lib.id) || api.isLibraryUnlocked(lib.id);
-                const isCurrent = currentView === `library-${lib.id}`;
-                return (
-                  <button
-                    key={lib.id}
-                    onClick={() => handleSelectLibrary(lib)}
-                    className={navItemClass(isCurrent)}
-                  >
-                    {lib.is_private ? (
-                      isUnlocked ? (
-                        <Unlock className="h-4 w-4 text-accent" />
+              {!isSetupRequired &&
+                libraries.map((lib) => {
+                  const isUnlocked = unlockedLibraryIds.includes(lib.id) || api.isLibraryUnlocked(lib.id);
+                  const isCurrent = currentView === `library-${lib.id}`;
+                  return (
+                    <button
+                      key={lib.id}
+                      onClick={() => handleSelectLibrary(lib)}
+                      className={navItemClass(isCurrent)}
+                    >
+                      {lib.is_private ? (
+                        isUnlocked ? (
+                          <Unlock className="h-4 w-4 text-accent" />
+                        ) : (
+                          <Lock className="h-4 w-4 text-highlight" />
+                        )
                       ) : (
-                        <Lock className="h-4 w-4 text-highlight" />
-                      )
-                    ) : (
-                      getLibraryIcon(lib.media_type)
-                    )}
-                    <span>{lib.name}</span>
-                    {lib.is_private && (
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium border flex items-center gap-1 ${
-                          isUnlocked
-                            ? 'bg-panel text-accent border-border-subtle'
-                            : 'bg-panel text-highlight border-border-subtle'
-                        }`}
-                      >
-                        {isUnlocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-                        {isUnlocked ? 'Unlocked' : 'Private'}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                        getLibraryIcon(lib.media_type)
+                      )}
+                      <span>{lib.name}</span>
+                      {lib.is_private && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium border flex items-center gap-1 ${
+                            isUnlocked
+                              ? 'bg-panel text-accent border-border-subtle'
+                              : 'bg-panel text-highlight border-border-subtle'
+                          }`}
+                        >
+                          {isUnlocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
+                          {isUnlocked ? 'Unlocked' : 'Private'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
 
-              {currentUser?.role === 'admin' && (
+              {currentUser?.role === 'admin' && !isSetupRequired && (
                 <button
                   onClick={() => handleNavigate('admin')}
                   className={navItemClass(currentView === 'admin')}
@@ -407,7 +453,7 @@ export const App: FC = () => {
 
           {/* User Profile / Auth Area */}
           <div className="flex items-center gap-3">
-            {currentUser ? (
+            {currentUser && !isSetupRequired ? (
               <div className="flex items-center gap-2 sm:gap-3">
                 {/* Global Search Trigger */}
                 <button
@@ -482,9 +528,25 @@ export const App: FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 w-full mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-        {!currentUser ? (
+        {isSetupRequired ? (
           <div className="flex flex-col items-center justify-center min-h-[60vh]">
-            <ProfileSelect onSuccess={handleAuthSuccess} />
+            <SetupWizard
+              initialServerName={initialServerName}
+              onComplete={(token, user) => {
+                setIsSetupRequired(false);
+                handleAuthSuccess(token, user);
+              }}
+              onAlreadyConfigured={() => {
+                setIsSetupRequired(false);
+              }}
+            />
+          </div>
+        ) : !currentUser ? (
+          <div className="flex flex-col items-center justify-center min-h-[60vh]">
+            <ProfileSelect
+              onSuccess={handleAuthSuccess}
+              onSetupRequired={() => setIsSetupRequired(true)}
+            />
           </div>
         ) : (
           <>

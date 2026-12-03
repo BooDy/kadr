@@ -8,7 +8,8 @@ Welcome to the **Kadr Client Developer Guide**. This document is the definitive 
 
 1. [Overview & Protocol Conventions](#1-overview--protocol-conventions)
 2. [Network Autodiscovery (`GET /api/v1/discovery`)](#2-network-autodiscovery-get-apiv1discovery)
-3. [Authentication, User Profiles & Private Libraries](#3-authentication-user-profiles--private-libraries)
+3. [First-Run Onboarding, Authentication, User Profiles & Private Libraries](#3-first-run-onboarding-authentication-user-profiles--private-libraries)
+   - [3.0 First-Run Server Onboarding (`POST /api/v1/setup`), Headless Bootstrap & Secret Hardening](#30-first-run-server-onboarding-post-apiv1setup-headless-bootstrap--secret-hardening)
 4. [Declarative Screen Layout Engine (AST)](#4-declarative-screen-layout-engine-ast)
 5. [Media Details, Global Search & Metadata Management](#5-media-details-global-search--metadata-management)
 6. [Video Streaming, HLS Transcoding Fallback, Plugin Playback & Scrobbling](#6-video-streaming-hls-transcoding-fallback-plugin-playback--scrobbling)
@@ -112,11 +113,11 @@ Before displaying an IP entry screen, clients should perform local network disco
 | :--- | :--- | :--- |
 | `app` | String | Constant identifier: always `"kadr"`. |
 | `server_id` | String | Persistent server UUID; remains stable across server reboots. |
-| `name` | String | Human-readable server friendly name configured by the administrator. |
-| `version` | String | Server Cargo package semver string (e.g. `"0.4.0"`). |
+| `name` | String | Human-readable server friendly name (`1..=80` chars; persisted in SQLite `settings` under `server.name` when set via `POST /api/v1/setup` or `PUT /api/v1/system/config`, taking precedence over `kadr.toml` across restarts). |
+| `version` | String | Server Cargo package semver string (e.g. `"0.5.0"`). |
 | `protocol_version` | Integer | Protocol integer version (`1`). Incremented for breaking protocol changes. |
 | `port` | Integer | Port number bound by the HTTP server (e.g. `8492`). |
-| `setup_completed` | Boolean | `false` if no administrator account exists yet; `true` once configured. |
+| `setup_completed` | Boolean | `false` when zero user accounts exist (fresh install awaiting onboarding); `true` once the initial administrator has been provisioned. |
 | `status` | String | Server availability status: `"online"`. |
 
 ### Client Implementation Guidelines
@@ -128,10 +129,12 @@ sequenceDiagram
     participant Server as Kadr Server (:8492)
 
     Client->>Subnet: Parallel HTTP GET /api/v1/discovery (e.g. 192.168.1.0/24)
-    Server-->>Client: 200 OK (app: "kadr", server_id: "...", setup_completed: true)
+    Server-->>Client: 200 OK (app: "kadr", server_id: "...", setup_completed: false | true)
     Client->>Client: Cache server_id & IP address
     alt setup_completed == false
-        Client->>Client: Present Admin Setup Wizard
+        Client->>Client: Purge any stale cached JWT / user / unlock tokens
+        Client->>Server: POST /api/v1/setup (username, pin, avatar_color?, server_name?)
+        Server-->>Client: 201 Created { token, user, server_name }
     else setup_completed == true
         Client->>Client: Navigate to Profile Select Screen
     end
@@ -139,13 +142,62 @@ sequenceDiagram
 
 1. **Subnet Probing**: On startup, client apps scan the active subnet on port `8492` by dispatching asynchronous `GET /api/v1/discovery` requests with a 1.5-second connection timeout.
 2. **Server Identity Caching**: Store the returned `server_id` alongside the IP address. If the host IP shifts due to DHCP lease renewal, the client can match the existing saved library data by `server_id`.
-3. **Setup Wizard Detection**: If `setup_completed` is `false`, redirect the user to the initial administrator account creation screen.
+3. **First-Run Onboarding & Stale-Session Recovery**: Kadr never seeds default credentials. Whenever `setup_completed` is `false` (or `GET /api/v1/auth/profiles` returns `[]`), clients **must** discard any previously cached JWT bearer tokens, user summaries, and private-library unlock tokens for that host (handling database resets or fresh server re-installs gracefully) and present the First-Run Setup Wizard backed by `POST /api/v1/setup` (see [Section 3.0](#30-first-run-server-onboarding-post-apiv1setup-headless-bootstrap--secret-hardening)).
 
 ---
 
-## 3. Authentication, User Profiles & Private Libraries
+## 3. First-Run Onboarding, Authentication, User Profiles & Private Libraries
 
-Kadr uses a TV-first user profile model designed for shared living rooms, paired with standard JSON Web Tokens (JWT) for session management and cryptographically signed HMAC-SHA256 tokens for unlocking private libraries.
+Kadr uses a zero-default-credential onboarding flow paired with a TV-first living-room profile picker, JSON Web Tokens (JWT) signed with an owner-only (`0600`) server secret, and cryptographically signed HMAC-SHA256 tokens for unlocking private libraries.
+
+### 3.0 First-Run Server Onboarding (`POST /api/v1/setup`), Headless Bootstrap & Secret Hardening
+
+Fresh Kadr installations start with **zero user rows** in SQLite (`setup_completed: false` on `GET /api/v1/discovery`) — Kadr never seeds a default `admin` profile or predictable default PIN.
+
+#### Completing First-Run Setup — `POST /api/v1/setup`
+
+- **Method & Route**: `POST /api/v1/setup`
+- **Authentication**: **None** (Callable **only** while `users` count is `0`; permanently locked with `409 SETUP_ALREADY_COMPLETED` once any profile exists)
+- **Request Body**:
+  ```json
+  {
+    "username": "Admin",
+    "pin": "4826",
+    "avatar_color": "#E50914",
+    "server_name": "Living Room Cinema"
+  }
+  ```
+  - `username` *(required)*: Trimmed `1..=64` characters with no control characters (`400 INVALID_USERNAME`).
+  - `pin` *(required)*: Exactly 4 ASCII digits `0000..9999`, hashed with Argon2id (`400 INVALID_PIN`).
+  - `avatar_color` *(optional)*: 6-digit hex color `#RRGGBB` normalized to uppercase (`400 INVALID_AVATAR_COLOR`); omitted or `""` uses the default avatar gradient.
+  - `server_name` *(optional)*: Trimmed `1..=80` characters with no control characters (`400 INVALID_SERVER_NAME`). Atomically persisted in SQLite `settings` (`key = "server.name"`) and updated in live runtime `AppConfig` so `GET /api/v1/discovery` and `GET /api/v1/system/config` reflect the name immediately and across server restarts.
+- **Response (`201 Created`)**:
+  ```json
+  {
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "user": {
+      "id": "a1b2c3d4-0000-0000-0000-000000000001",
+      "username": "Admin",
+      "role": "admin",
+      "has_pin": true,
+      "avatar_color": "#E50914",
+      "library_access_mode": "all"
+    },
+    "server_name": "Living Room Cinema"
+  }
+  ```
+- **Atomicity & Race Handling**:
+  - `POST /api/v1/setup` runs a fast pre-hash user-count check (preventing unauthenticated Argon2id CPU burn once configured) and commits the initial `admin` user + `server.name` inside a single `BEGIN IMMEDIATE` SQLite transaction (`bootstrap_initial_admin`) with `NOT EXISTS (SELECT 1 FROM users)`.
+  - If two clients submit `POST /api/v1/setup` concurrently, exactly one receives `201 Created` and the second receives `409 Conflict` (`{"error": "Initial server setup has already been completed", "code": "SETUP_ALREADY_COMPLETED"}`). Clients receiving `409 SETUP_ALREADY_COMPLETED` should transition directly to the Profile Select screen (`GET /api/v1/auth/profiles`).
+  - After receiving `201 Created`, onboarding UIs (such as the Web `<SetupWizard />` Step 2) can immediately use the returned `admin` bearer `token` to browse server folders (`GET /api/v1/system/fs`) and create the first media library (`POST /api/v1/libraries`) before entering the Home screen.
+
+#### Headless / Docker Environment Bootstrap & `jwt.secret` Hardening
+
+- **Non-Interactive Bootstrap (`KADR_ADMIN_PIN` & `KADR_ADMIN_USER`)**:
+  - Operators deploying Kadr in Docker, Ansible, or headless environments can set `KADR_ADMIN_PIN=<4-digit-pin>` (and optional `KADR_ADMIN_USER=<username>`, defaulting to `"admin"`) before first boot.
+  - When `users` count is `0`, startup validates and Argon2id-hashes `KADR_ADMIN_PIN`, creates the initial `admin` profile atomically (`setup_completed` becomes `true`), and logs creation. When `users` count is `> 0`, both environment variables are ignored so existing credentials are never overwritten. Setting `KADR_ADMIN_USER` without `KADR_ADMIN_PIN` aborts startup with an explicit configuration error.
+- **Signing Secret File Permissions (`<data_dir>/jwt.secret`)**:
+  - On first boot, Kadr generates a 64-character cryptographic random signing secret into a temporary sibling file created with Unix mode `0600`, `fsync`s it, and atomically renames it to `<data_dir>/jwt.secret`. On subsequent boots, if an existing `jwt.secret` has looser permissions (e.g. `0644` from an older release), Kadr automatically tightens its mode to `0600`.
 
 ```mermaid
 sequenceDiagram
@@ -163,7 +215,7 @@ sequenceDiagram
         Server-->>Client: 200 OK {"token": "<jwt>", "user": {...}}
     else Profile with has_pin == true (all Admin + PIN-protected Standard)
         User->>Client: Selects profile & enters 4-digit PIN
-        Client->>Server: POST /api/v1/auth/pin {"user_id": "...", "pin": "1234"}
+        Client->>Server: POST /api/v1/auth/pin {"user_id": "...", "pin": "4826"}
         alt PIN valid
             Server-->>Client: 200 OK {"token": "<jwt>", "user": {...}}
             Client->>Client: Persist token & user to storage
@@ -215,7 +267,7 @@ For PIN-protected profiles (`has_pin: true`):
 ```json
 {
   "user_id": "a1b2c3d4-0000-0000-0000-000000000001",
-  "pin": "1234"
+  "pin": "4826"
 }
 ```
 
@@ -294,7 +346,7 @@ Any authenticated `standard` or `admin` user can rename their own display name, 
   {
     "username": "Layla",
     "avatar_color": "#0EA5E9",
-    "current_pin": "1234",
+    "current_pin": "4826",
     "new_pin": "5678",
     "clear_pin": false
   }
@@ -3182,7 +3234,8 @@ try {
 | `400 Bad Request` | `{"error": "Invalid target_device '...'"}` / `{"error": "Invalid local_time '...'"}` / `{"error": "Invalid time_window in widget '...': ..."}` | Unknown `target_device`, malformed `local_time` (`HH:MM`), or `time_window` with invalid `HH:MM` or `start == end`. | Pass `all\|tv\|web\|mobile`, 24-hour `00:00..23:59` timestamps, and distinct `start` / `end` bounds. |
 | `400 Bad Request` | `{"error": "Invalid audio_track index"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called with `?audio_track=<n>` not present in `AudioStreamInfo[]`. | Select `audio_index` values returned by `GET /api/v1/items/{id}/audio-tracks`. |
 | `400 Bad Request` | `{"error": "Live items do not support watch state"}` / `{"error": "item_ids must contain 1..=500 items"}` | `PUT /api/v1/playback/states/{id}` called on a `live_channel` item, or `PUT /api/v1/playback/states` called with `0` or `> 500` unique `item_ids`. | Hide Mark Watched on `live_channel` items and chunk batch watch-state updates into slices of `<= 500` unique IDs. |
-| `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"ADMIN_CANNOT_BE_RESTRICTED"` / `"UNKNOWN_LIBRARY"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | User creation or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, attempting to restrict library access on an `admin` profile, unknown library ID in `allowed_library_ids`, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep modal state intact. |
+| `400 Bad Request` | `{"error": "...", "code": "INVALID_SERVER_NAME"}` | `POST /api/v1/setup` or `PUT /api/v1/system/config` submitted a `server_name` / `name` exceeding 80 characters or containing control characters (`PUT /api/v1/system/config` also ignores empty whitespace when omitted). | Enforce trimmed 1–80 character server name validation without control characters. |
+| `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"ADMIN_CANNOT_BE_RESTRICTED"` / `"UNKNOWN_LIBRARY"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | First-run setup (`POST /api/v1/setup`), user creation, or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, attempting to restrict library access on an `admin` profile, unknown library ID in `allowed_library_ids`, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep wizard/modal state intact. |
 | `400 Bad Request` | `{"error": "TMDB_NOT_CONFIGURED", "message": "..."}` / `"INVALID_TITLE"` / `"INVALID_RATING"` / `"BLOCKED_URL"` / `"UNSUPPORTED_IMAGE"` / `"ARTWORK_TOO_LARGE"` | TMDb disabled or missing API key on `/tmdb/*`, empty title or out-of-range rating (`0.0..=10.0`) on `PATCH /api/v1/items/{id}/metadata`, or rejected custom artwork URL. | Prompt admin to configure TMDb under `Administration > Metadata & TMDb` or validate form inputs. |
 | `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT — including invalid/expired/revoked credentials supplied on `Option<AuthUser>` `<img src>` / `<track src>` / SSE routes — or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
 | `401 Unauthorized` | `{"error": "Current PIN is incorrect", "code": "INVALID_CURRENT_PIN"}` | Incorrect `current_pin` supplied to `PATCH /api/v1/users/me`. | Keep user signed in and display an inline error on the Current PIN input. |
@@ -3193,6 +3246,7 @@ try {
 | `404 Not Found` | `{"error": "Media item not found"}` / `{"error": "Item not found in playlist"}` / `{"error": "Media file missing from disk"}` | Referenced `media_item_id`, `library_id`, folder, subtitle, HLS session, or underlying media file does not exist. | Display a friendly error state; refresh playlist or catalog view. |
 | `404 Not Found` | `{"error": "Media item has no video stream"}` / `{"error": "Storyboard sheet index out of range"}` / `{"error": "Storyboard sheet not found"}` / `{"error": "Frame not found"}` | Storyboard or `/frame` requested for a plugin item, `LiveChannel`, audio/container item, `duration_seconds <= 0`, `.novideo` file, or out-of-range sheet index. | Disable visual scrub thumbnails for the active session and show timestamp pill only. |
 | `404 Not Found` | `{"error": "Library path not found on disk"}` | `GET /api/v1/libraries/{id}/folders` (or `/thumbnail`, `/image`) called on a virtual plugin library (`path` starting with `"plugin://"`). | Hide Folder Explorer navigation whenever `library.path.startsWith("plugin://")`. |
+| `409 Conflict` | `{"error": "Initial server setup has already been completed", "code": "SETUP_ALREADY_COMPLETED"}` | `POST /api/v1/setup` called when one or more user profiles already exist in SQLite (e.g. another browser tab or `KADR_ADMIN_PIN` completed setup first). | Exit the Setup Wizard and transition to the Profile Select screen (`GET /api/v1/auth/profiles`). |
 | `409 Conflict` | `{"error": "...", "code": "USERNAME_TAKEN"}` / `"LAST_ADMIN"` / `"CANNOT_DELETE_SELF"` | Case-insensitive duplicate username on create/rename, attempting to delete or demote the sole remaining `admin`, or attempting to `DELETE /api/v1/users/{id}` on the caller's own active profile. | Display server conflict message (`USERNAME_TAKEN`, `LAST_ADMIN`, `CANNOT_DELETE_SELF`) and disable self-delete / sole-admin demotion in admin UIs. |
 | `409 Conflict` | `{"error": "PLAYBACK_REQUIRES_TRANSCODE", "hls_url": "/api/v1/media/{id}/hls/master.m3u8"}` | `GET /api/v1/stream/{id}` resolved a `"transcode"`-mode plugin item that cannot be raw-streamed. | Switch player to `hls_url` (appending `video_codec`, `audio_codec`, optional `max_height`, and `?token=` / `&unlocked=`). |
 | `409 Conflict` | `{"error": "PLAYBACK_DIRECT_ONLY", "url": "<external_url>"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called on a `"direct"`-mode plugin item (never passed to server `ffmpeg`). | Open `url` directly in the client media player (or play `/api/v1/stream/{id}`). |

@@ -39,6 +39,7 @@ Engineered for resource-constrained single-board computers (Raspberry Pi, low-sp
 - **Inline Metadata & Artwork Editor + Opt-In TMDb Scraper**: Edit titles, credits, genres, tags, ratings, and cached local posters/backdrops directly from Item Details (`PATCH /api/v1/items/:id/metadata`) with per-field lock protection (`locked_fields`) that survives filesystem rescans, paired with an opt-in TMDb v3/v4 scraper (`Identify` modal, per-library `Fetch Missing Metadata`, and optional `auto_fetch_on_scan` ingest enrichment) that caches artwork locally under `<data_dir>/artwork/` for offline operation.
 - **Playlists & Queue Playback**: Manual ordered playlists with per-user ownership and server-wide multi-user sharing (`is_public`), 1-step Create & Add, batch TV Show / Season / sandboxed Folder expansion, fail-closed PIN-locked library isolation (`locked_item_count`), `playlist_items` Declarative Widget AST rails, and multi-track queue playback (auto-advance, Prev/Next, shuffle, and interactive queue popover) in Cinema Player and native clients.
 - **Per-User Favorites & Watchlist**: Strictly per-profile isolated favorites (`user_favorites`) across movies, TV shows, episodes, anime, music, home videos, audiobooks, and live channels, with zero-extra-roundtrip `is_favorite` card hydration, optimistic heart toggles across every browse surface, a dedicated `Favorites` screen with type filters, sorting, and `Play All` / `Shuffle` queue playback, a factory-default `Home` `"My Favorites"` rail (`"favorites"` macro), and `"is_favorite"` Declarative Filter AST rules.
+- **Zero-Default-Credential Onboarding, Headless Bootstrap & Secret Hardening**: Ships with zero default accounts or hardcoded PINs (`setup_completed: false` on `GET /api/v1/discovery`), launching a 2-step Web `<SetupWizard />` (`POST /api/v1/setup` + optional first media library picker) with automatic stale-session recovery, optional non-interactive `KADR_ADMIN_PIN` / `KADR_ADMIN_USER` bootstrap for headless/Docker deployments, SQLite-persisted `server.name` across restarts, and atomic `0600` owner-only `<data_dir>/jwt.secret` file permissions on Unix.
 - **Household User Lifecycle, Per-User Library RBAC & Optional PINs**: Full admin profile CRUD (`GET /api/v1/users`, `POST /api/v1/users`, `PATCH /api/v1/users/:id`, `DELETE /api/v1/users/:id` with last-admin & self-delete guards), per-user library access allowlists (`library_access_mode: "all" | "selected"` + `allowed_library_ids` enforced fail-closed with `403 LIBRARY_FORBIDDEN` across libraries, screens, FTS5 search, folders, playlists, favorites, Direct Play, HLS, storyboards, artwork, subtitles, and SSE events), self-service profile customization (`PATCH /api/v1/users/me`), `#RRGGBB` avatar color swatches, optional PINs for `Standard` profiles (`has_pin: false` 1-click sign-in while `Admin` always requires a 4-digit PIN), and instant `token_version` / `UserAuthTracker` session invalidation on PIN, role, or account deletion.
 - **Embedded SQLite Storage Engine**: High-concurrency WAL mode (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA busy_timeout = 5000`) with connection pooling and automated schema migrations (`001–019`).
 - **Network Autodiscovery & Server Identity**: Zero-conf unauthenticated `/api/v1/discovery` endpoint and persistent server identity configuration for instantaneous client detection across local networks.
@@ -212,14 +213,17 @@ sudo ./install.sh
 ### First-Time Access & Usage
 
 1. **Access Web App**: Open your browser and navigate to `http://localhost:8492` (or `http://<server-ip>:8492`).
-2. **Default Login**:
-   - Username: `admin`
-   - Default PIN: `1234`
-3. **Configuration & Media Folders**:
+2. **First-Run Setup Wizard (Zero Default Credentials)**:
+   - Kadr does **not** ship with a seeded default `admin` account or default PIN.
+   - On a fresh installation (`GET /api/v1/discovery` reports `"setup_completed": false`), the Web App automatically launches the **2-Step Setup Wizard**:
+     1. **Server & Admin**: Name your server (`server.name`, persisted in SQLite across restarts), pick an administrator username + avatar color, and set a 4-digit numeric PIN (`POST /api/v1/setup`).
+     2. **First Media Library *(Optional)***: Browse server directories to create your first library right away, or click **Skip for now** and add libraries later under **Admin**.
+   - **Headless / Docker Bootstrap *(Optional)***: To provision the initial administrator non-interactively before first startup, set `KADR_ADMIN_PIN=<4-digit-pin>` (and optional `KADR_ADMIN_USER=<username>`, defaulting to `admin`) in `/etc/kadr/kadr.env` or container environment variables. Once any user profile exists in SQLite, these variables are safely ignored (setting `KADR_ADMIN_USER` without `KADR_ADMIN_PIN` fails fast on startup).
+3. **Configuration, Signing Secret & Media Folders**:
    - Configuration file: `/etc/kadr/kadr.toml`
    - Environment variables: `/etc/kadr/kadr.env`
-   - Default data directory: `/var/lib/kadr`
-   - To configure media libraries, edit `/etc/kadr/kadr.toml`:
+   - Default data directory: `/var/lib/kadr` (contains `kadr.db` and `<data_dir>/jwt.secret`, which is atomically generated and enforced with `0600` owner-only permissions on Unix)
+   - Media libraries can be added live in the Web UI (**Setup Wizard** or **Admin > Libraries**) or pre-configured in `/etc/kadr/kadr.toml`:
      ```toml
      [[libraries]]
      id = "movies"
@@ -233,7 +237,7 @@ sudo ./install.sh
      path = "/var/lib/kadr/media/shows"
      media_type = "Episode"
      ```
-   - Restart after editing: `sudo systemctl restart kadr`
+   - Restart after editing `kadr.toml`: `sudo systemctl restart kadr`
 4. **Monitoring & Logs**:
    ```bash
    sudo journalctl -u kadr -f
@@ -360,12 +364,11 @@ The server will start at `http://localhost:8492` (or configured host/port).
 
 ---
 
-### 4. Access the Web Client & Initial Login
+### 4. Access the Web Client & Complete First-Run Setup
 
 1. Open your browser to `http://localhost:8492`.
-2. Select the **Admin** user profile.
-3. Enter the initial default PIN: `1234`.
-4. You are now logged in and can browse media, build playlists, play videos, manage plugins, configure layouts in the Layout Studio, and inspect real-time telemetry!
+2. On first run (`setup_completed: false`), complete the 2-step **Setup Wizard** to set your server name, create your initial **Admin** profile + 4-digit PIN, and optionally pick your first media folder (or sign in directly with your 4-digit PIN if you pre-bootstrapped via `KADR_ADMIN_PIN`).
+3. You are immediately signed in and can browse media, build playlists, play videos, manage plugins, configure layouts in the Layout Studio, and inspect real-time telemetry!
 
 ---
 
@@ -430,10 +433,11 @@ The Vite dev server runs at `http://localhost:5173` and automatically proxies `/
 
 All protected user/admin endpoints require an `Authorization: Bearer <token>` header (or `?token=<jwt>` query parameter), acquired via PIN authentication. For private PIN-locked libraries, requests must also include the `X-Kadr-Unlocked: <token>` (or `X-Library-Unlock-Token: <token>`) header or `?unlocked=<token>` query parameter. For complete payload schemas, sequence diagrams, and integration recipes, see the [Client Developer Guide](docs/CLIENT_GUIDE.md) and [Plugin Developer Guide](docs/PLUGIN_GUIDE.md).
 
-### Network Autodiscovery & System Configuration
-- `GET /api/v1/discovery` — Zero-configuration unauthenticated endpoint returning server identity (`server_id`), `name`, `version`, `protocol_version`, `port`, `setup_completed`, and `status`.
+### Network Autodiscovery, First-Run Setup & System Configuration
+- `GET /api/v1/discovery` — Zero-configuration unauthenticated endpoint returning server identity (`server_id`), `name`, `version`, `protocol_version`, `port`, `setup_completed` (`false` until an initial administrator is created), and `status`.
+- `POST /api/v1/setup` — Unauthenticated one-shot first-run onboarding endpoint (`{ username, pin, avatar_color?, server_name? }` -> `201 Created { token, user, server_name }`), atomically creating the initial `admin` profile and persisting `server.name` in SQLite `settings` when zero users exist (`409 SETUP_ALREADY_COMPLETED` thereafter).
 - `GET /api/v1/system/config` — Retrieve runtime server, storage, and scanner configuration (admin).
-- `PUT /api/v1/system/config` — Update runtime server `name`, `host`, `port`, `debounce_millis`, or `use_ffprobe` (admin).
+- `PUT /api/v1/system/config` — Update runtime server `name` (`1..=80` chars, persisted in SQLite `settings` under `server.name` across restarts; `400 INVALID_SERVER_NAME`), `host`, `port`, `debounce_millis`, or `use_ffprobe` (admin).
 - `GET /api/v1/system/fs?path=...` — Server-side filesystem directory picker with mount shortcuts for library creation/editing (admin).
 
 ### Authentication & Profiles

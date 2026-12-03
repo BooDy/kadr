@@ -1895,6 +1895,98 @@ describe('User Lifecycle & Self-Service Profile API', () => {
   });
 });
 
+describe('Initial First-Run Setup API', () => {
+  let client: ApiClient;
+  let mockFetch: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    mockFetch = vi.fn();
+    globalThis.fetch = mockFetch;
+    client = new ApiClient();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('completeSetup sends POST /api/v1/setup, persists token and user, and returns InitialSetupResponse', async () => {
+    const setupResponse = {
+      token: 'setup-admin-jwt-123',
+      user: {
+        id: 'admin-uuid-1',
+        username: 'Boody',
+        role: 'admin' as const,
+        has_pin: true,
+        avatar_color: '#E50914',
+        library_access_mode: 'all' as const,
+      },
+      server_name: 'Living Room Cinema',
+    };
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => JSON.stringify(setupResponse),
+    });
+
+    const res = await client.completeSetup({
+      username: 'Boody',
+      pin: '4826',
+      avatar_color: '#E50914',
+      server_name: 'Living Room Cinema',
+    });
+
+    expect(res).toEqual(setupResponse);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('/api/v1/setup');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      username: 'Boody',
+      pin: '4826',
+      avatar_color: '#E50914',
+      server_name: 'Living Room Cinema',
+    });
+
+    expect(client.getToken()).toBe('setup-admin-jwt-123');
+    expect(client.getUser()).toEqual(setupResponse.user);
+  });
+
+  it('clearToken clears both stored token and cached user from localStorage', () => {
+    client.setToken('stale-jwt');
+    client.setUser({ id: 'stale-1', username: 'admin', role: 'admin' });
+
+    client.clearToken();
+
+    expect(client.getToken()).toBeNull();
+    expect(client.getUser()).toBeNull();
+  });
+
+  it('describeApiError maps SETUP_ALREADY_COMPLETED and INVALID_SERVER_NAME to clear messages', () => {
+    expect(
+      describeApiError(
+        new ApiError(409, 'Initial server setup has already been completed', {
+          error: 'Initial server setup has already been completed',
+          code: 'SETUP_ALREADY_COMPLETED',
+        })
+      )
+    ).toBe('Initial setup has already been completed. Please sign in with an existing profile.');
+
+    expect(
+      describeApiError(
+        new ApiError(400, 'Server name must be 1..=80 characters', {
+          error: 'Server name must be 1..=80 characters',
+          code: 'INVALID_SERVER_NAME',
+        })
+      )
+    ).toBe('Please enter a valid server name (1–80 characters).');
+  });
+});
+
+
 
 
 

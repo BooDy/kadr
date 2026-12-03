@@ -52,9 +52,97 @@ describe('App Shell', () => {
   });
 
   it('shows ProfileSelect when no user is logged in', async () => {
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce([
+      { id: 'admin-1', username: 'admin', role: 'admin', has_pin: true },
+    ]);
+
     render(<App />);
     expect(screen.getByText(/Who's watching\?/i)).toBeDefined();
     await waitFor(() => expect(screen.getByText('admin')).toBeDefined());
+  });
+
+  it('clears stale credentials, renders SetupWizard when discovery reports setup_completed: false, and transitions to Home on completion', async () => {
+    api.setUser({ id: 'stale-admin', username: 'GhostAdmin', role: 'admin' });
+    api.setToken('stale-jwt-token');
+    api.storeUnlockToken('lib-old', 'stale-unlock');
+
+    vi.spyOn(api, 'getDiscoveryInfo').mockResolvedValueOnce({
+      app: 'kadr',
+      server_id: '550e8400-e29b-41d4-a716-446655440000',
+      name: 'Fresh Kadr',
+      version: '0.5.0',
+      protocol_version: 1,
+      port: 8492,
+      setup_completed: false,
+      status: 'online',
+    });
+
+    vi.spyOn(api, 'completeSetup').mockImplementation(async (payload) => {
+      const res = {
+        token: 'fresh-setup-jwt',
+        user: {
+          id: 'admin-fresh-1',
+          username: payload.username,
+          role: 'admin' as const,
+          has_pin: true,
+        },
+        server_name: payload.server_name || 'Fresh Kadr',
+      };
+      api.setToken(res.token);
+      api.setUser(res.user);
+      return res;
+    });
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({
+      id: 'home',
+      title: 'Home',
+      widgets: [
+        {
+          type: 'carousel',
+          id: 'welcome-row',
+          title: 'Recently Added Cinema',
+          binding: { macro_type: 'recently_added', limit: 10 },
+          items: [{ id: 1, title: 'Arrival', media_type: 'movie' }],
+        },
+      ],
+    });
+
+    render(<App />);
+
+    // Stale credentials must be wiped and SetupWizard Step 1 rendered with discovery server name
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Server Name/i)).toHaveValue('Fresh Kadr');
+    });
+    expect(api.getToken()).toBeNull();
+    expect(api.getUser()).toBeNull();
+    expect(api.getUnlockedLibraryIds()).toEqual([]);
+    expect(screen.queryByText('GhostAdmin')).toBeNull();
+
+    // Complete Step 1 -> SetupWizard must stay mounted on Step 2 even after token is written
+    fireEvent.change(screen.getByLabelText(/Administrator Name/i), {
+      target: { value: 'Boody' },
+    });
+    fireEvent.change(screen.getByLabelText(/4-Digit Admin PIN/i), {
+      target: { value: '4826' },
+    });
+    fireEvent.change(screen.getByLabelText(/Confirm PIN/i), {
+      target: { value: '4826' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /First Media Library/i })).toBeInTheDocument();
+    });
+
+    // Skip Step 2 -> App transitions into authenticated Home view
+    fireEvent.click(screen.getByRole('button', { name: /Skip for now/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: /First Media Library/i })).toBeNull();
+      expect(screen.getByText('Boody')).toBeInTheDocument();
+      expect(screen.getByText('Recently Added Cinema')).toBeInTheDocument();
+    });
   });
 
   it('navigates between views when user is authenticated', async () => {
@@ -223,6 +311,9 @@ describe('App Shell', () => {
   it('shows active user avatar in header with Switch Profile menu and opens switch profile modal', async () => {
     api.setUser({ id: 'admin-1', username: 'admin', role: 'admin' });
     api.setToken('test-jwt');
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce([
+      { id: 'admin-1', username: 'admin', role: 'admin', has_pin: true },
+    ]);
 
     render(<App />);
     expect(screen.getByText('admin')).toBeDefined();
@@ -247,6 +338,9 @@ describe('App Shell', () => {
   it('logs out when sign out is clicked and returns to ProfileSelect', async () => {
     api.setUser({ id: 'admin-1', username: 'admin', role: 'admin' });
     api.setToken('test-jwt');
+    vi.spyOn(api, 'getProfiles').mockResolvedValueOnce([
+      { id: 'admin-1', username: 'admin', role: 'admin', has_pin: true },
+    ]);
 
     render(<App />);
     expect(screen.getByText('admin')).toBeDefined();
