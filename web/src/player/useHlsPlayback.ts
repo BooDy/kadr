@@ -160,9 +160,7 @@ export function useHlsPlayback({
     atMs: number;
   } | null>(null);
   const onPlaybackIssueRef = useRef(onPlaybackIssue);
-  useEffect(() => {
-    onPlaybackIssueRef.current = onPlaybackIssue;
-  }, [onPlaybackIssue]);
+  onPlaybackIssueRef.current = onPlaybackIssue;
 
   const isItemTransitioning = stateItemId !== itemId;
   const effectiveAudioTrackIndex = isItemTransitioning

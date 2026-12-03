@@ -66,6 +66,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   const isQueueMenuOpenRef = useRef(false);
   const reportedIssueKeysRef = useRef<Set<string>>(new Set());
   const reportedIssueItemIdRef = useRef<number>(itemId);
+  const itemDetailsRef = useRef<ItemDetailsPayload | null>(null);
+  itemDetailsRef.current = itemDetails;
 
   const defaultAudioTrackIndex =
     audioTracks.find((t) => t.is_default)?.audio_index ?? 0;
@@ -83,15 +85,18 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
         return;
       }
       reportedIssueKeysRef.current.add(dedupKey);
+      const currentDetails = itemDetailsRef.current;
+      const mediaTitle =
+        currentDetails?.card?.id === itemId ? currentDetails.card.title : undefined;
       void api.reportPlaybackError({
         ...issue,
         client_name: 'Web',
         media_item_id: itemId,
-        media_title: itemDetails?.card?.title,
+        media_title: mediaTitle,
         session_id: sessionIdRef.current,
       });
     },
-    [itemId, itemDetails?.card?.title]
+    [itemId]
   );
 
   const {

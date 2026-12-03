@@ -808,12 +808,16 @@ describe('CinemaPlayer Component', () => {
 
   it('reports playback issues via api.reportPlaybackError with item metadata, deduplicates per item, and resets on itemId change', async () => {
     const reportSpy = vi.spyOn(api, 'reportPlaybackError').mockResolvedValue(undefined);
-    vi.spyOn(api, 'createPlaybackSession').mockImplementation(async (id) => ({
-      session_id: `sess-${id}`,
-      media_item_id: id,
-      duration_seconds: 3600,
-      resume_position_seconds: 0,
-    }));
+    const resolvedSessions = new Set<number>();
+    vi.spyOn(api, 'createPlaybackSession').mockImplementation(async (id) => {
+      resolvedSessions.add(id);
+      return {
+        session_id: `sess-${id}`,
+        media_item_id: id,
+        duration_seconds: 3600,
+        resume_position_seconds: 0,
+      };
+    });
     vi.spyOn(api, 'getItemDetails').mockImplementation(async (id) => ({
       card: {
         id,
@@ -835,7 +839,7 @@ describe('CinemaPlayer Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
-      expect(api.createPlaybackSession).toHaveBeenCalledWith(10);
+      expect(resolvedSessions.has(10)).toBe(true);
     });
 
     const video = document.querySelector('video') as HTMLVideoElement;
@@ -886,7 +890,7 @@ describe('CinemaPlayer Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Dune: Part Two')).toBeInTheDocument();
-      expect(api.createPlaybackSession).toHaveBeenCalledWith(20);
+      expect(resolvedSessions.has(20)).toBe(true);
     });
 
     act(() => {

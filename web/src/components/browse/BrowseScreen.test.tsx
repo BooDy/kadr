@@ -1120,7 +1120,9 @@ describe('BrowseScreen & Declarative Widgets', () => {
       );
 
       const duneImg = await screen.findByRole('img', { name: 'Dune' });
-      expect(batchSpy).toHaveBeenCalledWith([401]);
+      await waitFor(() => {
+        expect(batchSpy).toHaveBeenCalledWith([401]);
+      });
 
       // Simulate initial 404 on Dune poster -> falls back to Film placeholder
       fireEvent.error(duneImg);

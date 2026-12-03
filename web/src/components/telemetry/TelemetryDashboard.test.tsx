@@ -93,10 +93,10 @@ describe('TelemetryDashboard Component', () => {
 
     await waitFor(() => {
       expect(api.getTelemetry).toHaveBeenCalled();
+      expect(screen.getByText(/18\.4\s*MB/i)).toBeDefined();
     });
 
     // Check RSS memory card formatted and budget indicator
-    expect(screen.getByText(/18\.4\s*MB/i)).toBeDefined();
     expect(screen.getAllByText(/30\s*MB/i).length).toBeGreaterThan(0);
 
     // Check DB Size
@@ -331,16 +331,18 @@ describe('TelemetryDashboard Component', () => {
         details: 'ffmpeg stderr: Unknown encoder libx264\nStream #0:0: Video: hevc',
       },
     ];
-    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+    vi.spyOn(api, 'getPlaybackErrors').mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ items: sampleErrors }), 15))
+    );
 
     render(<TelemetryDashboard />);
 
     await waitFor(() => {
       expect(api.getPlaybackErrors).toHaveBeenCalledWith({ limit: 100 });
+      expect(screen.getByText('WARNING')).toBeDefined();
     });
 
     expect(screen.getByText('Playback Diagnostics')).toBeDefined();
-    expect(screen.getByText('WARNING')).toBeDefined();
     expect(screen.getByText('ERROR')).toBeDefined();
     expect(screen.getByText('Inception')).toBeDefined();
     expect(screen.getByText(/#42/)).toBeDefined();
@@ -395,7 +397,9 @@ describe('TelemetryDashboard Component', () => {
         message: 'Fell back to stereo AAC',
       },
     ];
-    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+    vi.spyOn(api, 'getPlaybackErrors').mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ items: sampleErrors }), 15))
+    );
 
     render(<TelemetryDashboard />);
 
@@ -443,7 +447,9 @@ describe('TelemetryDashboard Component', () => {
         details: 'ffmpeg stderr: Unknown encoder libx264\nStream #0:0: Video: hevc (Main 10)',
       },
     ];
-    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+    vi.spyOn(api, 'getPlaybackErrors').mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ items: sampleErrors }), 15))
+    );
 
     const { container } = render(<TelemetryDashboard />);
 
@@ -522,7 +528,9 @@ describe('TelemetryDashboard Component', () => {
         message: 'AVPlay failed to open container',
       },
     ];
-    vi.spyOn(api, 'getPlaybackErrors').mockResolvedValue({ items: sampleErrors });
+    vi.spyOn(api, 'getPlaybackErrors').mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ items: sampleErrors }), 15))
+    );
     const clearSpy = vi.spyOn(api, 'clearPlaybackErrors').mockResolvedValue({ deleted: 1 });
 
     render(<TelemetryDashboard />);
