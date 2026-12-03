@@ -20,12 +20,26 @@ pub fn load_or_create_jwt_secret(secret_path: &Path) -> std::io::Result<String> 
             {
                 use std::os::unix::fs::PermissionsExt;
                 let meta = std::fs::metadata(secret_path)?;
-                if (meta.permissions().mode() & 0o777) != 0o600 {
-                    std::fs::set_permissions(secret_path, std::fs::Permissions::from_mode(0o600))?;
-                    tracing::info!(
-                        path = ?secret_path,
-                        "Tightened existing jwt.secret file permissions to 0600"
-                    );
+                let mode = meta.permissions().mode();
+                if (mode & 0o177) != 0 {
+                    match std::fs::set_permissions(
+                        secret_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    ) {
+                        Ok(()) => {
+                            tracing::info!(
+                                path = ?secret_path,
+                                "Tightened existing jwt.secret file permissions to 0600"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                path = ?secret_path,
+                                error = %err,
+                                "Could not tighten jwt.secret permissions to 0600 (e.g. read-only mount); continuing with existing secret"
+                            );
+                        }
+                    }
                 }
             }
             return Ok(trimmed.to_string());

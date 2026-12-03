@@ -95,6 +95,29 @@ export const App: FC = () => {
     setUnlockedLibraryIds(api.getUnlockedLibraryIds());
   }, []);
 
+  const enterSetupMode = useCallback(() => {
+    api.clearToken();
+    api.clearUnlockedTokens();
+    setUnlockedLibraryIds([]);
+    setLibraries([]);
+    setActiveLibrary(null);
+    setLibraryToUnlock(null);
+    setPendingFolderNav(null);
+    setActiveFolderNav(null);
+    setActivePlaylistId(null);
+    setActivePlayingItemId(null);
+    setPlayerQueue(null);
+    setPlayerQueueIndex(0);
+    setPreviousView('home');
+    setCurrentView('home');
+    setIsSearchOpen(false);
+    setSearchSelectedItemId(null);
+    setIsAuthModalOpen(false);
+    setIsProfileSettingsOpen(false);
+    setCurrentUser(null);
+    setIsSetupRequired(true);
+  }, []);
+
   useEffect(() => {
     const user = api.getUser();
     if (user) {
@@ -115,24 +138,7 @@ export const App: FC = () => {
             setInitialServerName(res.name);
           }
           if (res.setup_completed === false) {
-            api.clearToken();
-            api.clearUnlockedTokens();
-            setUnlockedLibraryIds([]);
-            setLibraries([]);
-            setActiveLibrary(null);
-            setLibraryToUnlock(null);
-            setPendingFolderNav(null);
-            setActiveFolderNav(null);
-            setActivePlaylistId(null);
-            setActivePlayingItemId(null);
-            setPlayerQueue(null);
-            setPlayerQueueIndex(0);
-            setIsSearchOpen(false);
-            setSearchSelectedItemId(null);
-            setIsAuthModalOpen(false);
-            setIsProfileSettingsOpen(false);
-            setCurrentUser(null);
-            setIsSetupRequired(true);
+            enterSetupMode();
           }
         })
         .catch(() => {
@@ -142,7 +148,7 @@ export const App: FC = () => {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [enterSetupMode]);
 
   useEffect(() => {
     if (!currentUser || isSetupRequired) return;
@@ -537,6 +543,9 @@ export const App: FC = () => {
                 handleAuthSuccess(token, user);
               }}
               onAlreadyConfigured={() => {
+                api.clearToken();
+                api.clearUnlockedTokens();
+                setCurrentUser(null);
                 setIsSetupRequired(false);
               }}
             />
@@ -545,7 +554,7 @@ export const App: FC = () => {
           <div className="flex flex-col items-center justify-center min-h-[60vh]">
             <ProfileSelect
               onSuccess={handleAuthSuccess}
-              onSetupRequired={() => setIsSetupRequired(true)}
+              onSetupRequired={() => enterSetupMode()}
             />
           </div>
         ) : (
@@ -678,6 +687,7 @@ export const App: FC = () => {
                 onSuccess={handleAuthSuccess}
                 onCancel={() => setIsAuthModalOpen(false)}
                 onSignOut={handleLogout}
+                onSetupRequired={() => enterSetupMode()}
               />
             </div>
           </div>

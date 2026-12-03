@@ -528,3 +528,80 @@ async fn test_bootstrap_initial_admin_atomic_guard_and_server_name() {
         None
     );
 }
+
+#[tokio::test]
+async fn test_bootstrap_initial_admin_concurrent_race_allows_exactly_one_winner() {
+    use kadr_core::models::SERVER_NAME_SETTING_KEY;
+    use kadr_storage::repos::SettingsRepository;
+
+    let (_dir, pool) = setup_test_pool().await;
+    let user_repo_a = UserRepository::new(pool.clone());
+    let user_repo_b = UserRepository::new(pool.clone());
+    let settings_repo = SettingsRepository::new(pool);
+
+    let admin_a = sample_user(
+        "admin-race-a",
+        "AlphaAdmin",
+        "$argon2id$hash_a",
+        UserRole::Admin,
+    );
+    let admin_b = sample_user(
+        "admin-race-b",
+        "BetaAdmin",
+        "$argon2id$hash_b",
+        UserRole::Admin,
+    );
+
+    let (res_a, res_b) = tokio::join!(
+        user_repo_a.bootstrap_initial_admin(&admin_a, Some("Alpha Cinema")),
+        user_repo_b.bootstrap_initial_admin(&admin_b, Some("Beta Cinema")),
+    );
+
+    match (&res_a, &res_b) {
+        (Ok(()), Err(UserMutationError::SetupAlreadyCompleted)) => {
+            let winner = user_repo_a
+                .get_by_id("admin-race-a")
+                .await
+                .unwrap()
+                .expect("AlphaAdmin should exist");
+            assert_eq!(winner.username, "AlphaAdmin");
+            assert!(user_repo_a
+                .get_by_id("admin-race-b")
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                settings_repo
+                    .get(SERVER_NAME_SETTING_KEY)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("Alpha Cinema")
+            );
+        }
+        (Err(UserMutationError::SetupAlreadyCompleted), Ok(())) => {
+            let winner = user_repo_a
+                .get_by_id("admin-race-b")
+                .await
+                .unwrap()
+                .expect("BetaAdmin should exist");
+            assert_eq!(winner.username, "BetaAdmin");
+            assert!(user_repo_a
+                .get_by_id("admin-race-a")
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                settings_repo
+                    .get(SERVER_NAME_SETTING_KEY)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("Beta Cinema")
+            );
+        }
+        other => panic!("expected one Ok(()) and one Err(SetupAlreadyCompleted), got: {other:?}"),
+    }
+
+    assert_eq!(user_repo_a.count().await.unwrap(), 1);
+}

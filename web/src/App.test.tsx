@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from './App';
-import { api } from './api/client';
+import { api, ApiError } from './api/client';
 
 describe('App Shell', () => {
   beforeEach(() => {
@@ -142,6 +142,54 @@ describe('App Shell', () => {
       expect(screen.queryByRole('heading', { name: /First Media Library/i })).toBeNull();
       expect(screen.getByText('Boody')).toBeInTheDocument();
       expect(screen.getByText('Recently Added Cinema')).toBeInTheDocument();
+    });
+  });
+
+  it('enters setup mode from Switch Profile modal when server has zero profiles and falls back cleanly to ProfileSelect on 409 SETUP_ALREADY_COMPLETED', async () => {
+    api.setUser({ id: 'stale-admin', username: 'GhostAdmin', role: 'admin' });
+    api.setToken('stale-jwt-token');
+    api.storeUnlockToken('lib-old', 'stale-unlock');
+
+    // Discovery fails offline/transiently on boot, then user opens Switch Profile after DB reset
+    vi.spyOn(api, 'getDiscoveryInfo').mockRejectedValueOnce(new Error('transient error'));
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({ id: 'home', title: 'Home', widgets: [] });
+    vi.spyOn(api, 'getProfiles')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'admin-real', username: 'RealAdmin', role: 'admin', has_pin: true },
+      ]);
+    vi.spyOn(api, 'completeSetup').mockRejectedValueOnce(
+      new ApiError(409, 'Setup already completed', { code: 'SETUP_ALREADY_COMPLETED' }, 'SETUP_ALREADY_COMPLETED')
+    );
+
+    render(<App />);
+    expect(screen.getByText('GhostAdmin')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle('Switch Profile'));
+
+    // Empty profiles list inside Switch Profile modal triggers enterSetupMode():
+    // clears token, user, unlocked tokens, closes modal, and renders SetupWizard
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Welcome to Kadr/i })).toBeInTheDocument();
+    });
+    expect(api.getToken()).toBeNull();
+    expect(api.getUser()).toBeNull();
+    expect(api.getUnlockedLibraryIds()).toEqual([]);
+    expect(screen.queryByText('GhostAdmin')).toBeNull();
+
+    // Another tab wins setup -> 409 triggers onAlreadyConfigured -> transitions cleanly to ProfileSelect
+    fireEvent.change(screen.getByLabelText(/4-Digit Admin PIN/i), {
+      target: { value: '2468' },
+    });
+    fireEvent.change(screen.getByLabelText(/Confirm PIN/i), {
+      target: { value: '2468' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Who's watching\?/i)).toBeInTheDocument();
+      expect(screen.getByText('RealAdmin')).toBeInTheDocument();
     });
   });
 

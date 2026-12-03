@@ -72,6 +72,44 @@ fn test_load_or_create_jwt_secret_creates_0600_and_repairs_permissive_mode() {
                 & 0o777,
             0o600
         );
+
+        // Owner-execute bit (0o700) is also tightened back to 0o600
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let repaired_exec =
+            load_or_create_jwt_secret(&secret_path).expect("should repair 0o700 mode");
+        assert_eq!(repaired_exec, secret);
+        assert_eq!(
+            std::fs::metadata(&secret_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // Existing owner-read-only 0o400 jwt.secret (e.g. hardened / mounted secret) is preserved
+        // at mode 0o400 without loosening to 0o600 and with its exact secret value intact
+        let mounted_secret_path = nested_dir.join("mounted_readonly_jwt.secret");
+        let mounted_secret_value = "mounted-k8s-secret-value-preserved-verbatim";
+        std::fs::write(&mounted_secret_path, format!("{mounted_secret_value}\n")).unwrap();
+        std::fs::set_permissions(&mounted_secret_path, std::fs::Permissions::from_mode(0o400))
+            .unwrap();
+
+        let loaded_mounted = load_or_create_jwt_secret(&mounted_secret_path)
+            .expect("0o400 jwt.secret must succeed without loosening permissions");
+        assert_eq!(loaded_mounted, mounted_secret_value);
+        assert_eq!(
+            std::fs::metadata(&mounted_secret_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o400
+        );
+
+        // Restore 0o600 before TempDir drop so cleanup succeeds across all kernels
+        std::fs::set_permissions(&mounted_secret_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
     }
 
     // 3. Whitespace-only jwt.secret is replaced atomically with a fresh 64-char 0o600 secret

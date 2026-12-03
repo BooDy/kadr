@@ -154,6 +154,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let playback_repo = PlaybackRepository::new(pool.clone());
     let subtitle_repo = SubtitleRepository::new(pool.clone());
 
+    // Optional headless/Docker bootstrap via KADR_ADMIN_PIN (+ optional KADR_ADMIN_USER).
+    // Validated early so invalid env credentials fail fast before spawning background tasks.
+    let env_admin_user = std::env::var("KADR_ADMIN_USER").ok();
+    let env_admin_pin = std::env::var("KADR_ADMIN_PIN").ok();
+    kadr_server::auth::maybe_bootstrap_env_admin(
+        &user_repo,
+        env_admin_user.as_deref(),
+        env_admin_pin.as_deref(),
+    )
+    .await
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let auth_tracker = kadr_server::auth::UserAuthTracker::seeded(&user_repo.list_all().await?);
+
     if let Ok(removed) = media_repo.deduplicate_media_items().await {
         if removed > 0 {
             info!(removed, "Cleaned up duplicate media items from storage");
@@ -264,18 +277,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             error!(library = %lib.name, path = ?lib.path, "Library path does not exist, skipping watcher");
         }
     }
-
-    // Optional headless/Docker bootstrap via KADR_ADMIN_PIN (+ optional KADR_ADMIN_USER)
-    let env_admin_user = std::env::var("KADR_ADMIN_USER").ok();
-    let env_admin_pin = std::env::var("KADR_ADMIN_PIN").ok();
-    kadr_server::auth::maybe_bootstrap_env_admin(
-        &user_repo,
-        env_admin_user.as_deref(),
-        env_admin_pin.as_deref(),
-    )
-    .await
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let auth_tracker = kadr_server::auth::UserAuthTracker::seeded(&user_repo.list_all().await?);
 
     // Initialize JWT service with persisted 0600 secret or auto-generate
     let jwt_secret_path = config.server.data_dir.join("jwt.secret");
