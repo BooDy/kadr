@@ -272,6 +272,17 @@ pub fn srt_to_webvtt(srt: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| "WEBVTT\n".to_string())
 }
 
+/// Decodes raw SRT bytes (auto-detecting UTF-8, UTF-16LE/BE, Windows-1256, and Windows-1252)
+/// and writes valid UTF-8 WebVTT output to `writer`.
+pub fn srt_to_webvtt_bytes<W: std::io::Write>(
+    bytes: &[u8],
+    language_hint: Option<&str>,
+    writer: W,
+) -> std::io::Result<()> {
+    let decoded = super::charset::decode_subtitle_bytes(bytes, language_hint);
+    srt_to_webvtt_stream(std::io::Cursor::new(decoded.as_bytes()), writer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

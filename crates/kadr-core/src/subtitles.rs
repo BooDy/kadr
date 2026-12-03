@@ -1,8 +1,10 @@
 // crates/kadr-core/src/subtitles.rs
 use serde::{Deserialize, Serialize};
 
+pub mod charset;
 pub mod transcoder;
-pub use transcoder::{srt_to_webvtt, srt_to_webvtt_stream};
+pub use charset::{decode_subtitle_bytes, detect_and_decode_bytes, DetectedCharset};
+pub use transcoder::{srt_to_webvtt, srt_to_webvtt_bytes, srt_to_webvtt_stream};
 
 /// Represents where the subtitle originated from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -61,7 +63,7 @@ impl SubtitleFormat {
         match ext.to_ascii_lowercase().trim_start_matches('.') {
             "srt" => Self::Srt,
             "vtt" => Self::Vtt,
-            "ass" => Self::Ass,
+            "ass" | "ssa" => Self::Ass,
             "sub" => Self::Sub,
             _ => Self::Unknown,
         }
@@ -91,7 +93,7 @@ impl std::str::FromStr for SubtitleFormat {
         match s.to_ascii_lowercase().as_str() {
             "srt" => Ok(Self::Srt),
             "vtt" => Ok(Self::Vtt),
-            "ass" => Ok(Self::Ass),
+            "ass" | "ssa" => Ok(Self::Ass),
             "sub" => Ok(Self::Sub),
             "unknown" => Ok(Self::Unknown),
             _ => Ok(Self::Unknown),
