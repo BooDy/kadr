@@ -3,7 +3,12 @@ import { render, screen, act, waitFor } from '@testing-library/react';
 import { useRef, type FC } from 'react';
 import Hls from 'hls.js';
 import {
+  SUBTITLE_OFFSET_MAX_SECONDS,
+  SUBTITLE_OFFSET_MIN_SECONDS,
+  SUBTITLE_OFFSET_STEP_SECONDS,
+  clampSubtitleOffset,
   extractHlsSessionId,
+  formatSubtitleOffset,
   syncCueOffsets,
   useHlsPlayback,
   type UseHlsPlaybackParams,
@@ -871,6 +876,92 @@ describe('useHlsPlayback', () => {
     await waitFor(() => {
       expect(mockHlsInstances).toHaveLength(2);
     });
+  });
+
+  it('clamps, quantizes, and formats subtitle sync offsets within [-5.0, +5.0] in 50ms steps', () => {
+    expect(SUBTITLE_OFFSET_MIN_SECONDS).toBe(-5.0);
+    expect(SUBTITLE_OFFSET_MAX_SECONDS).toBe(5.0);
+    expect(SUBTITLE_OFFSET_STEP_SECONDS).toBe(0.05);
+
+    expect(clampSubtitleOffset(-7.25)).toBe(-5);
+    expect(clampSubtitleOffset(8.4)).toBe(5);
+    expect(clampSubtitleOffset(0.15000000000000002)).toBe(0.15);
+    expect(Object.is(clampSubtitleOffset(-0), 0)).toBe(true);
+    expect(Object.is(clampSubtitleOffset(-0.01), 0)).toBe(true);
+    expect(clampSubtitleOffset(Number.NaN)).toBe(0);
+    expect(clampSubtitleOffset(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(clampSubtitleOffset(Number.NEGATIVE_INFINITY)).toBe(0);
+
+    expect(formatSubtitleOffset(0)).toBe('0.00s');
+    expect(formatSubtitleOffset(-0)).toBe('0.00s');
+    expect(formatSubtitleOffset(0.25)).toBe('+0.25s');
+    expect(formatSubtitleOffset(-1.5)).toBe('-1.50s');
+    expect(formatSubtitleOffset(9)).toBe('+5.00s');
+    expect(formatSubtitleOffset(-9)).toBe('-5.00s');
+    expect(formatSubtitleOffset(Number.NaN)).toBe('0.00s');
+  });
+
+  it('composes subtitleOffsetSeconds with timeOffset in syncCueOffsets without mutating original cue bounds or violating strict VTTCue ordering', () => {
+    // 1. Positive offset (+0.50s) delays 10..12 to 10.5..12.5 without mutating __kadrOrigStart/__kadrOrigEnd
+    const cuePos: Record<string, unknown> = { startTime: 10, endTime: 12 };
+    const videoPos = {
+      textTracks: [{ cues: [cuePos] }],
+    } as unknown as HTMLVideoElement;
+
+    syncCueOffsets(videoPos, 0, 0.5);
+    expect(cuePos.startTime).toBe(10.5);
+    expect(cuePos.endTime).toBe(12.5);
+    expect(cuePos.__kadrOrigStart).toBe(10);
+    expect(cuePos.__kadrOrigEnd).toBe(12);
+
+    // 2. Composes additively with HLS timeOffset (timeOffset = 100, subtitleOffsetSeconds = -0.25 shifts 110..112 to 9.75..11.75)
+    const cueHls = { startTime: 110, endTime: 112 };
+    const videoHls = {
+      textTracks: [{ cues: [cueHls] }],
+    } as unknown as HTMLVideoElement;
+
+    syncCueOffsets(videoHls, 100, -0.25);
+    expect(cueHls.startTime).toBe(9.75);
+    expect(cueHls.endTime).toBe(11.75);
+
+    // 3. Clamps negative resulting timestamps (0.2..0.4 with -0.5s -> 0..0) on strict VTTCue setters and restores 0.2..0.4 losslessly at 0
+    let s = 0.2;
+    let e = 0.4;
+    const strictCue = {};
+    Object.defineProperties(strictCue, {
+      startTime: {
+        enumerable: true,
+        get: () => s,
+        set: (val: number) => {
+          if (val > e) {
+            throw new DOMException('startTime > endTime', 'IndexSizeError');
+          }
+          s = val;
+        },
+      },
+      endTime: {
+        enumerable: true,
+        get: () => e,
+        set: (val: number) => {
+          if (val < s) {
+            throw new DOMException('endTime < startTime', 'IndexSizeError');
+          }
+          e = val;
+        },
+      },
+    });
+    const strictVideo = {
+      textTracks: [{ cues: [strictCue] }],
+    } as unknown as HTMLVideoElement;
+
+    syncCueOffsets(strictVideo, 0, -0.5);
+    expect((strictCue as { startTime: number }).startTime).toBe(0);
+    expect((strictCue as { endTime: number }).endTime).toBe(0);
+
+    // Returning subtitleOffsetSeconds to 0 restores 0.2..0.4 without throwing startTime > endTime (0.2 > 0)
+    syncCueOffsets(strictVideo, 0, 0);
+    expect((strictCue as { startTime: number }).startTime).toBe(0.2);
+    expect((strictCue as { endTime: number }).endTime).toBe(0.4);
   });
 
   it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked query values', () => {

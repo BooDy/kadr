@@ -58,11 +58,38 @@ export function extractHlsSessionId(url: string): string | null {
   return m ? m[1] : null;
 }
 
+export const SUBTITLE_OFFSET_MIN_SECONDS = -5.0;
+export const SUBTITLE_OFFSET_MAX_SECONDS = 5.0;
+export const SUBTITLE_OFFSET_STEP_SECONDS = 0.05;
+
+export function clampSubtitleOffset(seconds: number): number {
+  if (!Number.isFinite(seconds)) return 0;
+  const clamped = Math.min(
+    SUBTITLE_OFFSET_MAX_SECONDS,
+    Math.max(SUBTITLE_OFFSET_MIN_SECONDS, seconds)
+  );
+  const quantized =
+    Math.round(clamped / SUBTITLE_OFFSET_STEP_SECONDS) *
+    SUBTITLE_OFFSET_STEP_SECONDS;
+  const normalized = Number(quantized.toFixed(2));
+  return Object.is(normalized, -0) ? 0 : normalized;
+}
+
+export function formatSubtitleOffset(seconds: number): string {
+  const clean = clampSubtitleOffset(seconds);
+  if (clean === 0) return '0.00s';
+  return `${clean > 0 ? '+' : ''}${clean.toFixed(2)}s`;
+}
+
 export function syncCueOffsets(
   video: HTMLVideoElement | null,
-  timeOffset: number
+  timeOffset: number,
+  subtitleOffsetSeconds = 0
 ): void {
   if (!video || !video.textTracks) return;
+  const effectiveHlsOffset = timeOffset > 0 ? timeOffset : 0;
+  const effectiveSubOffset = clampSubtitleOffset(subtitleOffsetSeconds);
+  const shift = effectiveSubOffset - effectiveHlsOffset;
   const tracks = video.textTracks;
   for (let i = 0; i < tracks.length; i++) {
     const cues = tracks[i]?.cues;
@@ -75,14 +102,8 @@ export function syncCueOffsets(
       if (cue.__kadrOrigEnd === undefined) {
         cue.__kadrOrigEnd = cue.endTime;
       }
-      const nextStart =
-        timeOffset > 0
-          ? Math.max(0, cue.__kadrOrigStart - timeOffset)
-          : cue.__kadrOrigStart;
-      const nextEnd =
-        timeOffset > 0
-          ? Math.max(0, cue.__kadrOrigEnd - timeOffset)
-          : cue.__kadrOrigEnd;
+      const nextStart = Math.max(0, cue.__kadrOrigStart + shift);
+      const nextEnd = Math.max(0, cue.__kadrOrigEnd + shift);
 
       // Preserve startTime <= endTime invariant across intermediate mutations on strict VTTCue implementations
       if (nextStart > cue.endTime) {

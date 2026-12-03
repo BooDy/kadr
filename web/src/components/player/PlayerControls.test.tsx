@@ -94,6 +94,7 @@ describe('PlayerControls Component', () => {
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
     expect(onSearch).toHaveBeenCalledWith('en');
+    expect(await screen.findByText(/No subtitles found for this language/i)).toBeInTheDocument();
   });
 
   it('clicking download on a match calls onDownloadSubtitle and shows loading state', async () => {
@@ -521,5 +522,158 @@ describe('PlayerControls Component', () => {
     });
     window.dispatchEvent(escWithoutTracks);
     expect(escWithoutTracks.defaultPrevented).toBe(false);
+  });
+
+  it('hides Sync Offset section when activeSubtitleId is null (Off) or onSubtitleOffsetChange is omitted', () => {
+    const onSubtitleOffsetChange = vi.fn();
+    const { rerender } = render(
+      <PlayerControls
+        {...defaultProps}
+        subtitles={sampleTracks}
+        activeSubtitleId={null}
+        subtitleOffsetSeconds={0}
+        onSubtitleOffsetChange={onSubtitleOffsetChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    expect(screen.queryByTestId('subtitle-sync-section')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sync Offset')).not.toBeInTheDocument();
+
+    // Selecting an active track reveals Sync Offset, and omitting onSubtitleOffsetChange hides it
+    rerender(
+      <PlayerControls
+        {...defaultProps}
+        subtitles={sampleTracks}
+        activeSubtitleId={1}
+        subtitleOffsetSeconds={0}
+        onSubtitleOffsetChange={onSubtitleOffsetChange}
+      />
+    );
+    expect(screen.getByTestId('subtitle-sync-section')).toBeInTheDocument();
+
+    rerender(
+      <PlayerControls
+        {...defaultProps}
+        subtitles={sampleTracks}
+        activeSubtitleId={1}
+        subtitleOffsetSeconds={0}
+      />
+    );
+    expect(screen.queryByTestId('subtitle-sync-section')).not.toBeInTheDocument();
+  });
+
+  it('renders Sync Offset controls when a subtitle track is active and toggles Reset visibility based on offset', () => {
+    const onSubtitleOffsetChange = vi.fn();
+    const { rerender } = render(
+      <PlayerControls
+        {...defaultProps}
+        subtitles={sampleTracks}
+        activeSubtitleId={1}
+        subtitleOffsetSeconds={0}
+        onSubtitleOffsetChange={onSubtitleOffsetChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+
+    expect(screen.getByTestId('subtitle-sync-section')).toBeInTheDocument();
+    expect(screen.getByText('Sync Offset')).toBeInTheDocument();
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
+    expect(screen.getByRole('button', { name: 'Advance subtitles 50ms' })).toHaveTextContent('-50ms');
+    expect(screen.getByRole('slider', { name: 'Subtitle sync offset' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delay subtitles 50ms' })).toHaveTextContent('+50ms');
+    expect(screen.queryByRole('button', { name: 'Reset subtitle offset' })).not.toBeInTheDocument();
+
+    rerender(
+      <PlayerControls
+        {...defaultProps}
+        subtitles={sampleTracks}
+        activeSubtitleId={1}
+        subtitleOffsetSeconds={0.25}
+        onSubtitleOffsetChange={onSubtitleOffsetChange}
+      />
+    );
+
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.25s');
+    expect(screen.getByRole('button', { name: 'Reset subtitle offset' })).toBeInTheDocument();
+  });
+
+  it('invokes onSubtitleOffsetChange for -50ms, +50ms, slider, and Reset, disables step buttons at bounds, and stops arrow key propagation on slider', () => {
+    const onSubtitleOffsetChange = vi.fn();
+    const onParentKeyDown = vi.fn();
+    const { rerender } = render(
+      <div onKeyDown={onParentKeyDown}>
+        <PlayerControls
+          {...defaultProps}
+          subtitles={sampleTracks}
+          activeSubtitleId={1}
+          subtitleOffsetSeconds={0}
+          onSubtitleOffsetChange={onSubtitleOffsetChange}
+        />
+      </div>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Advance subtitles 50ms' }));
+    expect(onSubtitleOffsetChange).toHaveBeenLastCalledWith(-0.05);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delay subtitles 50ms' }));
+    expect(onSubtitleOffsetChange).toHaveBeenLastCalledWith(0.05);
+
+    const slider = screen.getByRole('slider', { name: 'Subtitle sync offset' });
+    fireEvent.change(slider, { target: { value: '-1.2' } });
+    expect(onSubtitleOffsetChange).toHaveBeenLastCalledWith(-1.2);
+
+    // Arrow keys on slider stop propagation so CinemaPlayer seek shortcuts do not fire
+    fireEvent.keyDown(slider, { key: 'ArrowLeft', bubbles: true });
+    fireEvent.keyDown(slider, { key: 'ArrowRight', bubbles: true });
+    expect(onParentKeyDown).not.toHaveBeenCalled();
+
+    // Non-zero offset exposes Reset -> calls onSubtitleOffsetChange(0)
+    rerender(
+      <div onKeyDown={onParentKeyDown}>
+        <PlayerControls
+          {...defaultProps}
+          subtitles={sampleTracks}
+          activeSubtitleId={1}
+          subtitleOffsetSeconds={-1.2}
+          onSubtitleOffsetChange={onSubtitleOffsetChange}
+        />
+      </div>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reset subtitle offset' }));
+    expect(onSubtitleOffsetChange).toHaveBeenLastCalledWith(0);
+
+    // At -5.0s, -50ms is disabled and +50ms is enabled
+    rerender(
+      <div onKeyDown={onParentKeyDown}>
+        <PlayerControls
+          {...defaultProps}
+          subtitles={sampleTracks}
+          activeSubtitleId={1}
+          subtitleOffsetSeconds={-5}
+          onSubtitleOffsetChange={onSubtitleOffsetChange}
+        />
+      </div>
+    );
+    expect(screen.getByRole('button', { name: 'Advance subtitles 50ms' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delay subtitles 50ms' })).not.toBeDisabled();
+
+    // At +5.0s, +50ms is disabled and -50ms is enabled
+    rerender(
+      <div onKeyDown={onParentKeyDown}>
+        <PlayerControls
+          {...defaultProps}
+          subtitles={sampleTracks}
+          activeSubtitleId={1}
+          subtitleOffsetSeconds={5}
+          onSubtitleOffsetChange={onSubtitleOffsetChange}
+        />
+      </div>
+    );
+    expect(screen.getByRole('button', { name: 'Delay subtitles 50ms' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Advance subtitles 50ms' })).not.toBeDisabled();
   });
 });

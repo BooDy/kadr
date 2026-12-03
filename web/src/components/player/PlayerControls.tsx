@@ -17,6 +17,7 @@ import {
   Search,
   Download,
   Loader2,
+  RotateCcw,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
@@ -29,6 +30,13 @@ import {
   formatAudioTrackLabel,
   formatChannelLayout,
 } from '../../player/compatibility';
+import {
+  SUBTITLE_OFFSET_MAX_SECONDS,
+  SUBTITLE_OFFSET_MIN_SECONDS,
+  SUBTITLE_OFFSET_STEP_SECONDS,
+  clampSubtitleOffset,
+  formatSubtitleOffset,
+} from '../../player/useHlsPlayback';
 import type { UseStoryboardResult } from '../../player/useStoryboard';
 import { SeekPreviewThumbnail } from './SeekPreviewThumbnail';
 
@@ -71,6 +79,8 @@ export interface PlayerControlsProps {
   onDownloadSubtitle?: (result: SubtitleSearchResult) => Promise<void>;
   recentlyDownloadedId?: number | null;
   onSubtitlesMenuToggle?: (isOpen: boolean) => void;
+  subtitleOffsetSeconds?: number;
+  onSubtitleOffsetChange?: (offsetSeconds: number) => void;
 }
 
 export function formatPlaybackTime(seconds: number): string {
@@ -124,6 +134,8 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
   onDownloadSubtitle,
   recentlyDownloadedId,
   onSubtitlesMenuToggle,
+  subtitleOffsetSeconds = 0,
+  onSubtitleOffsetChange,
 }) => {
   const [isAudioMenuOpen, setIsAudioMenuOpen] = useState(false);
   const [isSubtitlesMenuOpen, setIsSubtitlesMenuOpen] = useState(false);
@@ -820,6 +832,88 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                               </button>
                             );
                           })}
+                        </div>
+                      )}
+
+                      {activeSubtitleId !== null && onSubtitleOffsetChange && (
+                        <div
+                          data-testid="subtitle-sync-section"
+                          className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2 px-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                              Sync Offset
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                data-testid="subtitle-offset-value"
+                                className={`px-1.5 py-0.5 rounded text-[11px] font-mono border ${
+                                  clampSubtitleOffset(subtitleOffsetSeconds) !== 0
+                                    ? 'bg-accent/15 text-accent border-accent/30 font-semibold'
+                                    : 'bg-canvas/80 text-muted border-border-subtle'
+                                }`}
+                              >
+                                {formatSubtitleOffset(subtitleOffsetSeconds)}
+                              </span>
+                              {clampSubtitleOffset(subtitleOffsetSeconds) !== 0 && (
+                                <button
+                                  type="button"
+                                  aria-label="Reset subtitle offset"
+                                  onClick={() => onSubtitleOffsetChange(0)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-muted hover:text-white hover:bg-panel-hover transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                                >
+                                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                  <span>Reset</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              aria-label="Advance subtitles 50ms"
+                              disabled={clampSubtitleOffset(subtitleOffsetSeconds) <= SUBTITLE_OFFSET_MIN_SECONDS}
+                              onClick={() =>
+                                onSubtitleOffsetChange(
+                                  clampSubtitleOffset(subtitleOffsetSeconds - SUBTITLE_OFFSET_STEP_SECONDS)
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-canvas/90 hover:bg-panel-hover disabled:opacity-40 disabled:cursor-not-allowed border border-border-subtle font-mono text-[11px] text-text-main transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                            >
+                              -50ms
+                            </button>
+                            <input
+                              type="range"
+                              aria-label="Subtitle sync offset"
+                              min={SUBTITLE_OFFSET_MIN_SECONDS}
+                              max={SUBTITLE_OFFSET_MAX_SECONDS}
+                              step={SUBTITLE_OFFSET_STEP_SECONDS}
+                              value={clampSubtitleOffset(subtitleOffsetSeconds)}
+                              onChange={(e) =>
+                                onSubtitleOffsetChange(clampSubtitleOffset(Number(e.target.value)))
+                              }
+                              onKeyDown={(e) => {
+                                if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+                                  e.stopPropagation();
+                                }
+                              }}
+                              className="flex-1 accent-accent cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none rounded"
+                            />
+                            <button
+                              type="button"
+                              aria-label="Delay subtitles 50ms"
+                              disabled={clampSubtitleOffset(subtitleOffsetSeconds) >= SUBTITLE_OFFSET_MAX_SECONDS}
+                              onClick={() =>
+                                onSubtitleOffsetChange(
+                                  clampSubtitleOffset(subtitleOffsetSeconds + SUBTITLE_OFFSET_STEP_SECONDS)
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-canvas/90 hover:bg-panel-hover disabled:opacity-40 disabled:cursor-not-allowed border border-border-subtle font-mono text-[11px] text-text-main transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                            >
+                              +50ms
+                            </button>
+                          </div>
                         </div>
                       )}
 
