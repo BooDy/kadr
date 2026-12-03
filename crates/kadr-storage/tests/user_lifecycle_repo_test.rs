@@ -436,3 +436,95 @@ async fn test_delete_guarded_enforces_last_admin_and_cascades_all_user_data() {
         .is_none());
     assert!(layout_repo.list_all().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn test_bootstrap_initial_admin_atomic_guard_and_server_name() {
+    use kadr_core::models::{LibraryAccessMode, SERVER_NAME_SETTING_KEY};
+    use kadr_storage::repos::SettingsRepository;
+
+    let (_dir, pool) = setup_test_pool().await;
+    let user_repo = UserRepository::new(pool.clone());
+    let settings_repo = SettingsRepository::new(pool.clone());
+
+    // Rejects PIN-less admin
+    let mut bad_admin = sample_user("a-0", "admin", "", UserRole::Admin);
+    assert!(matches!(
+        user_repo.bootstrap_initial_admin(&bad_admin, None).await,
+        Err(UserMutationError::AdminRequiresPin)
+    ));
+
+    // Rejects non-Admin, Selected access mode, or non-empty allowed_library_ids
+    let non_admin = sample_user("s-0", "viewer", "$argon2id$hash", UserRole::Standard);
+    assert!(matches!(
+        user_repo.bootstrap_initial_admin(&non_admin, None).await,
+        Err(UserMutationError::AdminCannotBeRestricted)
+    ));
+
+    bad_admin.pin_hash = "$argon2id$hash".to_string();
+    bad_admin.library_access_mode = LibraryAccessMode::Selected;
+    assert!(matches!(
+        user_repo.bootstrap_initial_admin(&bad_admin, None).await,
+        Err(UserMutationError::AdminCannotBeRestricted)
+    ));
+
+    bad_admin.library_access_mode = LibraryAccessMode::All;
+    bad_admin.allowed_library_ids = vec!["movies".to_string()];
+    assert!(matches!(
+        user_repo.bootstrap_initial_admin(&bad_admin, None).await,
+        Err(UserMutationError::AdminCannotBeRestricted)
+    ));
+
+    // First valid bootstrap succeeds and persists server.name atomically
+    let mut admin = sample_user("admin-1", "Owner", "$argon2id$hash", UserRole::Admin);
+    admin.avatar_color = Some("#E50914".to_string());
+    user_repo
+        .bootstrap_initial_admin(&admin, Some("Living Room Cinema"))
+        .await
+        .expect("first bootstrap must succeed");
+
+    assert_eq!(user_repo.count().await.unwrap(), 1);
+    let persisted = user_repo.get_by_id("admin-1").await.unwrap().unwrap();
+    assert_eq!(persisted.username, "Owner");
+    assert_eq!(persisted.role, UserRole::Admin);
+    assert_eq!(persisted.avatar_color.as_deref(), Some("#E50914"));
+    assert_eq!(
+        settings_repo
+            .get(SERVER_NAME_SETTING_KEY)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Living Room Cinema")
+    );
+
+    // Second bootstrap fails with SetupAlreadyCompleted and leaves server.name & users untouched
+    let second_admin = sample_user("admin-2", "Attacker", "$argon2id$other", UserRole::Admin);
+    assert!(matches!(
+        user_repo
+            .bootstrap_initial_admin(&second_admin, Some("Hijacked Server"))
+            .await,
+        Err(UserMutationError::SetupAlreadyCompleted)
+    ));
+    assert_eq!(user_repo.count().await.unwrap(), 1);
+    assert_eq!(
+        settings_repo
+            .get(SERVER_NAME_SETTING_KEY)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Living Room Cinema")
+    );
+
+    // Optional server_name (None / whitespace-only) leaves server.name unset on a fresh DB
+    let (_dir2, pool2) = setup_test_pool().await;
+    let user_repo2 = UserRepository::new(pool2.clone());
+    let settings_repo2 = SettingsRepository::new(pool2);
+    user_repo2
+        .bootstrap_initial_admin(&admin, Some("   "))
+        .await
+        .expect("bootstrap without server_name must succeed");
+    assert_eq!(user_repo2.count().await.unwrap(), 1);
+    assert_eq!(
+        settings_repo2.get(SERVER_NAME_SETTING_KEY).await.unwrap(),
+        None
+    );
+}

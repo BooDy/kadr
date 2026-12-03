@@ -325,3 +325,22 @@ fn test_library_access_mode_and_user_helpers() {
     assert!(unrestricted.is_library_visible("priv-1", true));
     assert!(!unrestricted.is_library_visible("priv-2", true));
 }
+
+#[test]
+fn test_validate_server_name() {
+    use kadr_core::models::{validate_server_name, SERVER_NAME_SETTING_KEY};
+
+    assert_eq!(SERVER_NAME_SETTING_KEY, "server.name");
+    assert_eq!(
+        validate_server_name("  Boody's Cinema 🎬  ").unwrap(),
+        "Boody's Cinema 🎬"
+    );
+    assert!(validate_server_name("").is_err());
+    assert!(validate_server_name("   ").is_err());
+    assert!(validate_server_name("Bad\nName").is_err());
+    assert!(validate_server_name("Bad\0Name").is_err());
+    let eighty = "A".repeat(80);
+    assert_eq!(validate_server_name(&eighty).unwrap(), eighty);
+    let eighty_one = "A".repeat(81);
+    assert!(validate_server_name(&eighty_one).is_err());
+}

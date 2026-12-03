@@ -466,6 +466,22 @@ pub fn validate_username(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+pub const SERVER_NAME_SETTING_KEY: &str = "server.name";
+
+pub fn validate_server_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Server name cannot be empty or whitespace only".to_string());
+    }
+    if trimmed.chars().count() > 80 {
+        return Err("Server name cannot exceed 80 characters".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Server name cannot contain control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchState {

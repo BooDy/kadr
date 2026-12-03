@@ -74,6 +74,11 @@ fn map_user_mutation_error(err: UserMutationError) -> Response {
             format!("Unknown library: {lib_id}"),
             "UNKNOWN_LIBRARY",
         ),
+        UserMutationError::SetupAlreadyCompleted => api_error(
+            StatusCode::CONFLICT,
+            err.to_string(),
+            "SETUP_ALREADY_COMPLETED",
+        ),
         UserMutationError::Storage(e) => {
             tracing::error!(error = %e, "Storage error during user mutation");
             api_error(

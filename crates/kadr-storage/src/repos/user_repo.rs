@@ -22,6 +22,8 @@ pub enum UserMutationError {
     AdminCannotBeRestricted,
     #[error("Unknown library: {0}")]
     UnknownLibrary(String),
+    #[error("Initial server setup has already been completed")]
+    SetupAlreadyCompleted,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -277,6 +279,69 @@ impl UserRepository {
 
             if !grants_to_insert.is_empty() {
                 replace_user_library_access(&tx, &u.id, &grants_to_insert)?;
+            }
+
+            tx.commit().map_err(StorageError::from)?;
+            Ok(())
+        })
+        .await
+        .map_err(StorageError::from)?
+    }
+
+    pub async fn bootstrap_initial_admin(
+        &self,
+        admin: &User,
+        server_name: Option<&str>,
+    ) -> std::result::Result<(), UserMutationError> {
+        let u = admin.clone();
+        let clean_server_name = server_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let conn = self.pool.get().await.map_err(StorageError::from)?;
+        conn.interact(move |c| -> std::result::Result<(), UserMutationError> {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+
+            let existing_count: i64 = tx
+                .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+                .map_err(StorageError::from)?;
+            if existing_count > 0 {
+                return Err(UserMutationError::SetupAlreadyCompleted);
+            }
+
+            if u.role != UserRole::Admin
+                || u.library_access_mode == LibraryAccessMode::Selected
+                || !u.allowed_library_ids.is_empty()
+            {
+                return Err(UserMutationError::AdminCannotBeRestricted);
+            }
+            if !u.has_pin() {
+                return Err(UserMutationError::AdminRequiresPin);
+            }
+
+            tx.execute(
+                "INSERT INTO users (id, username, pin_hash, role, created_at, avatar_color, token_version, library_access_mode)
+                 VALUES (?1, ?2, ?3, 'admin', ?4, ?5, ?6, 'all')",
+                params![
+                    u.id,
+                    u.username,
+                    u.pin_hash,
+                    u.created_at,
+                    u.avatar_color,
+                    u.token_version,
+                ],
+            )
+            .map_err(StorageError::from)?;
+
+            if let Some(ref name) = clean_server_name {
+                tx.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![kadr_core::models::SERVER_NAME_SETTING_KEY, name],
+                )
+                .map_err(StorageError::from)?;
             }
 
             tx.commit().map_err(StorageError::from)?;
