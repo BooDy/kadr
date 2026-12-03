@@ -5,11 +5,10 @@ use std::time::{Duration, SystemTime};
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use kadr_core::models::{Library, LibraryAccessMode, User, UserRole};
+use kadr_core::models::Library;
 use kadr_ingest::watcher::{start_library_watcher, IngestPipeline, IngestWorker};
 use kadr_server::api::{create_router_with_ingest, mount_web_serving};
 use kadr_server::auth::jwt::JwtService;
-use kadr_server::auth::pin::hash_pin;
 use kadr_server::auth::rate_limiter::RateLimiter;
 use kadr_server::config::AppConfig;
 use kadr_server::events::EventBus;
@@ -131,6 +130,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     initialize_database(&pool).await?;
 
     let settings_repo = kadr_storage::repos::SettingsRepository::new(pool.clone());
+    if let Ok(Some(saved_name)) = settings_repo
+        .get(kadr_core::models::SERVER_NAME_SETTING_KEY)
+        .await
+    {
+        if let Ok(clean_name) = kadr_core::models::validate_server_name(&saved_name) {
+            config.server.name = clean_name;
+        }
+    }
     config.plugins = kadr_server::plugins::settings::load_plugin_settings(
         &settings_repo,
         config.plugins.clone(),
@@ -258,70 +265,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Auto-bootstrap initial admin user if no users exist
-    let user_count = user_repo.count().await?;
-    if user_count == 0 {
-        let admin_id = uuid::Uuid::new_v4().to_string();
-        let default_pin = "1234";
-        let pin_hash = hash_pin(default_pin)?;
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_secs() as i64;
-        let admin = User {
-            id: admin_id,
-            username: "admin".to_string(),
-            pin_hash,
-            role: UserRole::Admin,
-            created_at: now,
-            avatar_color: None,
-            token_version: 0,
-            library_access_mode: LibraryAccessMode::All,
-            allowed_library_ids: Vec::new(),
-        };
-        user_repo.create(&admin).await?;
-        info!(
-            "Seeded default admin user 'admin' with initial PIN '{}'",
-            default_pin
-        );
-    }
+    // Optional headless/Docker bootstrap via KADR_ADMIN_PIN (+ optional KADR_ADMIN_USER)
+    let env_admin_user = std::env::var("KADR_ADMIN_USER").ok();
+    let env_admin_pin = std::env::var("KADR_ADMIN_PIN").ok();
+    kadr_server::auth::maybe_bootstrap_env_admin(
+        &user_repo,
+        env_admin_user.as_deref(),
+        env_admin_pin.as_deref(),
+    )
+    .await
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let auth_tracker = kadr_server::auth::UserAuthTracker::seeded(&user_repo.list_all().await?);
 
-    // Initialize JWT service with persisted secret or auto-generate
+    // Initialize JWT service with persisted 0600 secret or auto-generate
     let jwt_secret_path = config.server.data_dir.join("jwt.secret");
-    let existing_secret = if jwt_secret_path.exists() {
-        let content = std::fs::read_to_string(&jwt_secret_path)?
-            .trim()
-            .to_string();
-        if content.is_empty() {
-            None
-        } else {
-            Some(content)
-        }
-    } else {
-        None
-    };
-
-    let jwt_secret = match existing_secret {
-        Some(secret) => secret,
-        None => {
-            use rand::distributions::Alphanumeric;
-            use rand::Rng;
-            let generated: String = rand::thread_rng()
-                .sample_iter(&Alphanumeric)
-                .take(64)
-                .map(char::from)
-                .collect();
-            if let Some(parent) = jwt_secret_path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-            }
-            if let Err(e) = std::fs::write(&jwt_secret_path, &generated) {
-                warn!(error = %e, "Could not persist JWT secret to disk; using in-memory secret");
-            } else {
-                info!(path = ?jwt_secret_path, "Generated and saved new JWT secret");
-            }
-            generated
+    let jwt_secret = match kadr_server::auth::load_or_create_jwt_secret(&jwt_secret_path) {
+        Ok(secret) => secret,
+        Err(e) => {
+            warn!(error = %e, path = ?jwt_secret_path, "Could not persist JWT secret to disk; using in-memory secret");
+            kadr_server::auth::generate_jwt_secret()
         }
     };
     let jwt_svc = JwtService::new(&jwt_secret, 86400 * 7);
