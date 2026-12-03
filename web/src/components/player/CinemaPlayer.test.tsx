@@ -912,4 +912,211 @@ describe('CinemaPlayer Component', () => {
       })
     );
   });
+
+  it('shifts active subtitle cues live via G/H hotkeys, Subtitles popover steppers/Reset, and <track onLoad>', async () => {
+    render(<CinemaPlayer itemId={mockItemId} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
+      expect(document.querySelectorAll('track').length).toBe(2);
+    });
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const cueEn = { startTime: 10, endTime: 14 };
+    const cueEs: { startTime: number; endTime: number }[] = [];
+    Object.defineProperty(video, 'textTracks', {
+      configurable: true,
+      value: [
+        { mode: 'showing', cues: [cueEn] },
+        { mode: 'disabled', cues: cueEs },
+      ],
+    });
+
+    // Open Subtitles popover; default track (id=101) is active with 0.00s offset
+    fireEvent.click(screen.getByRole('button', { name: /subtitles/i }));
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
+
+    // H / h delays subtitles by +50ms per press
+    act(() => {
+      fireEvent.keyDown(window, { key: 'h' });
+      fireEvent.keyDown(window, { key: 'H' });
+    });
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.10s');
+    expect(cueEn.startTime).toBeCloseTo(10.1, 5);
+    expect(cueEn.endTime).toBeCloseTo(14.1, 5);
+
+    // G advances subtitles by -50ms
+    act(() => {
+      fireEvent.keyDown(window, { key: 'g' });
+    });
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.05s');
+    expect(cueEn.startTime).toBeCloseTo(10.05, 5);
+    expect(cueEn.endTime).toBeCloseTo(14.05, 5);
+
+    // Modifier combos (Ctrl/Meta/Alt + G/H) do not shift subtitle offset
+    act(() => {
+      fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+      fireEvent.keyDown(window, { key: 'h', metaKey: true });
+      fireEvent.keyDown(window, { key: 'h', altKey: true });
+    });
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.05s');
+
+    // Popover +50ms and -50ms steppers update offset and cues live
+    fireEvent.click(screen.getByRole('button', { name: 'Delay subtitles 50ms' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delay subtitles 50ms' }));
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.15s');
+    expect(cueEn.startTime).toBeCloseTo(10.15, 5);
+    expect(cueEn.endTime).toBeCloseTo(14.15, 5);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Advance subtitles 50ms' }));
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.10s');
+    expect(cueEn.startTime).toBeCloseTo(10.1, 5);
+    expect(cueEn.endTime).toBeCloseTo(14.1, 5);
+
+    // Newly loaded cues arriving on <track onLoad> immediately inherit the active +0.10s offset
+    const lateCue = { startTime: 30, endTime: 33 };
+    cueEs.push(lateCue);
+    const trackEls = document.querySelectorAll('track');
+    act(() => {
+      fireEvent.load(trackEls[1]);
+    });
+    expect(lateCue.startTime).toBeCloseTo(30.1, 5);
+    expect(lateCue.endTime).toBeCloseTo(33.1, 5);
+
+    // Reset restores 0.00s and original cue bounds
+    fireEvent.click(screen.getByRole('button', { name: 'Reset subtitle offset' }));
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
+    expect(cueEn.startTime).toBeCloseTo(10, 5);
+    expect(cueEn.endTime).toBeCloseTo(14, 5);
+    expect(lateCue.startTime).toBeCloseTo(30, 5);
+    expect(lateCue.endTime).toBeCloseTo(33, 5);
+  });
+
+  it('ignores G and H hotkeys when subtitles are turned Off (activeSubtitleId === null)', async () => {
+    render(<CinemaPlayer itemId={mockItemId} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
+      expect(document.querySelectorAll('track').length).toBe(2);
+    });
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const cueEn = { startTime: 10, endTime: 14 };
+    Object.defineProperty(video, 'textTracks', {
+      configurable: true,
+      value: [
+        { mode: 'showing', cues: [cueEn] },
+        { mode: 'disabled', cues: [] },
+      ],
+    });
+
+    // Turn subtitles Off
+    const subtitlesBtn = screen.getByRole('button', { name: /subtitles/i });
+    fireEvent.click(subtitlesBtn);
+    fireEvent.click(screen.getByRole('button', { name: /^off$/i }));
+
+    // Pressing G or H while Off must neither preventDefault nor alter subtitleOffsetSeconds
+    const gEvt = new KeyboardEvent('keydown', { key: 'g', bubbles: true, cancelable: true });
+    const hEvt = new KeyboardEvent('keydown', { key: 'h', bubbles: true, cancelable: true });
+    act(() => {
+      window.dispatchEvent(gEvt);
+      window.dispatchEvent(hEvt);
+    });
+    expect(gEvt.defaultPrevented).toBe(false);
+    expect(hEvt.defaultPrevented).toBe(false);
+    expect(cueEn.startTime).toBe(10);
+    expect(cueEn.endTime).toBe(14);
+
+    // Re-enable English CC and reopen Subtitles popover -> offset is still 0.00s
+    fireEvent.click(subtitlesBtn);
+    fireEvent.click(screen.getByText('English CC'));
+    fireEvent.click(subtitlesBtn);
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
+  });
+
+  it('preserves non-zero subtitleOffsetSeconds across HLS timeOffset updates and resets to 0.00s on itemId change', async () => {
+    vi.spyOn(api, 'getSubtitles').mockImplementation(async (id: number) => [
+      {
+        id: id * 10 + 1,
+        media_item_id: id,
+        source: 'sidecar',
+        language: 'en',
+        title: `English ${id}`,
+        format: 'vtt',
+        is_default: true,
+        is_forced: false,
+        stream_url: `/api/v1/subtitles/${id * 10 + 1}/stream.vtt`,
+      },
+    ]);
+    vi.spyOn(api, 'getItemDetails').mockImplementation(async (id: number) => ({
+      card: {
+        id,
+        title: id === 10 ? 'Blade Runner 2049' : 'Dune: Part Two',
+        media_type: 'movie',
+      },
+      genres: ['Sci-Fi'],
+      duration_seconds: 3600,
+      technical: {
+        duration_seconds: 3600,
+        container: 'mp4',
+        video_codec: 'h264',
+        audio_codec: 'aac',
+      },
+      stream_url: `/api/v1/stream/${id}`,
+    }));
+
+    const { rerender } = render(<CinemaPlayer itemId={10} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
+      expect(document.querySelectorAll('track').length).toBe(1);
+    });
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const cue = { startTime: 50, endTime: 54 };
+    Object.defineProperty(video, 'textTracks', {
+      configurable: true,
+      value: [{ mode: 'showing', cues: [cue] }],
+    });
+
+    // Shift subtitles by +0.25s (5x H)
+    act(() => {
+      for (let i = 0; i < 5; i++) {
+        fireEvent.keyDown(window, { key: 'H' });
+      }
+    });
+    expect(cue.startTime).toBeCloseTo(50.25, 5);
+    expect(cue.endTime).toBeCloseTo(54.25, 5);
+
+    // Trigger Direct Play -> HLS fallback at 40s (timeOffset becomes 40); +0.25s offset must compose (50 - 40 + 0.25 = 10.25)
+    Object.defineProperty(video, 'currentTime', { value: 40, writable: true });
+    act(() => {
+      fireEvent.error(video);
+    });
+
+    await waitFor(() => {
+      expect(cue.startTime).toBeCloseTo(10.25, 5);
+      expect(cue.endTime).toBeCloseTo(14.25, 5);
+    });
+
+    const subtitlesBtn = screen.getByRole('button', { name: /subtitles/i });
+    fireEvent.click(subtitlesBtn);
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('+0.25s');
+
+    // Switch itemId to 20 -> subtitleOffsetSeconds resets cleanly to 0.00s
+    const cue20 = { startTime: 20, endTime: 24 };
+    Object.defineProperty(video, 'textTracks', {
+      configurable: true,
+      value: [{ mode: 'showing', cues: [cue20] }],
+    });
+
+    rerender(<CinemaPlayer itemId={20} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Dune: Part Two')).toBeInTheDocument();
+      expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
+    });
+    expect(cue20.startTime).toBe(20);
+    expect(cue20.endTime).toBe(24);
+  });
 });

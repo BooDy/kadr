@@ -964,6 +964,41 @@ describe('useHlsPlayback', () => {
     expect((strictCue as { endTime: number }).endTime).toBe(0.4);
   });
 
+  it('preserves non-zero subtitleOffsetSeconds when useHlsPlayback updates timeOffset', async () => {
+    let latestHls: UseHlsPlaybackResult | null = null;
+    render(
+      <Harness
+        itemId={95}
+        mediaType="movie"
+        technical={{
+          duration_seconds: 600,
+          container: 'mp4',
+          video_codec: 'h264',
+          audio_codec: 'aac',
+        }}
+        subtitleOffsetSeconds={0.25}
+        onResult={(r) => {
+          latestHls = r;
+        }}
+      />
+    );
+
+    const video = screen.getByTestId('video') as HTMLVideoElement;
+    const cue = { startTime: 60, endTime: 64 };
+    Object.defineProperty(video, 'textTracks', {
+      configurable: true,
+      value: [{ cues: [cue] }],
+    });
+
+    await act(async () => {
+      latestHls!.switchAudioTrack(1, 45);
+    });
+
+    expect(screen.getByTestId('offset').textContent).toBe('45');
+    expect(cue.startTime).toBeCloseTo(15.25, 5);
+    expect(cue.endTime).toBeCloseTo(19.25, 5);
+  });
+
   it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked query values', () => {
     const raw =
       'GET /api/v1/stream/42?token=abc&unlock_token=xyz&unlocked=sec1,sec2 | detail="url?TOKEN=upper123"';

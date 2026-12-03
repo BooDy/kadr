@@ -1828,7 +1828,7 @@ Kadr provides first-class subtitle delivery across **embedded container text str
 ```
 
 #### Subtitle Track Fields & Embedded Stream Discovery:
-- **`source`**: `"embedded"` (muxed inside the video container), `"sidecar"` (companion `.srt`, `.vtt`, `.ass`, or `.sub` file on disk), or `"downloaded"` (fetched via OpenSubtitles).
+- **`source`**: `"embedded"` (muxed inside the video container), `"sidecar"` (companion `.srt`, `.vtt`, `.ass`, `.ssa`, or `.sub` file on disk — `.ssa` maps to `format: "ass"`), or `"downloaded"` (fetched via OpenSubtitles and normalized into UTF-8 on disk).
 - **`stream_index`**: 0-based `ffprobe` container stream index (`u32`, e.g. `2`), serialized **only** on `"embedded"` tracks (`skip_serializing_if = "Option::is_none"`).
 - **Supported Embedded Text Codecs**: During library scans — and **lazily on first `GET /api/v1/items/{item_id}/subtitles` request** (via singleflight `ffprobe` backfill for pre-existing catalog items across all supported video containers: `mkv`, `mp4`, `m4v`, `mov`, `webm`, `avi`, `ts`, `m2ts`, `mts`, `3gp`, `3g2`) — Kadr indexes embedded text subtitle streams (`subrip`/`srt`, `text`, `ass`/`ssa`, `webvtt`/`vtt`, and MP4/MOV `mov_text`/`tx3g`). Bitmap subtitle streams (such as Blu-ray PGS `hdmv_pgs_subtitle` or DVD `dvd_subtitle`) are automatically ignored so client text-track menus only list streamable WebVTT tracks, and generic muxer handler names (`SubtitleHandler`, `GPAC Streaming Text Handler`, `sbtl`, Apple `Core Media Subtitle`) are replaced with clean human-readable language labels (`English [SDH]`, `Arabic [Forced]`, `Track 2`).
 
@@ -1885,7 +1885,7 @@ Multi-language releases and Blu-ray remuxes frequently bundle several container 
 - **Private Library Lock Enforcement**: Returns **`403 Forbidden`** (`{"error": "LIBRARY_LOCKED"}`) before probing disk if the item belongs to a locked private library without a valid unlock token, and **`404 Not Found`** (`{"error": "Media item not found"}`) if `{item_id}` does not exist.
 - **Switching Audio Tracks in Client Players**: Because standard HTML5 `<video>` Direct Play cannot reliably switch secondary container audio streams across browsers (and secondary tracks often use `dts`/`ac3`/`eac3`), selecting `audio_index > 0` (or any track with an unsupported codec) should start or reload HLS at `?audio_track=<audio_index>&start_time=<Math.floor(effectiveCurrentTime)>` (plus `video_codec=none` for audio-only `music`/`audiobook` items).
 
-### 7.2 WebVTT Subtitle Streaming
+### 7.2 WebVTT Subtitle Streaming, Charset Normalization & Live Sync Offset
 
 Clients consume all subtitle sources identically by passing `stream_url` (normalized with `?token=<jwt>&unlocked=<tokens>` when available) to player text track APIs (`<track kind="subtitles" src="...">`, ExoPlayer `SubtitleConfiguration`, or `AVPlayer` text tracks) — **even when transcoding or direct-playing containers like MKV or MP4**:
 
@@ -1893,15 +1893,23 @@ Clients consume all subtitle sources identically by passing `stream_url` (normal
 - **Authentication & Access Control (`Option<AuthUser>`)**:
   - Supports Smart TV / HTML5 `<track src>` requests without custom headers: if neither `Authorization` nor `?token=` is supplied, public-library subtitles stream directly while private-library subtitles require `?unlocked=` / `?unlock_token=` (`403 LIBRARY_LOCKED`).
   - When `Authorization: Bearer <jwt>` or `?token=<jwt>` **is** supplied, Kadr validates the token fail-closed (`401 Unauthorized` if invalid, expired, superseded, or revoked) and enforces per-user library RBAC (`403 LIBRARY_FORBIDDEN`) before private-library unlock checks (`403 LIBRARY_LOCKED`).
-- **Transparent Extraction, Conversion & Caching**:
+- **Pure-Rust Automatic Legacy Charset Normalization**:
+  - Before converting or serving text subtitles (`<= 16 MiB` bounded file-size guard) — and during `.nfo` metadata sidecar parsing (honoring XML `<?xml ... encoding="..."?>` headers) and `POST /api/v1/subtitles/{item_id}/download` persistence — Kadr deterministically decodes raw bytes into valid `UTF-8` with zero native `libiconv` or C dependencies:
+    1. **UTF-8 / UTF-16 BOM & BOM-less UTF-16**: Strips `EF BB BF` (`UTF-8` BOM), decodes `FF FE` (`UTF-16LE`) and `FE FF` (`UTF-16BE`) including surrogate pairs, and detects BOM-less `UTF-16LE/BE` via null-byte stride heuristics.
+    2. **Zero-Copy Valid UTF-8**: Passes already-valid UTF-8 slices through without extra allocation.
+    3. **Legacy Single-Byte Codepages (`Windows-1256` Arabic & `Windows-1252` / `ISO-8859-1` Western Latin)**: Uses track `language` / XML encoding hints (`ar`, `ara`, `cp1256` vs Western ISO codes) backed by an 8 KiB connected-Arabic byte-distribution heuristic so untagged (`"und"`) Arabic and accented European subtitles never render `U+FFFD` mojibake.
+- **Transparent Extraction, Conversion & Self-Healing Cache**:
   - **Embedded Container Streams (`source: "embedded"`)**: Extracts the muxed stream on demand via `ffmpeg -map 0:{stream_index} -c:s webvtt -f webvtt` (with a 60s timeout and WebVTT header validation).
-  - **ASS / SSA Sidecars (`format: "ass"`)**: Converts SubStation Alpha files to WebVTT via `ffmpeg`.
-  - **SubRip & WebVTT Files (`format: "srt" | "vtt"`)**: Streams `.vtt` files directly or converts `.srt` files via Kadr's pure-Rust bounded `srt_to_webvtt_stream` normalizer.
-  - **Singleflight Deduplication & Disk Cache**: Concurrent requests for the same `subtitle_id` coalesce behind a per-track singleflight lock and atomically write `<cache_dir>/{subtitle_id}.vtt` via a temporary `.vtt.tmp.{uuid}` file for instant subsequent 64 KiB chunked delivery.
+  - **ASS / SSA Tracks (`format: "ass"`, `.ass` & `.ssa`)**: Pre-normalizes non-UTF-8 / BOM-prefixed SubStation Alpha files into a temporary UTF-8 `.ass` input before invoking `ffmpeg -c:s webvtt`, ensuring static `musl` / minimal `ffmpeg` builds work without `libiconv`.
+  - **SubRip & WebVTT Files (`format: "srt" | "vtt"`)**: Decodes legacy charsets to UTF-8 and writes normalized `.vtt` files directly (falling back to `srt_to_webvtt_bytes` if a `.vtt` file lacks a `WEBVTT` header) or converts `.srt` files via Kadr's pure-Rust `srt_to_webvtt_bytes` normalizer.
+  - **Singleflight Deduplication & `.charset_v2` Self-Healing Disk Cache**: Concurrent requests for the same `subtitle_id` coalesce behind a per-track singleflight lock and atomically write `<cache_dir>/{subtitle_id}.vtt` via a temporary `.vtt.tmp.{uuid}` file for instant subsequent 64 KiB chunked delivery. On first startup after upgrading, `<cache_dir>/.charset_v2` automatically sweeps pre-`v0.6` cached numeric `<id>.vtt` files once so legacy tracks regenerate cleanly.
   - Sets standard headers:
     - `Content-Type: text/vtt; charset=utf-8`
     - `Cache-Control: public, max-age=86400`
     - `Accept-Ranges: bytes`
+- **Client Live Subtitle Sync Offset (`CinemaPlayer` Reference Pattern)**:
+  - The built-in Web `CinemaPlayer` exposes an ephemeral per-item **Sync Offset** (`-5.00s..=+5.00s` in `0.05s` / `50ms` increments) inside the Subtitles popover (`-50ms`, range slider, `+50ms`, and `Reset`) alongside **`G`** (`-50ms`, advance earlier) and **`H`** (`+50ms`, delay later) keyboard shortcuts whenever a subtitle track is active (`activeSubtitleId !== null`).
+  - Cue shifting composes idempotently with HLS `start_time` offsets (`nextCueTime = Math.max(0, origCueTime + subtitleOffsetSeconds - timeOffset)` while preserving `VTTCue` `startTime <= endTime` ordering), applies automatically on `<track>` load events and Direct Play $\to$ HLS transitions, and resets to `0.00s` when switching `itemId` or closing the player.
 
 ### 7.3 In-Player Live Subtitle Search & Download
 

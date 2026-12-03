@@ -10,6 +10,8 @@ import type {
 import {
   useHlsPlayback,
   syncCueOffsets,
+  clampSubtitleOffset,
+  SUBTITLE_OFFSET_STEP_SECONDS,
   type WebPlaybackIssue,
 } from '../../player/useHlsPlayback';
 import { useStoryboard } from '../../player/useStoryboard';
@@ -39,6 +41,22 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   const [audioTracks, setAudioTracks] = useState<AudioStreamInfo[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleTrack[]>([]);
   const [activeSubtitleId, setActiveSubtitleId] = useState<number | null>(null);
+  const [subtitleOffset, setSubtitleOffset] = useState<{
+    itemId: number;
+    seconds: number;
+  }>({ itemId, seconds: 0 });
+  const subtitleOffsetSeconds =
+    subtitleOffset.itemId === itemId ? subtitleOffset.seconds : 0;
+  const setSubtitleOffsetSeconds = useCallback(
+    (updater: number | ((prev: number) => number)) => {
+      setSubtitleOffset((prev) => {
+        const base = prev.itemId === itemId ? prev.seconds : 0;
+        const next = typeof updater === 'function' ? updater(base) : updater;
+        return { itemId, seconds: clampSubtitleOffset(next) };
+      });
+    },
+    [itemId]
+  );
   const [recentlyDownloadedId, setRecentlyDownloadedId] = useState<number | null>(null);
   const [isAudioMenuOpen, setIsAudioMenuOpen] = useState(false);
   const [isSubtitlesMenuOpen, setIsSubtitlesMenuOpen] = useState(false);
@@ -116,6 +134,7 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
     knownDurationSeconds,
     initialResumeSeconds,
     defaultAudioTrackIndex,
+    subtitleOffsetSeconds,
     onPlaybackIssue: handlePlaybackIssue,
   });
 
@@ -239,6 +258,7 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
     setCurrentTime(0);
     setDuration(0);
     setActiveSubtitleId(null);
+    setSubtitleOffset({ itemId, seconds: 0 });
     setAudioTracks([]);
     setSubtitles([]);
     setItemDetails(null);
@@ -386,10 +406,13 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
     };
   }, [itemId]);
 
-  // Sync subtitle tracks mode and cue offsets with activeSubtitleId / timeOffset
+  // Sync subtitle tracks mode and cue offsets with activeSubtitleId / timeOffset / subtitleOffsetSeconds
   useEffect(() => {
-    if (videoRef.current && videoRef.current.textTracks) {
-      const tracks = videoRef.current.textTracks;
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (video.textTracks) {
+      const tracks = video.textTracks;
       for (let i = 0; i < tracks.length; i++) {
         const textTrack = tracks[i];
         const sub = subtitles[i];
@@ -399,9 +422,21 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
           textTrack.mode = 'disabled';
         }
       }
-      syncCueOffsets(videoRef.current, timeOffset);
+      syncCueOffsets(video, timeOffset, subtitleOffsetSeconds);
     }
-  }, [activeSubtitleId, subtitles, timeOffset]);
+
+    // Native <track> 'load' events do not bubble and React 19 omits non-delegated
+    // load listeners on <track>, so listen in capture phase on <video>.
+    const handleTrackLoad = (e: Event) => {
+      if ((e.target as HTMLElement | null)?.tagName === 'TRACK') {
+        syncCueOffsets(video, timeOffset, subtitleOffsetSeconds);
+      }
+    };
+    video.addEventListener('load', handleTrackLoad, true);
+    return () => {
+      video.removeEventListener('load', handleTrackLoad, true);
+    };
+  }, [activeSubtitleId, subtitles, timeOffset, subtitleOffsetSeconds]);
 
   const safePlay = useCallback((video: HTMLVideoElement) => {
     try {
@@ -521,6 +556,24 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
           e.preventDefault();
           toggleFullscreen();
           break;
+        case 'g':
+        case 'G':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && activeSubtitleId !== null) {
+            e.preventDefault();
+            setSubtitleOffsetSeconds((prev) =>
+              clampSubtitleOffset(prev - SUBTITLE_OFFSET_STEP_SECONDS)
+            );
+          }
+          break;
+        case 'h':
+        case 'H':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && activeSubtitleId !== null) {
+            e.preventDefault();
+            setSubtitleOffsetSeconds((prev) =>
+              clampSubtitleOffset(prev + SUBTITLE_OFFSET_STEP_SECONDS)
+            );
+          }
+          break;
         case 'Escape':
           if (e.defaultPrevented) break;
           e.preventDefault();
@@ -546,6 +599,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
     getEffectiveCurrentTime,
     getEffectiveDuration,
     seekTo,
+    activeSubtitleId,
+    setSubtitleOffsetSeconds,
   ]);
 
   // Video event handlers
@@ -670,7 +725,9 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
             srcLang={track.language}
             label={track.title || track.language}
             default={track.is_default}
-            onLoad={() => syncCueOffsets(videoRef.current, timeOffset)}
+            onLoad={() =>
+              syncCueOffsets(videoRef.current, timeOffset, subtitleOffsetSeconds)
+            }
           />
         ))}
       </video>
@@ -760,6 +817,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
         onSearchSubtitles={handleSearchSubtitles}
         onDownloadSubtitle={handleDownloadSubtitle}
         recentlyDownloadedId={recentlyDownloadedId}
+        subtitleOffsetSeconds={subtitleOffsetSeconds}
+        onSubtitleOffsetChange={setSubtitleOffsetSeconds}
         onSubtitlesMenuToggle={(isOpen) => {
           setIsSubtitlesMenuOpen(isOpen);
           isSubtitlesMenuOpenRef.current = isOpen;

@@ -30,6 +30,7 @@ export interface UseHlsPlaybackParams {
   knownDurationSeconds?: number;
   initialResumeSeconds?: number | null;
   defaultAudioTrackIndex?: number;
+  subtitleOffsetSeconds?: number;
   onPlaybackIssue?: (issue: WebPlaybackIssue) => void;
 }
 
@@ -143,6 +144,7 @@ export function useHlsPlayback({
   knownDurationSeconds,
   initialResumeSeconds,
   defaultAudioTrackIndex = 0,
+  subtitleOffsetSeconds = 0,
   onPlaybackIssue,
 }: UseHlsPlaybackParams): UseHlsPlaybackResult {
   const initialDecision = shouldUseHls({
@@ -521,10 +523,10 @@ export function useHlsPlayback({
     resolveStageAndTarget,
   ]);
 
-  // Keep WebVTT cues shifted by -timeOffset
+  // Keep WebVTT cues shifted by subtitleOffsetSeconds - timeOffset
   useEffect(() => {
-    syncCueOffsets(videoRef.current, timeOffset);
-  }, [videoRef, timeOffset]);
+    syncCueOffsets(videoRef.current, timeOffset, subtitleOffsetSeconds);
+  }, [videoRef, timeOffset, subtitleOffsetSeconds]);
 
   const getEffectiveCurrentTime = useCallback((): number => {
     const raw = videoRef.current?.currentTime ?? 0;
