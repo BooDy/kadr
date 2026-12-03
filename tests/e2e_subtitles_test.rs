@@ -394,3 +394,258 @@ async fn test_milestone_4_subtitles_end_to_end_journey() {
         cached_vtt_path.display()
     );
 }
+
+#[tokio::test]
+async fn test_e2e_windows_1256_sidecar_stream_and_download_utf8_normalization() {
+    use axum::{
+        http::{header, HeaderMap},
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let dir = tempdir().expect("Failed to create temporary directory");
+    let db_path = dir.path().join("kadr_cp1256_e2e.db");
+    let pool = create_pool(&db_path, 4).expect("Failed to create SQLite connection pool");
+    initialize_database(&pool)
+        .await
+        .expect("Failed to initialize database");
+
+    let media_dir = dir.path().join("media");
+    let movie_dir = media_dir.join("Cairo Station (1958)");
+    std::fs::create_dir_all(&movie_dir).unwrap();
+
+    let movie_file = movie_dir.join("Cairo Station (1958).mp4");
+    std::fs::write(&movie_file, vec![0u8; 4096]).unwrap();
+
+    // Windows-1256 Arabic sidecar: "مرحبا بكم" -> [0xE3, 0xD1, 0xCD, 0xC8, 0xC7, b' ', 0xC8, 0xDF, 0xE3]
+    let sidecar_srt = movie_dir.join("Cairo Station (1958).ara.srt");
+    let mut sidecar_bytes = Vec::new();
+    sidecar_bytes.extend_from_slice(b"1\r\n00:00:01,000 --> 00:00:03,500\r\n");
+    sidecar_bytes.extend_from_slice(&[0xE3, 0xD1, 0xCD, 0xC8, 0xC7, b' ', 0xC8, 0xDF, 0xE3]);
+    sidecar_bytes.extend_from_slice(b"\r\n");
+    std::fs::write(&sidecar_srt, &sidecar_bytes).unwrap();
+
+    let subtitle_cache_dir = dir.path().join("subtitles_cache");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&subtitle_cache_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool.clone());
+    let user_repo = UserRepository::new(pool.clone());
+    let playback_repo = PlaybackRepository::new(pool.clone());
+    let subtitle_repo = SubtitleRepository::new(pool.clone());
+
+    let library = Library {
+        id: "lib-ar".to_string(),
+        name: "Arabic Classics".to_string(),
+        path: media_dir.clone(),
+        media_type: MediaType::Movie,
+        created_at: 1000,
+        ..Default::default()
+    };
+    lib_repo.insert(&library).await.unwrap();
+
+    let (ingest_tx, ingest_rx) = tokio::sync::mpsc::channel(200);
+    let worker =
+        IngestWorker::new(ingest_rx, media_repo.clone()).with_subtitles(subtitle_repo.clone());
+    let worker_handle = tokio::spawn(worker.run());
+
+    let pipeline = Arc::new(IngestPipeline::new(false, None));
+    for file in scan_directory_recursive(&media_dir) {
+        if let Ok(Some((item, subs))) = pipeline.process_file(&library, &file).await {
+            ingest_tx
+                .send(IngestMessage::Upsert(item, subs))
+                .await
+                .unwrap();
+        }
+    }
+    drop(ingest_tx);
+    worker_handle.await.unwrap();
+
+    let items = media_repo.list_by_library("lib-ar", 10, 0).await.unwrap();
+    assert_eq!(items.len(), 1);
+    let media_item_id = items[0].id.unwrap();
+
+    // Mock OpenSubtitles endpoint serving raw Windows-1256 SRT bytes ("باب الحديد")
+    let mut downloaded_cp1256 = Vec::new();
+    downloaded_cp1256.extend_from_slice(b"1\r\n00:00:02,000 --> 00:00:05,000\r\n");
+    downloaded_cp1256
+        .extend_from_slice(&[0xC8, 0xC7, 0xC8, b' ', 0xC7, 0xE1, 0xCD, 0xCF, 0xED, 0xCF]);
+    downloaded_cp1256.extend_from_slice(b"\r\n");
+    let downloaded_cp1256_arc = Arc::new(downloaded_cp1256);
+
+    let mock_app = Router::new()
+        .route(
+            "/download",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers.get("Api-Key").unwrap(), "test-os-key");
+                assert_eq!(body["file_id"], 777);
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "link": "/files/cairo-ar-cp1256.srt",
+                        "file_name": "cairo-ar-cp1256.srt"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/files/cairo-ar-cp1256.srt",
+            get({
+                let payload = downloaded_cp1256_arc.clone();
+                move || {
+                    let payload = payload.clone();
+                    async move {
+                        (
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*payload).clone(),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app.into_make_service())
+            .await
+            .unwrap();
+    });
+
+    let admin_user = User {
+        id: "admin-uid".to_string(),
+        username: "admin".to_string(),
+        pin_hash: hash_pin("1234").unwrap(),
+        role: UserRole::Admin,
+        created_at: 1000,
+        avatar_color: None,
+        token_version: 0,
+        library_access_mode: Default::default(),
+        allowed_library_ids: Vec::new(),
+    };
+    user_repo.create(&admin_user).await.unwrap();
+
+    let jwt_svc = JwtService::new("test-secret-must-be-at-least-32-chars-long", 3600);
+    let token = jwt_svc.generate_token(&admin_user).unwrap();
+    let rate_limiter = RateLimiter::new(20, Duration::from_secs(300), Duration::from_secs(300));
+    let session_registry = Arc::new(SessionRegistry::new());
+    let layout_registry = LayoutRegistry::new();
+    let widget_resolver = Arc::new(WidgetResolver::new(
+        media_repo.clone(),
+        playback_repo.clone(),
+    ));
+    let subtitle_service = Arc::new(SubtitleDeliveryService::with_dirs(
+        subtitle_cache_dir.clone(),
+        data_dir.clone(),
+        subtitle_repo.clone(),
+        media_repo.clone(),
+    ));
+    let opensubtitles_client = Arc::new(OpenSubtitlesClient::new(
+        Some("test-os-key".to_string()),
+        Some(format!("http://{}", local_addr)),
+    ));
+
+    let app = create_router_with_subtitles(
+        user_repo,
+        playback_repo,
+        media_repo,
+        lib_repo,
+        jwt_svc,
+        rate_limiter,
+        session_registry,
+        layout_registry,
+        widget_resolver,
+        subtitle_service,
+        opensubtitles_client,
+    );
+
+    // 1. Stream ingested Windows-1256 Arabic sidecar -> decoded UTF-8 WebVTT
+    let tracks = subtitle_repo
+        .find_by_media_item(media_item_id)
+        .await
+        .unwrap();
+    assert_eq!(tracks.len(), 1);
+    let sidecar_id = tracks[0].id;
+
+    let stream_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/subtitles/{}/stream.vtt", sidecar_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream_res.status(), StatusCode::OK);
+    let vtt_bytes = axum::body::to_bytes(stream_res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let vtt_str = String::from_utf8(vtt_bytes.to_vec()).expect("stream.vtt must be valid UTF-8");
+    assert!(vtt_str.starts_with("WEBVTT"));
+    assert!(
+        vtt_str.contains("مرحبا بكم"),
+        "Expected decoded Arabic cue in stream.vtt, got: {vtt_str}"
+    );
+    assert!(!vtt_str.contains('\u{FFFD}'));
+
+    // 2. Download Windows-1256 subtitle -> normalized UTF-8 on disk + clean stream.vtt
+    let dl_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/subtitles/{}/download", media_item_id))
+                .header("authorization", format!("Bearer {}", token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "file_id": "777",
+                        "language": "ar",
+                        "title": "Arabic Downloaded"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_res.status(), StatusCode::CREATED);
+    let dl_body = axum::body::to_bytes(dl_res.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let dl_json: Value = serde_json::from_slice(&dl_body).unwrap();
+    let downloaded_id = dl_json["id"].as_i64().unwrap();
+
+    let saved_disk_path = data_dir
+        .join("subtitles")
+        .join(media_item_id.to_string())
+        .join("777.srt");
+    let saved_raw = std::fs::read(&saved_disk_path).expect("saved downloaded .srt must exist");
+    let saved_utf8 =
+        std::str::from_utf8(&saved_raw).expect("downloaded .srt on disk must be normalized UTF-8");
+    assert!(saved_utf8.contains("باب الحديد"));
+    assert!(!saved_utf8.contains('\u{FFFD}'));
+
+    let dl_stream_res = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/subtitles/{}/stream.vtt", downloaded_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_stream_res.status(), StatusCode::OK);
+    let dl_vtt_bytes = axum::body::to_bytes(dl_stream_res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let dl_vtt_str = String::from_utf8(dl_vtt_bytes.to_vec()).unwrap();
+    assert!(dl_vtt_str.starts_with("WEBVTT"));
+    assert!(dl_vtt_str.contains("باب الحديد"));
+    assert!(!dl_vtt_str.contains('\u{FFFD}'));
+}

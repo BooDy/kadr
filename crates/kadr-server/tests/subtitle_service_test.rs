@@ -339,12 +339,13 @@ async fn test_fallback_lossy_utf8_reading() {
     let vtt_path = service
         .get_webvtt_path(track_id)
         .await
-        .expect("get_webvtt_path should succeed even with non-UTF-8 characters via lossy decode");
+        .expect("get_webvtt_path should succeed with Windows-1252 decoding");
 
     assert_eq!(vtt_path, cache_dir.path().join(format!("{}.vtt", track_id)));
     let content = tokio::fs::read_to_string(&vtt_path).await.unwrap();
     assert!(content.starts_with("WEBVTT"));
-    assert!(content.contains("Caf\u{FFFD} and movie"));
+    assert!(content.contains("Café and movie"));
+    assert!(!content.contains('\u{FFFD}'));
 }
 
 #[tokio::test]
@@ -1029,4 +1030,282 @@ async fn test_embedded_mov_text_subtitles_probe_and_extract_across_mov_m4v_3gp_a
         .await
         .expect("list_or_probe_subtitles should cleanly probe .mts");
     assert!(mts_tracks.is_empty());
+}
+
+#[tokio::test]
+async fn test_windows_1256_srt_utf16_srt_and_cp1252_vtt_sidecar_normalization() {
+    let (service, subtitle_repo, _media_repo, media_item_id, _cache_dir, media_dir) =
+        setup_test_context().await;
+
+    // 1. Windows-1256 Arabic SRT: "مرحبا بكم" -> م(E3) ر(D1) ح(CD) ب(C8) ا(C7) ' ' ب(C8) ك(DF) م(E3)
+    let mut ar_srt_bytes = Vec::new();
+    ar_srt_bytes.extend_from_slice(b"1\r\n00:00:01,000 --> 00:00:03,000\r\n");
+    ar_srt_bytes.extend_from_slice(&[0xE3, 0xD1, 0xCD, 0xC8, 0xC7, b' ', 0xC8, 0xDF, 0xE3]);
+    ar_srt_bytes.extend_from_slice(b"\r\n");
+    let ar_srt_path = media_dir.path().join("movie.ara.srt");
+    tokio::fs::write(&ar_srt_path, &ar_srt_bytes).await.unwrap();
+
+    let ar_track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "ara".to_string(),
+            title: Some("Arabic".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(ar_srt_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1000,
+        })
+        .await
+        .unwrap();
+
+    // 2. UTF-16LE SRT with BOM: "UTF-16 Cue"
+    let utf16_srt_text = "1\r\n00:00:02,000 --> 00:00:04,000\r\nUTF-16 Cue\r\n";
+    let mut utf16_bytes = vec![0xFF, 0xFE];
+    for unit in utf16_srt_text.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let utf16_srt_path = media_dir.path().join("movie.eng.srt");
+    tokio::fs::write(&utf16_srt_path, &utf16_bytes)
+        .await
+        .unwrap();
+
+    let utf16_track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "eng".to_string(),
+            title: Some("English UTF-16".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(utf16_srt_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1001,
+        })
+        .await
+        .unwrap();
+
+    // 3. Windows-1252 VTT: "Amélie" (0xE9 == 'é')
+    let mut cp1252_vtt_bytes = Vec::new();
+    cp1252_vtt_bytes.extend_from_slice(b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAm");
+    cp1252_vtt_bytes.push(0xE9);
+    cp1252_vtt_bytes.extend_from_slice(b"lie\n");
+    let cp1252_vtt_path = media_dir.path().join("movie.fre.vtt");
+    tokio::fs::write(&cp1252_vtt_path, &cp1252_vtt_bytes)
+        .await
+        .unwrap();
+
+    let cp1252_track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "fre".to_string(),
+            title: Some("French VTT".to_string()),
+            format: SubtitleFormat::Vtt,
+            file_path: Some(cp1252_vtt_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1002,
+        })
+        .await
+        .unwrap();
+
+    let ar_vtt_path = service.get_webvtt_path(ar_track_id).await.unwrap();
+    let ar_vtt = tokio::fs::read_to_string(&ar_vtt_path).await.unwrap();
+    assert!(ar_vtt.starts_with("WEBVTT"));
+    assert!(ar_vtt.contains("مرحبا بكم"));
+    assert!(!ar_vtt.contains('\u{FFFD}'));
+
+    let utf16_vtt_path = service.get_webvtt_path(utf16_track_id).await.unwrap();
+    let utf16_vtt = tokio::fs::read_to_string(&utf16_vtt_path).await.unwrap();
+    assert!(utf16_vtt.starts_with("WEBVTT"));
+    assert!(utf16_vtt.contains("UTF-16 Cue"));
+    assert!(!utf16_vtt.contains('\u{FFFD}'));
+
+    let cp1252_vtt_cached = service.get_webvtt_path(cp1252_track_id).await.unwrap();
+    let cp1252_vtt = tokio::fs::read_to_string(&cp1252_vtt_cached).await.unwrap();
+    assert!(cp1252_vtt.starts_with("WEBVTT"));
+    assert!(cp1252_vtt.contains("Amélie"));
+    assert!(!cp1252_vtt.contains('\u{FFFD}'));
+}
+
+#[tokio::test]
+async fn test_charset_v2_stamp_purges_pre_existing_stale_vtt_cache_once() {
+    let pool = create_in_memory_pool().unwrap();
+    initialize_database(&pool).await.unwrap();
+    let subtitle_repo = SubtitleRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool);
+
+    let cache_dir = tempdir().unwrap();
+    let stale_vtt = cache_dir.path().join("42.vtt");
+    let non_numeric_file = cache_dir.path().join("keep_me.txt");
+    std::fs::write(&stale_vtt, "WEBVTT\n\n\u{FFFD}\u{FFFD}\n").unwrap();
+    std::fs::write(&non_numeric_file, "preserve").unwrap();
+
+    // First initialization without .charset_v2 purges numeric <id>.vtt files and writes stamp
+    let _svc1 = SubtitleDeliveryService::new(
+        cache_dir.path().to_path_buf(),
+        subtitle_repo.clone(),
+        media_repo.clone(),
+    );
+    assert!(
+        !stale_vtt.exists(),
+        "Pre-existing numeric 42.vtt should be purged when .charset_v2 is absent"
+    );
+    assert!(
+        cache_dir.path().join(".charset_v2").exists(),
+        ".charset_v2 stamp should be created"
+    );
+    assert!(
+        non_numeric_file.exists(),
+        "Non-numeric files must not be deleted"
+    );
+
+    // Subsequent initialization preserves cached numeric .vtt files because .charset_v2 exists
+    std::fs::write(
+        &stale_vtt,
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFresh UTF-8\n",
+    )
+    .unwrap();
+    let _svc2 =
+        SubtitleDeliveryService::new(cache_dir.path().to_path_buf(), subtitle_repo, media_repo);
+    assert!(
+        stale_vtt.exists(),
+        "Valid 42.vtt must be preserved once .charset_v2 exists"
+    );
+}
+
+#[tokio::test]
+async fn test_oversized_subtitle_file_rejected_above_16_mib() {
+    let (service, subtitle_repo, _media_repo, media_item_id, _cache_dir, media_dir) =
+        setup_test_context().await;
+
+    let oversized_path = media_dir.path().join("oversized.srt");
+    let file = std::fs::File::create(&oversized_path).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+
+    let track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "eng".to_string(),
+            title: Some("Oversized SRT".to_string()),
+            format: SubtitleFormat::Srt,
+            file_path: Some(oversized_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1000,
+        })
+        .await
+        .unwrap();
+
+    let res = service.get_webvtt_path(track_id).await;
+    match res {
+        Err(SubtitleServiceError::ExtractionFailed(msg)) => {
+            assert_eq!(msg, "Subtitle file exceeds 16 MiB limit");
+        }
+        other => panic!(
+            "Expected Err(SubtitleServiceError::ExtractionFailed(\"Subtitle file exceeds 16 MiB limit\")), got {:?}",
+            other
+        ),
+    }
+}
+
+#[tokio::test]
+async fn test_windows_1256_ass_sidecar_normalizes_to_utf8_before_ffmpeg() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+
+    let (service, subtitle_repo, _media_repo, media_item_id, cache_dir, media_dir) =
+        setup_test_context().await;
+
+    let mut ass_bytes = Vec::new();
+    ass_bytes.extend_from_slice(
+        b"[Script Info]\r\nScriptType: v4.00+\r\nPlayResX: 384\r\nPlayResY: 288\r\n\r\n\
+[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n\
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\r\n\r\n\
+[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n\
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,",
+    );
+    // "كادر" in Windows-1256 -> [0xDF, 0xC7, 0xCF, 0xD1]
+    ass_bytes.extend_from_slice(&[0xDF, 0xC7, 0xCF, 0xD1]);
+    ass_bytes.extend_from_slice(b"\r\n");
+
+    let ass_path = media_dir.path().join("movie.ara.ass");
+    tokio::fs::write(&ass_path, &ass_bytes).await.unwrap();
+
+    let track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "ara".to_string(),
+            title: Some("Arabic ASS".to_string()),
+            format: SubtitleFormat::Ass,
+            file_path: Some(ass_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1000,
+        })
+        .await
+        .unwrap();
+
+    let vtt_path = service
+        .get_webvtt_path(track_id)
+        .await
+        .expect("get_webvtt_path should normalize Windows-1256 ASS and convert via ffmpeg");
+
+    let vtt_text = tokio::fs::read_to_string(&vtt_path).await.unwrap();
+    assert!(vtt_text.starts_with("WEBVTT"));
+    assert!(
+        vtt_text.contains("كادر"),
+        "Expected converted WebVTT to contain 'كادر', got: {vtt_text}"
+    );
+    assert!(!vtt_text.contains('\u{FFFD}'));
+
+    // Also verify temp .utf8_input. file cleanup on failure (corrupt ASS with non-UTF-8 bytes)
+    let bad_ass_path = media_dir.path().join("broken.ara.ass");
+    tokio::fs::write(&bad_ass_path, &[0xDF, 0xC7, 0xCF, 0xD1])
+        .await
+        .unwrap();
+    let bad_track_id = subtitle_repo
+        .create(&SubtitleTrack {
+            id: 0,
+            media_item_id,
+            source: SubtitleSource::Sidecar,
+            language: "ara".to_string(),
+            title: Some("Broken ASS".to_string()),
+            format: SubtitleFormat::Ass,
+            file_path: Some(bad_ass_path.to_string_lossy().to_string()),
+            stream_index: None,
+            is_default: false,
+            is_forced: false,
+            created_at: 1001,
+        })
+        .await
+        .unwrap();
+    let _ = service.get_webvtt_path(bad_track_id).await;
+
+    for entry in std::fs::read_dir(cache_dir.path()).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.contains(".utf8_input."),
+            "Temporary ASS input file leaked in cache_dir: {name}"
+        );
+    }
 }

@@ -104,6 +104,7 @@ fn is_non_language_keyword(token: &str) -> bool {
             | "srt"
             | "vtt"
             | "ass"
+            | "ssa"
     )
 }
 

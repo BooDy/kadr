@@ -365,3 +365,35 @@ fn test_sidecar_disambiguation_across_expanded_video_extensions() {
     assert_eq!(subs_for_extended.len(), 1);
     assert_eq!(subs_for_extended[0].file_path.as_ref(), Some(&sub_extended));
 }
+
+#[test]
+fn test_ssa_sidecar_discovery_and_non_language_keyword() {
+    let dir = tempdir().unwrap();
+    let movie = dir.path().join("Movie.mkv");
+    let ara_ssa = dir.path().join("Movie.ara.ssa");
+    let bare_ssa_token = dir.path().join("Movie.ssa.ssa");
+
+    File::create(&movie).unwrap();
+    File::create(&ara_ssa).unwrap();
+    File::create(&bare_ssa_token).unwrap();
+
+    let subs = find_subtitles_for_media(&movie);
+    assert_eq!(subs.len(), 2);
+
+    let ara = subs
+        .iter()
+        .find(|s| s.file_path.as_deref() == Some(&ara_ssa))
+        .expect("Movie.ara.ssa should be discovered");
+    assert_eq!(ara.source, SubtitleSource::Sidecar);
+    assert_eq!(ara.format, SubtitleFormat::Ass);
+    assert_eq!(ara.language, "ara");
+    assert_eq!(ara.title.as_deref(), Some("Arabic"));
+
+    let untagged = subs
+        .iter()
+        .find(|s| s.file_path.as_deref() == Some(&bare_ssa_token))
+        .expect("Movie.ssa.ssa should be discovered");
+    assert_eq!(untagged.format, SubtitleFormat::Ass);
+    assert_eq!(untagged.language, "und");
+    assert_eq!(untagged.title.as_deref(), Some("Undetermined"));
+}

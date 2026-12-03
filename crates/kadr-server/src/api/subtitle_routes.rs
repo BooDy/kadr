@@ -404,7 +404,8 @@ pub async fn download_subtitle(
         })?;
 
     let target_file_path = item_subtitles_dir.join(format!("{}.srt", body.file_id));
-    tokio::fs::write(&target_file_path, &bytes)
+    let normalized_srt = kadr_core::subtitles::decode_subtitle_bytes(&bytes, Some(&body.language));
+    tokio::fs::write(&target_file_path, normalized_srt.as_bytes())
         .await
         .map_err(|e| {
             tracing::error!(

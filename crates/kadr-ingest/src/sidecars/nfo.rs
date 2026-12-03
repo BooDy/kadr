@@ -16,12 +16,68 @@ pub struct NfoData {
     pub tags: Vec<String>,
 }
 
+fn extract_xml_encoding_hint(bytes: &[u8]) -> Option<String> {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut header = &stripped[..stripped.len().min(256)];
+    while let Some(&first) = header.first() {
+        if first.is_ascii_whitespace() {
+            header = &header[1..];
+        } else {
+            break;
+        }
+    }
+    if header.len() < 7 || !header[..5].eq_ignore_ascii_case(b"<?xml") {
+        return None;
+    }
+    if !header[5].is_ascii_whitespace() {
+        return None;
+    }
+    let close_idx = header.windows(2).position(|w| w == b"?>")?;
+    let decl = &header[5..close_idx];
+
+    let mut i = 0;
+    while i + 8 <= decl.len() {
+        let prev_is_ws = i == 0 || decl[i - 1].is_ascii_whitespace();
+        if prev_is_ws && decl[i..i + 8].eq_ignore_ascii_case(b"encoding") {
+            let mut rest = &decl[i + 8..];
+            while let Some(&b) = rest.first() {
+                if b.is_ascii_whitespace() {
+                    rest = &rest[1..];
+                } else {
+                    break;
+                }
+            }
+            if let Some(mut after_eq) = rest.strip_prefix(b"=") {
+                while let Some(&b) = after_eq.first() {
+                    if b.is_ascii_whitespace() {
+                        after_eq = &after_eq[1..];
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(&quote @ (b'"' | b'\'')) = after_eq.first() {
+                    let val_slice = &after_eq[1..];
+                    if let Some(end_q) = val_slice.iter().position(|&b| b == quote) {
+                        let val = std::str::from_utf8(&val_slice[..end_q]).ok()?.trim();
+                        if !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn parse_nfo<P: AsRef<Path>>(path: P) -> Result<Option<NfoData>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(_) => return Ok(None),
     };
-    let content = String::from_utf8_lossy(&bytes);
+    let hint = extract_xml_encoding_hint(&bytes);
+    let content = kadr_core::subtitles::decode_subtitle_bytes(&bytes, hint.as_deref());
 
     let mut reader = Reader::from_str(&content);
     reader.config_mut().trim_text(true);
@@ -162,17 +218,47 @@ mod tests {
     }
 
     #[test]
-    fn test_non_utf8_lossy_graceful_handling() {
-        // Create file with Latin-1 bytes e.g. 0xE9 for 'é'
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"<movie><title>Am");
-        bytes.push(0xE9); // 'é' in Latin-1
-        bytes.extend_from_slice(b"lie</title></movie>");
+    fn test_legacy_cp1252_and_cp1256_nfo_decoding() {
+        // 1. Windows-1252 / Latin-1: 0xE9 == 'é'
+        let mut latin_bytes = Vec::new();
+        latin_bytes
+            .extend_from_slice(b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><movie><title>Am");
+        latin_bytes.push(0xE9);
+        latin_bytes.extend_from_slice(b"lie</title></movie>");
 
-        let mut file = NamedTempFile::new().unwrap();
-        file.write_all(&bytes).unwrap();
+        let mut latin_file = NamedTempFile::new().unwrap();
+        latin_file.write_all(&latin_bytes).unwrap();
+        let latin_nfo = parse_nfo(latin_file.path())
+            .unwrap()
+            .expect("should parse cp1252");
+        assert_eq!(latin_nfo.title.as_deref(), Some("Amélie"));
 
-        let nfo = parse_nfo(file.path()).unwrap().expect("should parse lossy");
-        assert!(nfo.title.unwrap().starts_with("Am"));
+        // 2. Windows-1256 Arabic: "باب الحديد" -> ب(C8) ا(C7) ب(C8) ' ' ا(C7) ل(E1) ح(CD) د(CF) ي(ED) د(CF)
+        let mut ar_bytes = Vec::new();
+        ar_bytes
+            .extend_from_slice(b"<?xml version=\"1.0\" encoding=\"windows-1256\"?><movie><title>");
+        ar_bytes.extend_from_slice(&[0xC8, 0xC7, 0xC8, b' ', 0xC7, 0xE1, 0xCD, 0xCF, 0xED, 0xCF]);
+        ar_bytes.extend_from_slice(b"</title></movie>");
+
+        let mut ar_file = NamedTempFile::new().unwrap();
+        ar_file.write_all(&ar_bytes).unwrap();
+        let ar_nfo = parse_nfo(ar_file.path())
+            .unwrap()
+            .expect("should parse cp1256");
+        assert_eq!(ar_nfo.title.as_deref(), Some("باب الحديد"));
+
+        // 3. UTF-16LE BOM .nfo
+        let utf16_xml = "<movie><title>UTF-16 Film</title><year>2024</year></movie>";
+        let mut utf16_bytes = vec![0xFF, 0xFE];
+        for unit in utf16_xml.encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut utf16_file = NamedTempFile::new().unwrap();
+        utf16_file.write_all(&utf16_bytes).unwrap();
+        let utf16_nfo = parse_nfo(utf16_file.path())
+            .unwrap()
+            .expect("should parse utf16le");
+        assert_eq!(utf16_nfo.title.as_deref(), Some("UTF-16 Film"));
+        assert_eq!(utf16_nfo.year, Some(2024));
     }
 }

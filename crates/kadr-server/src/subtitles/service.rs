@@ -3,9 +3,39 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kadr_core::subtitles::{srt_to_webvtt_stream, SubtitleFormat, SubtitleSource, SubtitleTrack};
+use kadr_core::subtitles::{
+    decode_subtitle_bytes, detect_and_decode_bytes, srt_to_webvtt_stream, DetectedCharset,
+    SubtitleFormat, SubtitleSource, SubtitleTrack,
+};
 use kadr_storage::repos::{MediaItemRepository, SubtitleRepository};
 use thiserror::Error;
+
+pub const MAX_SUBTITLE_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const CHARSET_CACHE_STAMP: &str = ".charset_v2";
+
+fn ensure_charset_cache_stamp(cache_dir: &Path) {
+    let stamp_path = cache_dir.join(CHARSET_CACHE_STAMP);
+    if stamp_path.exists() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_numeric_vtt = path.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some("vtt")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| {
+                        !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit())
+                    });
+            if is_numeric_vtt {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = std::fs::write(stamp_path, b"v2\n");
+}
 
 #[derive(Error, Debug)]
 pub enum SubtitleServiceError {
@@ -57,6 +87,7 @@ impl SubtitleDeliveryService {
     ) -> Self {
         let _ = std::fs::create_dir_all(&cache_dir);
         let _ = std::fs::create_dir_all(&data_dir);
+        ensure_charset_cache_stamp(&cache_dir);
         Self {
             cache_dir,
             data_dir,
@@ -308,6 +339,30 @@ impl SubtitleDeliveryService {
         Ok(cached_path.to_path_buf())
     }
 
+    async fn read_bounded_subtitle_bytes(
+        source_path: &Path,
+    ) -> Result<Vec<u8>, SubtitleServiceError> {
+        let meta = match tokio::fs::metadata(source_path).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SubtitleServiceError::SourceFileNotFound);
+            }
+            Err(e) => return Err(SubtitleServiceError::Io(e)),
+        };
+        if meta.len() > MAX_SUBTITLE_TEXT_BYTES {
+            return Err(SubtitleServiceError::ExtractionFailed(
+                "Subtitle file exceeds 16 MiB limit".to_string(),
+            ));
+        }
+        match tokio::fs::read(source_path).await {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(SubtitleServiceError::SourceFileNotFound)
+            }
+            Err(e) => Err(SubtitleServiceError::Io(e)),
+        }
+    }
+
     /// Internal locked implementation of `get_webvtt_path`.
     async fn get_webvtt_path_locked(
         &self,
@@ -374,68 +429,74 @@ impl SubtitleDeliveryService {
             .ok_or(SubtitleServiceError::SourceFileNotFound)?;
 
         let source_path = Path::new(source_path_str);
-        if !tokio::fs::try_exists(source_path).await.unwrap_or(false) {
-            return Err(SubtitleServiceError::SourceFileNotFound);
-        }
+        let raw_bytes = Self::read_bounded_subtitle_bytes(source_path).await?;
 
-        // Subcase 2a: ASS subtitle converted to WebVTT via ffmpeg
+        // Subcase 2a: ASS/SSA subtitle normalized to UTF-8 and converted to WebVTT via ffmpeg
         if track.format == SubtitleFormat::Ass {
+            let (decoded, charset) = detect_and_decode_bytes(&raw_bytes, Some(&track.language));
+            let has_utf8_bom = raw_bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let temp_ass_path = if charset == DetectedCharset::Utf8 && !has_utf8_bom {
+                None
+            } else {
+                let p = self.cache_dir.join(format!(
+                    "{}.utf8_input.{}.ass",
+                    subtitle_id,
+                    uuid::Uuid::new_v4()
+                ));
+                if let Err(e) = tokio::fs::write(&p, decoded.as_bytes()).await {
+                    let _ = tokio::fs::remove_file(&p).await;
+                    return Err(SubtitleServiceError::Io(e));
+                }
+                Some(p)
+            };
+            let input_path: &Path = temp_ass_path.as_deref().unwrap_or(source_path);
             let args: &[&std::ffi::OsStr] = &[
                 std::ffi::OsStr::new("-nostdin"),
                 std::ffi::OsStr::new("-y"),
                 std::ffi::OsStr::new("-v"),
                 std::ffi::OsStr::new("error"),
                 std::ffi::OsStr::new("-i"),
-                source_path.as_os_str(),
+                input_path.as_os_str(),
                 std::ffi::OsStr::new("-c:s"),
                 std::ffi::OsStr::new("webvtt"),
                 std::ffi::OsStr::new("-f"),
                 std::ffi::OsStr::new("webvtt"),
             ];
 
-            return self
+            let res = self
                 .execute_ffmpeg_to_webvtt(args, subtitle_id, cached_path)
                 .await;
+            if let Some(ref p) = temp_ass_path {
+                let _ = tokio::fs::remove_file(p).await;
+            }
+            return res;
         }
 
-        // Subcase 2b: VTT sidecar copied directly, or SRT converted via srt_to_webvtt_stream
+        // Subcase 2b: VTT sidecar normalized to UTF-8, or SRT normalized and converted via srt_to_webvtt_stream
         let tmp_path =
             self.cache_dir
                 .join(format!("{}.vtt.tmp.{}", subtitle_id, uuid::Uuid::new_v4()));
-        let source_path_buf = source_path.to_path_buf();
         let tmp_path_clone = tmp_path.clone();
         let format = track.format;
+        let language = track.language.clone();
 
         let spawn_res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             use std::io::Write;
 
-            let src_file = std::fs::File::open(&source_path_buf)?;
-            let mut reader = std::io::BufReader::new(src_file);
-
+            let decoded = decode_subtitle_bytes(&raw_bytes, Some(&language));
             let dst_file = std::fs::File::create(&tmp_path_clone)?;
             let mut writer = std::io::BufWriter::new(dst_file);
 
             if format == SubtitleFormat::Vtt {
-                let is_webvtt = {
-                    use std::io::BufRead;
-                    let buf = reader.fill_buf()?;
-                    let trimmed = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buf);
-                    let trimmed_leading = trimmed
-                        .iter()
-                        .position(|&b| !b.is_ascii_whitespace())
-                        .map(|idx| &trimmed[idx..])
-                        .unwrap_or(trimmed);
-                    trimmed_leading.starts_with(b"WEBVTT")
-                };
-
-                if is_webvtt {
-                    std::io::copy(&mut reader, &mut writer)?;
+                let trimmed_leading = decoded.trim_start();
+                if trimmed_leading.starts_with("WEBVTT") {
+                    writer.write_all(decoded.as_bytes())?;
                     writer.flush()?;
                     return Ok(());
                 }
             }
 
-            srt_to_webvtt_stream(&mut reader, &mut writer)?;
+            srt_to_webvtt_stream(std::io::Cursor::new(decoded.as_bytes()), &mut writer)?;
             writer.flush()?;
             Ok(())
         })
