@@ -5,6 +5,14 @@ All notable changes to the Kadr media server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.5.1] - 2026-12-04
+
+### Added
+- **Legacy Subtitle Charset Normalization \& Live Sync Offset**: Pure-Rust subtitle charset decoding that normalizes legacy encodings across `.srt`/`.vtt`/`.ass`/`.ssa`/`.nfo` (with self-healing subtitle cache), `.ssa` support, and live subtitle sync offset controls in the Web player (popover controls and `G`/`H` hotkeys).
+
+### Fixed
+- **Server-Side Metadata \& Poster Backfill**: Items scanned before zero-key enrichment existed no longer depend on clients requesting lookups. A background sweep (`MetadataService::backfill_public_enrichment`) runs 60s after startup and every 6 hours, enriching items in non-private, non-plugin libraries that still lack an overview or real poster, skipping complete and cooled-down items without upstream calls, and emitting at most one `library:updated` per changed library.
+
 ## [v0.5.0] - 2026-12-03
 
 ### Added
