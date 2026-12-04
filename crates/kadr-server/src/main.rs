@@ -24,6 +24,11 @@ use kadr_storage::repos::{
     SubtitleRepository, UserRepository,
 };
 
+/// Delay before the first metadata backfill sweep, so startup scanning settles first.
+const METADATA_BACKFILL_STARTUP_DELAY: Duration = Duration::from_secs(60);
+/// How often the metadata backfill re-sweeps (lookup cooldown is 7 days).
+const METADATA_BACKFILL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
 #[derive(Parser, Debug)]
 #[command(name = "kadr", about = "Kadr Media Server")]
 struct Args {
@@ -250,6 +255,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         });
     let worker_handle = tokio::spawn(worker.run());
+
+    // Server-side metadata backfill: fill in missing overviews/posters for items that are
+    // already in the library so TV clients never have to request lookups. Starts after the
+    // initial scan has had time to settle, then re-runs periodically to pick up items whose
+    // lookup cooldown expired. Each sweep skips complete/cooled-down items without upstream calls.
+    let meta_for_backfill = metadata_service.clone();
+    let bus_for_backfill = event_bus.clone();
+    let backfill_handle = tokio::spawn(async move {
+        tokio::time::sleep(METADATA_BACKFILL_STARTUP_DELAY).await;
+        let mut interval = tokio::time::interval(METADATA_BACKFILL_INTERVAL);
+        loop {
+            interval.tick().await;
+            let result = meta_for_backfill
+                .backfill_public_enrichment(&bus_for_backfill)
+                .await;
+            if result.candidates > 0 || result.errors > 0 {
+                info!(
+                    libraries = result.libraries,
+                    candidates = result.candidates,
+                    updated = result.updated,
+                    errors = result.errors,
+                    "Metadata backfill sweep finished"
+                );
+            }
+        }
+    });
 
     let thumbnails_dir = config.server.data_dir.join("thumbnails");
     let pipeline = Arc::new(IngestPipeline::new(
@@ -487,6 +518,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Shutdown signal received. Stopping maintenance, watchers, and flushing storage...");
     telemetry_handle.abort();
     prune_handle.abort();
+    backfill_handle.abort();
     health_monitor_handle.abort();
     plugin_service.shutdown_managed_plugins().await;
     watcher_registry.clear().await;

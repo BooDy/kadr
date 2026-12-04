@@ -48,6 +48,18 @@ pub struct EnrichLibraryResult {
     pub errors: usize,
 }
 
+/// Outcome of one server-side [`MetadataService::backfill_public_enrichment`] sweep.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillResult {
+    /// Libraries swept (non-private, non-plugin).
+    pub libraries: usize,
+    /// Items that still needed an overview or real poster and were not on cooldown.
+    pub candidates: usize,
+    /// Items whose metadata or poster actually changed.
+    pub updated: usize,
+    pub errors: usize,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MetadataServiceError {
     #[error("TMDb integration is disabled or API key is not configured")]
@@ -699,6 +711,78 @@ impl MetadataService {
             skipped,
             errors,
         })
+    }
+
+    /// Server-side sweep that fills in missing overviews/posters for items already in the
+    /// library (e.g. scanned before zero-key enrichment existed), so clients never have to
+    /// request lookups themselves.
+    ///
+    /// Only touches non-private, non-plugin libraries; items that are complete or on cooldown
+    /// are skipped without any upstream call, so repeated sweeps are cheap. Lookups go through
+    /// [`Self::auto_enrich_item`], sharing its concurrency limit and in-flight de-duplication.
+    /// Emits at most one `LibraryUpdated` per library that actually changed.
+    pub async fn backfill_public_enrichment(&self, event_bus: &EventBus) -> BackfillResult {
+        let mut result = BackfillResult::default();
+        if !load_metadata_settings(&self.settings_repo)
+            .await
+            .public_auto_enrich
+        {
+            return result;
+        }
+
+        let libraries = match self.lib_repo.get_all().await {
+            Ok(libs) => libs,
+            Err(err) => {
+                tracing::warn!(error = %err, "Metadata backfill could not list libraries");
+                return result;
+            }
+        };
+
+        for lib in libraries {
+            if lib.is_private || kadr_core::plugin::is_plugin_path(&lib.path) {
+                continue;
+            }
+            let items = match self.media_repo.list_all_by_library(&lib.id).await {
+                Ok(items) => items,
+                Err(err) => {
+                    tracing::warn!(library_id = %lib.id, error = %err, "Metadata backfill could not list items");
+                    result.errors += 1;
+                    continue;
+                }
+            };
+            result.libraries += 1;
+
+            let now = unix_now_secs();
+            let mut lib_updated = 0usize;
+            for item in items {
+                let Some(item_id) = item.id else { continue };
+                let (needs_overview, needs_poster) = needs_public_enrichment(&item);
+                if (!needs_overview && !needs_poster) || is_on_cooldown(&item, now) {
+                    continue;
+                }
+                result.candidates += 1;
+                match self.auto_enrich_item(item_id, false).await {
+                    Ok(AutoEnrichStatus::Updated) => lib_updated += 1,
+                    Ok(AutoEnrichStatus::Unchanged | AutoEnrichStatus::Skipped) => {}
+                    Err(err) => {
+                        tracing::warn!(item_id, title = %item.title, error = %err, "Metadata backfill failed for item");
+                        result.errors += 1;
+                    }
+                }
+            }
+
+            if lib_updated > 0 {
+                result.updated += lib_updated;
+                let count = self.media_repo.count_by_library(&lib.id).await.unwrap_or(0);
+                event_bus.publish(SystemEvent::LibraryUpdated {
+                    library_id: lib.id.clone(),
+                    item_count: count,
+                    timestamp: unix_now_secs(),
+                });
+            }
+        }
+
+        result
     }
 
     /// Background helper invoked after `IngestWorker` upserts.

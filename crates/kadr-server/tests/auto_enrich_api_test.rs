@@ -298,6 +298,7 @@ struct AutoEnrichTestEnv {
     show_id: i64,
     episode_id: i64,
     mock_state: MockPublicState,
+    metadata_svc: Arc<MetadataService>,
     _mock_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -563,7 +564,7 @@ async fn setup_auto_enrich_env() -> AutoEnrichTestEnv {
         event_bus.clone(),
         telemetry_collector,
     )
-    .layer(Extension(metadata_svc));
+    .layer(Extension(metadata_svc.clone()));
 
     AutoEnrichTestEnv {
         _temp: temp,
@@ -581,6 +582,7 @@ async fn setup_auto_enrich_env() -> AutoEnrichTestEnv {
         show_id,
         episode_id,
         mock_state,
+        metadata_svc,
         _mock_handle: mock_handle,
     }
 }
@@ -1287,4 +1289,80 @@ async fn coalesced_concurrent_callers_both_receive_updated_and_post_semaphore_re
         final_item.metadata.overview.as_deref(),
         Some("Enriched synopsis resolved after semaphore wait.")
     );
+}
+
+#[tokio::test]
+async fn server_backfill_enriches_existing_public_items_without_client_requests() {
+    let env = setup_auto_enrich_env().await;
+    let mut rx = env.event_bus.subscribe();
+    env.mock_state.reset_hits();
+
+    // No client calls at all: the server sweeps existing items on its own.
+    let result = env
+        .metadata_svc
+        .backfill_public_enrichment(&env.event_bus)
+        .await;
+
+    // lib-pub candidates: Inception (thumbnail poster, no overview), Interstellar, the unmatched
+    // movie and the Severance show. Episodes and the private library are never touched.
+    assert_eq!(result.candidates, 4);
+    assert_eq!(result.updated, 3);
+    assert_eq!(result.errors, 0);
+
+    for id in [env.movie_id, env.batch_movie_id, env.show_id] {
+        let item = env.media_repo.get_by_id(id).await.unwrap().unwrap();
+        assert!(
+            item.metadata
+                .overview
+                .as_deref()
+                .is_some_and(|o| !o.is_empty()),
+            "item {id} should have been enriched by the backfill"
+        );
+    }
+    let private = env
+        .media_repo
+        .get_by_id(env.private_movie_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        private.metadata.overview.is_none(),
+        "private libraries are skipped"
+    );
+    let unmatched = env
+        .media_repo
+        .get_by_id(env.unmatched_movie_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        unmatched
+            .metadata
+            .extra
+            .get("auto_enrich_attempted_at")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            > 0,
+        "unmatched items are stamped so they enter cooldown"
+    );
+
+    // Exactly one LibraryUpdated for the library that changed.
+    let mut lib_events = 0;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(&ev, SystemEvent::LibraryUpdated { library_id, .. } if library_id == "lib-pub")
+        {
+            lib_events += 1;
+        }
+    }
+    assert_eq!(lib_events, 1);
+
+    // A second sweep finds nothing left to do and makes no upstream calls.
+    env.mock_state.reset_hits();
+    let again = env
+        .metadata_svc
+        .backfill_public_enrichment(&env.event_bus)
+        .await;
+    assert_eq!(again.candidates, 0);
+    assert_eq!(again.updated, 0);
+    assert_eq!(env.mock_state.total_upstream_hits(), 0);
 }
