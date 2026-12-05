@@ -138,7 +138,26 @@ impl ArtworkDownloader {
             buf.extend_from_slice(&chunk);
         }
 
-        let ext = detect_image_extension(&buf, content_type.as_deref())?;
+        let mut ext = detect_image_extension(&buf, content_type.as_deref())?;
+
+        // Store a display-sized copy rather than the original-resolution upstream image.
+        let max = super::artwork_resize::max_dimensions(slot);
+        let original = std::mem::take(&mut buf);
+        let (processed, original) = tokio::task::spawn_blocking(move || {
+            (
+                super::artwork_resize::downscale_artwork(&original, max),
+                original,
+            )
+        })
+        .await
+        .map_err(|e| ArtworkError::Io(e.to_string()))?;
+        buf = match processed {
+            Some(p) => {
+                ext = p.ext;
+                p.bytes
+            }
+            None => original,
+        };
 
         tokio::fs::create_dir_all(&self.artwork_dir)
             .await

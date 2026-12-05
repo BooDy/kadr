@@ -674,6 +674,37 @@ impl MediaItemRepository {
         .await?
     }
 
+    /// Sets `metadata.extra.poster_rev` so clients re-fetch artwork whose file content changed
+    /// in place (poster URLs carry `?v=<poster_rev>` for cache-busting). Returns `false` when
+    /// the item does not exist.
+    pub async fn set_poster_rev(&self, id: i64, rev: i64) -> Result<bool> {
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let tx = c.transaction()?;
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT metadata FROM media_items WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(raw) = current else {
+                return Ok(false);
+            };
+            let mut meta: MediaMetadata = serde_json::from_str(&raw).unwrap_or_default();
+            meta.extra
+                .insert("poster_rev".to_string(), serde_json::json!(rev));
+            let meta_json = serde_json::to_string(&meta).unwrap_or_else(|_| "{}".to_string());
+            tx.execute(
+                "UPDATE media_items SET metadata = ?1 WHERE id = ?2",
+                params![meta_json, id],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await?
+    }
+
     pub async fn delete_by_path<P: AsRef<Path>>(&self, path: P) -> Result<bool> {
         let p = path.as_ref();
         if kadr_core::plugin::is_plugin_path(p) {

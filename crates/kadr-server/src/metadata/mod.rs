@@ -1,4 +1,5 @@
 pub mod artwork;
+pub mod artwork_resize;
 pub mod public;
 pub mod settings;
 pub mod tmdb;
@@ -783,6 +784,75 @@ impl MetadataService {
         }
 
         result
+    }
+
+    /// Shrinks oversized artwork that was downloaded before downscaling existed, in place, and
+    /// bumps `poster_rev` for changed posters so clients drop their cached full-size copies.
+    ///
+    /// Only files inside the server's own artwork directory are touched (never sidecar artwork
+    /// in media folders). Already-small files are detected from their header alone, so the
+    /// sweep is cheap to repeat. Returns the number of files rewritten.
+    pub async fn shrink_stored_artwork(&self) -> usize {
+        let artwork_dir = self.artwork_downloader.artwork_dir().to_path_buf();
+        let artwork_dir = std::fs::canonicalize(&artwork_dir).unwrap_or(artwork_dir);
+        let libraries = match self.lib_repo.get_all().await {
+            Ok(libs) => libs,
+            Err(err) => {
+                tracing::warn!(error = %err, "Artwork shrink could not list libraries");
+                return 0;
+            }
+        };
+
+        let mut rewritten = 0usize;
+        for lib in libraries {
+            let Ok(items) = self.media_repo.list_all_by_library(&lib.id).await else {
+                continue;
+            };
+            for item in items {
+                let Some(item_id) = item.id else { continue };
+                let slots = [
+                    (ArtworkSlot::Poster, item.metadata.poster_path.clone()),
+                    (ArtworkSlot::Backdrop, item.metadata.backdrop_path.clone()),
+                ];
+                for (slot, path) in slots {
+                    let Some(path) = path.filter(|p| !p.trim().is_empty()) else {
+                        continue;
+                    };
+                    let path = PathBuf::from(path);
+                    let Ok(canonical) = std::fs::canonicalize(&path) else {
+                        continue;
+                    };
+                    if !canonical.starts_with(&artwork_dir) {
+                        continue;
+                    }
+                    let max = artwork_resize::max_dimensions(slot);
+                    let changed = tokio::task::spawn_blocking(move || {
+                        artwork_resize::downscale_file_in_place(&canonical, max)
+                    })
+                    .await;
+                    match changed {
+                        Ok(Ok(true)) => {
+                            rewritten += 1;
+                            if slot == ArtworkSlot::Poster {
+                                let rev = unix_now_secs().max(prev_poster_rev_i64(&item) + 1);
+                                if let Err(err) = self.media_repo.set_poster_rev(item_id, rev).await
+                                {
+                                    tracing::warn!(item_id, error = %err, "Failed to bump poster_rev after shrinking artwork");
+                                }
+                            }
+                        }
+                        Ok(Ok(false)) => {}
+                        Ok(Err(err)) => {
+                            tracing::warn!(item_id, path = ?path, error = %err, "Failed to shrink stored artwork");
+                        }
+                        Err(err) => {
+                            tracing::warn!(item_id, error = %err, "Artwork shrink task failed");
+                        }
+                    }
+                }
+            }
+        }
+        rewritten
     }
 
     /// Background helper invoked after `IngestWorker` upserts.

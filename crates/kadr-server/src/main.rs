@@ -263,6 +263,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let meta_for_backfill = metadata_service.clone();
     let bus_for_backfill = event_bus.clone();
     let backfill_handle = tokio::spawn(async move {
+        // Shrink original-resolution artwork downloaded by earlier versions first: serving
+        // multi-megabyte posters made TV clients decode huge images on every screen.
+        let shrunk = meta_for_backfill.shrink_stored_artwork().await;
+        if shrunk > 0 {
+            info!(files = shrunk, "Downscaled oversized stored artwork");
+        }
         tokio::time::sleep(METADATA_BACKFILL_STARTUP_DELAY).await;
         let mut interval = tokio::time::interval(METADATA_BACKFILL_INTERVAL);
         loop {

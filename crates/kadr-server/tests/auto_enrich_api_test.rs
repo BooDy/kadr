@@ -1366,3 +1366,66 @@ async fn server_backfill_enriches_existing_public_items_without_client_requests(
     assert_eq!(again.updated, 0);
     assert_eq!(env.mock_state.total_upstream_hits(), 0);
 }
+
+fn big_jpeg(w: u32, h: u32) -> Vec<u8> {
+    let img = image::DynamicImage::ImageRgb8(image::ImageBuffer::from_pixel(
+        w,
+        h,
+        image::Rgb([30u8, 60, 90]),
+    ));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn shrink_stored_artwork_downscales_downloaded_posters_bumps_rev_and_skips_sidecars() {
+    let env = setup_auto_enrich_env().await;
+
+    // Inception's poster_path is a scanner thumbnail outside the artwork dir: never touched.
+    let inception = env
+        .media_repo
+        .get_by_id(env.movie_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let sidecar = std::path::PathBuf::from(inception.metadata.poster_path.clone().unwrap());
+    std::fs::write(&sidecar, big_jpeg(1600, 2400)).unwrap();
+
+    // Download Interstellar's poster, then simulate an original-resolution file from an
+    // older server version sitting in the artwork dir.
+    env.metadata_svc
+        .backfill_public_enrichment(&env.event_bus)
+        .await;
+    let before = env
+        .media_repo
+        .get_by_id(env.batch_movie_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let downloaded = std::path::PathBuf::from(before.metadata.poster_path.clone().unwrap());
+    assert!(downloaded.starts_with(env.data_dir.join("artwork")));
+    std::fs::write(&downloaded, big_jpeg(2000, 3000)).unwrap();
+    let rev_before = kadr_core::models::poster_rev_value(&before.metadata);
+
+    let rewritten = env.metadata_svc.shrink_stored_artwork().await;
+    assert_eq!(rewritten, 1);
+
+    assert_eq!(image::image_dimensions(&downloaded).unwrap(), (600, 900));
+    assert_eq!(image::image_dimensions(&sidecar).unwrap(), (1600, 2400));
+    let after = env
+        .media_repo
+        .get_by_id(env.batch_movie_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rev_after = kadr_core::models::poster_rev_value(&after.metadata);
+    assert!(rev_after.is_some());
+    assert_ne!(
+        rev_after, rev_before,
+        "poster_rev must change so clients refetch"
+    );
+
+    // Idempotent.
+    assert_eq!(env.metadata_svc.shrink_stored_artwork().await, 0);
+}

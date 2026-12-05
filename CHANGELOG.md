@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [v0.5.1] - 2026-12-04
 
 ### Added
-- **Legacy Subtitle Charset Normalization \& Live Sync Offset**: Pure-Rust subtitle charset decoding that normalizes legacy encodings across `.srt`/`.vtt`/`.ass`/`.ssa`/`.nfo` (with self-healing subtitle cache), `.ssa` support, and live subtitle sync offset controls in the Web player (popover controls and `G`/`H` hotkeys).
+- **Legacy Subtitle Charset Normalization & Live Sync Offset**: Pure-Rust subtitle charset decoding that normalizes legacy encodings across `.srt`/`.vtt`/`.ass`/`.ssa`/`.nfo` (with self-healing subtitle cache), `.ssa` support, and live subtitle sync offset controls in the Web player (popover controls and `G`/`H` hotkeys).
 
 ### Fixed
-- **Server-Side Metadata \& Poster Backfill**: Items scanned before zero-key enrichment existed no longer depend on clients requesting lookups. A background sweep (`MetadataService::backfill_public_enrichment`) runs 60s after startup and every 6 hours, enriching items in non-private, non-plugin libraries that still lack an overview or real poster, skipping complete and cooled-down items without upstream calls, and emitting at most one `library:updated` per changed library.
+- **Display-Sized Artwork (TV Responsiveness)**: Zero-key enrichment stored original-resolution upstream posters (often several MB and thousands of pixels tall), forcing TV clients to decode dozens of huge JPEGs per screen and making remote input extremely slow. Downloaded artwork is now downscaled on save (posters to fit 600×900, backdrops to 1920×1080, JPEG q85), and on startup the server shrinks previously downloaded artwork in its own artwork directory in place (never sidecar artwork in media folders), bumping `poster_rev` so clients drop cached full-size copies.
+- **Server-Side Metadata & Poster Backfill**: Items scanned before zero-key enrichment existed no longer depend on clients requesting lookups. A background sweep (`MetadataService::backfill_public_enrichment`) runs 60s after startup and every 6 hours, enriching items in non-private, non-plugin libraries that still lack an overview or real poster, skipping complete and cooled-down items without upstream calls, and emitting at most one `library:updated` per changed library.
 
 ## [v0.5.0] - 2026-12-03
 
