@@ -19,8 +19,8 @@ use crate::api::unlock_token::UnlockedLibraries;
 use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
 use crate::subtitles::{
-    OnlineSubtitleError, OnlineSubtitleService, SubtitleDeliveryService, SubtitleServiceError,
-    SubtitleSettingsResponse, SubtitleSettingsUpdate,
+    normalize_language_code, OnlineSubtitleError, OnlineSubtitleService, SubtitleDeliveryService,
+    SubtitleServiceError, SubtitleSettingsResponse, SubtitleSettingsUpdate,
 };
 
 /// Subtitle track representation returned to API consumers.
@@ -426,10 +426,15 @@ pub async fn download_subtitle(
             )
         })?;
 
+    let normalized_language = normalize_language_code(&body.language)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| body.language.trim().to_lowercase());
+
     let target_file_path =
         item_subtitles_dir.join(format!("{}.{}", payload.safe_file_stem, payload.extension));
     let normalized_text =
-        kadr_core::subtitles::decode_subtitle_bytes(&payload.bytes, Some(&body.language));
+        kadr_core::subtitles::decode_subtitle_bytes(&payload.bytes, Some(&normalized_language));
     tokio::fs::write(&target_file_path, normalized_text.as_bytes())
         .await
         .map_err(|e| {
@@ -454,7 +459,7 @@ pub async fn download_subtitle(
         id: 0,
         media_item_id: item_id,
         source: SubtitleSource::Downloaded,
-        language: body.language,
+        language: normalized_language,
         title: body.title,
         format: payload.format,
         file_path: Some(file_path_str),

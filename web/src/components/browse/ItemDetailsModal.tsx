@@ -22,7 +22,6 @@ import type {
   ItemDetailsPayload,
   OnlineSubtitleMatch,
   PlaylistAddTarget,
-  SubtitleProvider,
   SubtitleTrack,
   User,
 } from '../../types';
@@ -45,12 +44,7 @@ import {
   formatChannelLayout,
   formatLanguageCode,
 } from '../../player/compatibility';
-
-function formatSubtitleProviderLabel(provider?: SubtitleProvider): string | null {
-  if (provider === 'opensubtitles') return 'OpenSubtitles';
-  if (provider === 'subdl') return 'SubDL';
-  return null;
-}
+import { formatSubtitleProviderLabel } from '../player/PlayerControls';
 
 function formatAudioStreamBadge(track: AudioStreamInfo): string {
   const lang =
@@ -667,7 +661,7 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
       await api.downloadSubtitle(itemId, {
         file_id: match.id,
         language: match.language,
-        title: match.release_name,
+        title: match.release_name || undefined,
         is_forced: false,
       });
       // Refresh current subtitle tracks
@@ -1470,7 +1464,7 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                                     )}
                                     <span>•</span>
                                     <span>{match.download_count} downloads</span>
-                                    {match.rating !== undefined && (
+                                    {match.rating != null && (
                                       <>
                                         <span>•</span>
                                         <span className="text-highlight">★ {match.rating}</span>

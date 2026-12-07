@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
@@ -94,40 +95,40 @@ pub fn validate_subdl_path(raw: &str) -> Result<String, SubDLError> {
     Ok(rel)
 }
 
-fn to_subdl_language_code(norm_lang: &str) -> &'static str {
+fn to_subdl_language_code(norm_lang: &str) -> Cow<'static, str> {
     match norm_lang {
-        "en" => "EN",
-        "ar" => "AR",
-        "fr" => "FR",
-        "es" => "ES",
-        "de" => "DE",
-        "ja" => "JA",
-        "it" => "IT",
-        "ru" => "RU",
-        "tr" => "TR",
-        "ko" => "KO",
-        "hi" => "HI",
-        "nl" => "NL",
-        "pl" => "PL",
-        "sv" => "SV",
-        "da" => "DA",
-        "no" => "NO",
-        "fi" => "FI",
-        "cs" => "CS",
-        "el" => "EL",
-        "he" => "HE",
-        "fa" => "FA",
-        "id" => "ID",
-        "vi" => "VI",
-        "th" => "TH",
-        "ro" => "RO",
-        "hu" => "HU",
-        "uk" => "UK",
-        "pt-br" => "BR_PT",
-        "pt" => "PT",
-        "zh-tw" => "ZH_BG",
-        "zh" => "ZH",
-        _ => "EN",
+        "" | "en" => Cow::Borrowed("EN"),
+        "ar" => Cow::Borrowed("AR"),
+        "fr" => Cow::Borrowed("FR"),
+        "es" => Cow::Borrowed("ES"),
+        "de" => Cow::Borrowed("DE"),
+        "ja" => Cow::Borrowed("JA"),
+        "it" => Cow::Borrowed("IT"),
+        "ru" => Cow::Borrowed("RU"),
+        "tr" => Cow::Borrowed("TR"),
+        "ko" => Cow::Borrowed("KO"),
+        "hi" => Cow::Borrowed("HI"),
+        "nl" => Cow::Borrowed("NL"),
+        "pl" => Cow::Borrowed("PL"),
+        "sv" => Cow::Borrowed("SV"),
+        "da" => Cow::Borrowed("DA"),
+        "no" => Cow::Borrowed("NO"),
+        "fi" => Cow::Borrowed("FI"),
+        "cs" => Cow::Borrowed("CS"),
+        "el" => Cow::Borrowed("EL"),
+        "he" => Cow::Borrowed("HE"),
+        "fa" => Cow::Borrowed("FA"),
+        "id" => Cow::Borrowed("ID"),
+        "vi" => Cow::Borrowed("VI"),
+        "th" => Cow::Borrowed("TH"),
+        "ro" => Cow::Borrowed("RO"),
+        "hu" => Cow::Borrowed("HU"),
+        "uk" => Cow::Borrowed("UK"),
+        "pt-br" => Cow::Borrowed("BR_PT"),
+        "pt" => Cow::Borrowed("PT"),
+        "zh-tw" => Cow::Borrowed("ZH_BG"),
+        "zh" => Cow::Borrowed("ZH"),
+        _ => Cow::Owned(norm_lang.to_ascii_uppercase()),
     }
 }
 
@@ -296,13 +297,13 @@ impl SubDLClient {
         ));
 
         if !languages.is_empty() {
-            let mut codes = Vec::new();
+            let mut codes: Vec<String> = Vec::new();
             for lang in languages {
                 let norm = normalize_language_code(lang)
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| lang.trim().to_ascii_lowercase());
-                let code = to_subdl_language_code(&norm);
+                let code = to_subdl_language_code(&norm).into_owned();
                 if !codes.contains(&code) {
                     codes.push(code);
                 }
@@ -710,6 +711,18 @@ mod tests {
             .unwrap();
         assert_eq!(fname, "3197651-3213944.zip");
         assert_eq!(bytes, b"PK\x03\x04mock-zip-bytes");
+    }
+
+    #[test]
+    fn test_to_subdl_language_code_preserves_unlisted_codes_and_special_mappings() {
+        assert_eq!(to_subdl_language_code(""), "EN");
+        assert_eq!(to_subdl_language_code("en"), "EN");
+        assert_eq!(to_subdl_language_code("pt-br"), "BR_PT");
+        assert_eq!(to_subdl_language_code("zh-tw"), "ZH_BG");
+        assert_eq!(to_subdl_language_code("bg"), "BG");
+        assert_eq!(to_subdl_language_code("sr"), "SR");
+        assert_eq!(to_subdl_language_code("hr"), "HR");
+        assert_eq!(to_subdl_language_code("ms"), "MS");
     }
 
     #[tokio::test]

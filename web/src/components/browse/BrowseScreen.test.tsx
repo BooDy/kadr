@@ -117,7 +117,7 @@ describe('BrowseScreen & Declarative Widgets', () => {
         hearing_impaired: true,
         format: 'srt',
         download_count: 1420,
-        rating: 4.8,
+        rating: null,
       },
     ],
   };
@@ -289,6 +289,7 @@ describe('BrowseScreen & Declarative Widgets', () => {
       expect(screen.getByText('SubDL')).toBeInTheDocument();
       expect(screen.getByText('SDH')).toBeInTheDocument();
     });
+    expect(screen.queryByText(/★/)).toBeNull();
 
     // Download button
     const downloadBtn = screen.getByRole('button', { name: /download/i });

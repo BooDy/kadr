@@ -153,7 +153,18 @@ describe('SubtitleSettingsPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Configured (••••1111)')).toBeInTheDocument();
       expect(screen.getByText('Configured (••••2222)')).toBeInTheDocument();
+      expect(screen.getByText(/opensubtitles\.com\/consumers/i)).toBeInTheDocument();
+      expect(screen.getByText(/subdl\.com\/panel\/api/i)).toBeInTheDocument();
     });
+
+    // Make unsaved edits to preferred languages, SDH preference, and SubDL toggle before clearing OpenSubtitles key
+    const langInput = screen.getByLabelText(/Preferred Subtitle Languages/i) as HTMLInputElement;
+    fireEvent.change(langInput, { target: { value: 'en, ar, fr' } });
+    const preferBtn = screen.getByRole('button', { name: 'Prefer SDH' });
+    fireEvent.click(preferBtn);
+    const subdlToggle = screen.getByLabelText('Enable SubDL.com') as HTMLInputElement;
+    fireEvent.click(subdlToggle);
+    expect(subdlToggle.checked).toBe(false);
 
     const clearOsBtn = screen.getByRole('button', { name: 'Clear OpenSubtitles Key' });
     expect(clearOsBtn).not.toBeDisabled();
@@ -164,6 +175,11 @@ describe('SubtitleSettingsPanel', () => {
       expect(screen.queryByText('Configured (••••1111)')).not.toBeInTheDocument();
       expect(screen.getByText(/OpenSubtitles API key cleared/i)).toBeInTheDocument();
     });
+
+    // Unsaved edits in other form fields must remain intact after clearing a provider key
+    expect(langInput.value).toBe('en, ar, fr');
+    expect(preferBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(subdlToggle.checked).toBe(false);
 
     const clearSubdlBtn = screen.getByRole('button', { name: 'Clear SubDL Key' });
     expect(clearSubdlBtn).not.toBeDisabled();

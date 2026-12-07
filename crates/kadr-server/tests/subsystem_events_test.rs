@@ -333,7 +333,7 @@ async fn test_subtitle_download_emits_subtitle_downloaded_event() {
         } => {
             assert_eq!(item_id, ctx.media_item_id);
             assert_eq!(subtitle_id, created_sub_id);
-            assert_eq!(language, "ara");
+            assert_eq!(language, "ar");
             assert!(timestamp > 0);
         }
         other => panic!("expected SystemEvent::SubtitleDownloaded, got: {other:?}"),

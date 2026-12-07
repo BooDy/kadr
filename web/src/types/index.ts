@@ -383,10 +383,10 @@ export interface SubtitleSearchResult {
   provider?: SubtitleProvider;
   language: string;
   format: string;
-  release_name?: string;
+  release_name?: string | null;
   hearing_impaired?: boolean;
   download_count?: number;
-  rating?: number;
+  rating?: number | null;
 }
 
 export interface OnlineSubtitleMatch extends SubtitleSearchResult {

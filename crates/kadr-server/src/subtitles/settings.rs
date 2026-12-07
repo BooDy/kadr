@@ -40,10 +40,24 @@ impl HearingImpairedPreference {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct StoredProviderSettings {
     pub enabled: bool,
     pub api_key: String,
+}
+
+impl std::fmt::Debug for StoredProviderSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let masked_key = if self.api_key.trim().is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("StoredProviderSettings")
+            .field("enabled", &self.enabled)
+            .field("api_key", &masked_key)
+            .finish()
+    }
 }
 
 impl StoredProviderSettings {
@@ -111,7 +125,7 @@ pub struct SubtitleSettingsResponse {
     pub subdl: ProviderSettingsStatus,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct SubtitleSettingsUpdate {
     pub preferred_languages: Option<Vec<String>>,
     pub hearing_impaired: Option<HearingImpairedPreference>,
@@ -119,6 +133,31 @@ pub struct SubtitleSettingsUpdate {
     pub opensubtitles_api_key: Option<String>,
     pub subdl_enabled: Option<bool>,
     pub subdl_api_key: Option<String>,
+}
+
+impl std::fmt::Debug for SubtitleSettingsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact_opt = |opt: &Option<String>| -> Option<&'static str> {
+            opt.as_deref().map(|s| {
+                if s.trim().is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                }
+            })
+        };
+        f.debug_struct("SubtitleSettingsUpdate")
+            .field("preferred_languages", &self.preferred_languages)
+            .field("hearing_impaired", &self.hearing_impaired)
+            .field("opensubtitles_enabled", &self.opensubtitles_enabled)
+            .field(
+                "opensubtitles_api_key",
+                &redact_opt(&self.opensubtitles_api_key),
+            )
+            .field("subdl_enabled", &self.subdl_enabled)
+            .field("subdl_api_key", &redact_opt(&self.subdl_api_key))
+            .finish()
+    }
 }
 
 pub fn mask_api_key(key: &str) -> String {
@@ -239,12 +278,22 @@ pub async fn load_subtitle_settings(
     fallback_os_key: Option<&str>,
     fallback_subdl_key: Option<&str>,
 ) -> StoredSubtitleSettings {
-    let env_os = std::env::var(ENV_OPENSUBTITLES_API_KEY).ok();
-    let env_sd = std::env::var(ENV_SUBDL_API_KEY).ok();
+    let env_os = std::env::var(ENV_OPENSUBTITLES_API_KEY)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let env_sd = std::env::var(ENV_SUBDL_API_KEY)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     load_subtitle_settings_with_env(
         repo,
-        env_os.as_deref().or(fallback_os_key),
-        env_sd.as_deref().or(fallback_subdl_key),
+        fallback_os_key
+            .filter(|k| !k.trim().is_empty())
+            .or(env_os.as_deref()),
+        fallback_subdl_key
+            .filter(|k| !k.trim().is_empty())
+            .or(env_sd.as_deref()),
     )
     .await
 }
@@ -398,6 +447,27 @@ mod tests {
         assert!(parse_language_list(&["en; DROP TABLE"]).is_err());
         assert_eq!(mask_api_key("abcdefgh1234"), "••••1234");
         assert_eq!(mask_api_key("short"), "••••");
+
+        let provider_dbg = format!(
+            "{:?}",
+            StoredProviderSettings {
+                enabled: true,
+                api_key: "super-secret-provider-key".to_string(),
+            }
+        );
+        assert!(provider_dbg.contains("[REDACTED]"));
+        assert!(!provider_dbg.contains("super-secret-provider-key"));
+
+        let update_dbg = format!(
+            "{:?}",
+            SubtitleSettingsUpdate {
+                opensubtitles_api_key: Some("os-raw-secret".to_string()),
+                subdl_api_key: Some(String::new()),
+                ..Default::default()
+            }
+        );
+        assert!(update_dbg.contains("[REDACTED]"));
+        assert!(!update_dbg.contains("os-raw-secret"));
     }
 
     #[tokio::test]

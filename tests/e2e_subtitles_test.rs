@@ -1038,7 +1038,7 @@ async fn test_e2e_subdl_zip_arabic_cp1256_download_and_dual_provider_search() {
                 .body(Body::from(
                     serde_json::to_vec(&serde_json::json!({
                         "file_id": "sd:/subtitle/3197651-3213944.zip",
-                        "language": "ar",
+                        "language": "Arabic",
                         "title": "Arabic SubDL ZIP"
                     }))
                     .unwrap(),

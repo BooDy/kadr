@@ -12,7 +12,9 @@ use crate::subtitles::settings::{
     HearingImpairedPreference, StoredSubtitleSettings, SubtitleSettingsUpdate,
 };
 use crate::subtitles::subdl::{SubDLClient, SubDLError};
-use crate::subtitles::zip_extract::{extract_subtitle_payload, ZipExtractError};
+use crate::subtitles::zip_extract::{
+    extract_episode_marker, extract_subtitle_payload, ZipExtractError,
+};
 
 const MAX_RANKED_RESULTS: usize = 60;
 
@@ -343,31 +345,16 @@ impl OnlineSubtitleService {
                     )),
                 })?;
             (SubtitleProvider::Subdl, bytes, fname)
-        } else if let Some(os_id) = trimmed_id.strip_prefix("os:") {
-            if os_id.is_empty() || !os_id.chars().all(|c| c.is_ascii_digit()) {
+        } else if trimmed_id.starts_with("os:") || trimmed_id.chars().all(|c| c.is_ascii_digit()) {
+            let os_id = trimmed_id.strip_prefix("os:").unwrap_or(trimmed_id);
+            if os_id.is_empty()
+                || !os_id.chars().all(|c| c.is_ascii_digit())
+                || os_id.parse::<u64>().is_err()
+            {
                 return Err(OnlineSubtitleError::BadRequest(format!(
                     "Invalid OpenSubtitles file_id '{trimmed_id}'"
                 )));
             }
-            if !settings.opensubtitles.is_active() {
-                return Err(OnlineSubtitleError::BadRequest(
-                    "OpenSubtitles integration is not configured".to_string(),
-                ));
-            }
-            let (bytes, fname) = self
-                .opensubtitles
-                .download_with_key(Some(&settings.opensubtitles.api_key), trimmed_id)
-                .await
-                .map_err(|e| match e {
-                    OpenSubtitlesError::NotConfigured => OnlineSubtitleError::BadRequest(
-                        "OpenSubtitles integration is not configured".to_string(),
-                    ),
-                    other => OnlineSubtitleError::Upstream(format!(
-                        "Failed to download subtitle: {other}"
-                    )),
-                })?;
-            (SubtitleProvider::Opensubtitles, bytes, fname)
-        } else if trimmed_id.chars().all(|c| c.is_ascii_digit()) {
             if !settings.opensubtitles.is_active() {
                 return Err(OnlineSubtitleError::BadRequest(
                     "OpenSubtitles integration is not configured".to_string(),
@@ -582,57 +569,9 @@ fn detect_codec_from_str(raw: &str) -> Option<CodecTier> {
     }
 }
 
-fn extract_episode_marker(lower_name: &str) -> Option<(u32, u32)> {
-    let bytes = lower_name.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b's' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > i + 1 && j < bytes.len() && bytes[j] == b'e' {
-                let mut k = j + 1;
-                while k < bytes.len() && bytes[k].is_ascii_digit() {
-                    k += 1;
-                }
-                if k > j + 1 && (k == bytes.len() || !bytes[k].is_ascii_alphanumeric()) {
-                    if let (Ok(s), Ok(e)) = (
-                        lower_name[i + 1..j].parse::<u32>(),
-                        lower_name[j + 1..k].parse::<u32>(),
-                    ) {
-                        return Some((s, e));
-                    }
-                }
-            }
-        }
-        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > i && j - i <= 2 && j < bytes.len() && bytes[j] == b'x' {
-                let mut k = j + 1;
-                while k < bytes.len() && bytes[k].is_ascii_digit() {
-                    k += 1;
-                }
-                if k > j + 1
-                    && k - (j + 1) <= 3
-                    && (k == bytes.len() || !bytes[k].is_ascii_alphanumeric())
-                {
-                    if let (Ok(s), Ok(e)) = (
-                        lower_name[i..j].parse::<u32>(),
-                        lower_name[j + 1..k].parse::<u32>(),
-                    ) {
-                        return Some((s, e));
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
+const NON_RELEASE_GROUP_SUFFIXES: &[&str] = &[
+    "dl", "ray", "hd", "hdrip", "dd5", "dts", "atmos",
+];
 
 fn extract_trailing_release_group(file_name: &str) -> Option<String> {
     let stem = strip_known_extension(file_name);
@@ -644,6 +583,7 @@ fn extract_trailing_release_group(file_name: &str) -> Option<String> {
         .trim()
         .to_ascii_lowercase();
     if clean.len() >= 2
+        && !NON_RELEASE_GROUP_SUFFIXES.contains(&clean.as_str())
         && detect_resolution_in_tokens(std::slice::from_ref(&clean)).is_none()
         && detect_codec_from_str(&clean).is_none()
     {
@@ -970,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_download_stem() {
+    fn test_sanitize_download_stem_and_trailing_release_group() {
         assert_eq!(sanitize_download_stem("98765"), "98765");
         assert_eq!(sanitize_download_stem("os:98765"), "os_98765");
         assert_eq!(
@@ -980,6 +920,19 @@ mod tests {
         assert_eq!(
             sanitize_download_stem("sd:/subtitle/3197651/410101"),
             "sd_3197651_410101"
+        );
+
+        assert_eq!(
+            extract_trailing_release_group("Movie.2021.1080p.WEB-DL-NTb.mkv").as_deref(),
+            Some("ntb")
+        );
+        assert_eq!(
+            extract_trailing_release_group("Movie.2021.1080p.WEB-DL.mkv"),
+            None
+        );
+        assert_eq!(
+            extract_trailing_release_group("Movie.2021.1080p.Blu-Ray.mkv"),
+            None
         );
     }
 
@@ -1084,5 +1037,21 @@ mod tests {
         assert!(outcome.warnings[0].contains("429"));
         assert!(!outcome.warnings[0].contains("os-live-key-1234"));
         assert!(!outcome.warnings[0].contains("sd-live-key-5678"));
+
+        // Overflowing (> u64::MAX) or non-numeric OpenSubtitles file_id returns BadRequest before network
+        let overflow_err = service
+            .download_for_item(&item, &media_repo, "os:999999999999999999999999999")
+            .await
+            .unwrap_err();
+        assert!(matches!(overflow_err, OnlineSubtitleError::BadRequest(_)));
+
+        let bare_overflow_err = service
+            .download_for_item(&item, &media_repo, "999999999999999999999999999")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            bare_overflow_err,
+            OnlineSubtitleError::BadRequest(_)
+        ));
     }
 }

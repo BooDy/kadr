@@ -246,7 +246,7 @@ fn tokenize_stem(name: &str) -> Vec<String> {
         .collect()
 }
 
-fn extract_episode_marker(lower_name: &str) -> Option<(u32, u32)> {
+pub(crate) fn extract_episode_marker(lower_name: &str) -> Option<(u32, u32)> {
     let bytes = lower_name.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

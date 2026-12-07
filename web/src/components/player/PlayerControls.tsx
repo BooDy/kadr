@@ -171,6 +171,8 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
   const prevItemIdRef = useRef(itemId);
   const onAudioMenuToggleRef = useRef(onAudioMenuToggle);
   onAudioMenuToggleRef.current = onAudioMenuToggle;
+  const onSubtitlesMenuToggleRef = useRef(onSubtitlesMenuToggle);
+  onSubtitlesMenuToggleRef.current = onSubtitlesMenuToggle;
 
   const hasQueue = Boolean(queue && queue.length > 1 && currentIndex !== undefined);
   const hasAudioTracks = Boolean(audioTracks && audioTracks.length > 0);
@@ -189,13 +191,24 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
 
     if (itemChanged) {
       setHoverPreview(null);
+      setSearchResults([]);
+      setHasSearched(false);
+      setSearchWarnings([]);
+      setProvidersConfigured(true);
+      setSearchError(null);
+      setDownloadError(null);
+      setPopoverView('list');
+      if (isSubtitlesMenuOpen) {
+        setIsSubtitlesMenuOpen(false);
+        onSubtitlesMenuToggleRef.current?.(false);
+      }
     }
 
     if ((itemChanged || !hasAudioTracks) && isAudioMenuOpen) {
       setIsAudioMenuOpen(false);
       onAudioMenuToggleRef.current?.(false);
     }
-  }, [itemId, hasAudioTracks, isAudioMenuOpen]);
+  }, [itemId, hasAudioTracks, isAudioMenuOpen, isSubtitlesMenuOpen]);
 
   const closeAudioMenuAndRestoreFocus = useCallback(() => {
     setIsAudioMenuOpen(false);
@@ -1079,7 +1092,7 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                                           <span>{match.download_count} dl</span>
                                         </>
                                       )}
-                                      {match.rating !== undefined && (
+                                      {match.rating != null && (
                                         <>
                                           <span>•</span>
                                           <span className="text-highlight">★ {match.rating}</span>

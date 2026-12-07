@@ -723,4 +723,94 @@ describe('PlayerControls Component', () => {
     expect(screen.getByRole('button', { name: 'Delay subtitles 50ms' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Advance subtitles 50ms' })).not.toBeDisabled();
   });
+
+  it('omits empty rating badge when rating and release_name are null', async () => {
+    const onSearch = vi.fn().mockResolvedValue({
+      configured: true,
+      matches: [
+        {
+          id: 'os:null-meta',
+          provider: 'opensubtitles',
+          language: 'ar',
+          format: 'srt',
+          release_name: null,
+          hearing_impaired: false,
+          download_count: 15,
+          rating: null,
+        },
+      ],
+    });
+
+    render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search/i }));
+
+    expect(await screen.findByText('ar Subtitle')).toBeInTheDocument();
+    expect(screen.getByText('OpenSubtitles')).toBeInTheDocument();
+    expect(screen.queryByText(/★/)).not.toBeInTheDocument();
+  });
+
+  it('resets online subtitle search state and closes open subtitles menu when itemId changes across queue transitions', async () => {
+    const onSearch = vi.fn().mockResolvedValue({
+      configured: true,
+      warnings: ['OpenSubtitles search failed: 429'],
+      matches: [
+        {
+          id: 'sd:/subtitle/111.zip',
+          provider: 'subdl',
+          language: 'en',
+          format: 'srt',
+          release_name: 'Episode.1.1080p.WEB-DL',
+          hearing_impaired: false,
+          download_count: 42,
+          rating: 4.5,
+        },
+      ],
+    });
+    const onSubtitlesMenuToggle = vi.fn();
+
+    const { rerender } = render(
+      <PlayerControls
+        {...defaultProps}
+        itemId={1}
+        subtitles={[]}
+        onSearchSubtitles={onSearch}
+        onSubtitlesMenuToggle={onSubtitlesMenuToggle}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    expect(onSubtitlesMenuToggle).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search/i }));
+
+    expect(await screen.findByText('Episode.1.1080p.WEB-DL')).toBeInTheDocument();
+    expect(screen.getByText(/OpenSubtitles search failed: 429/i)).toBeInTheDocument();
+    expect(screen.getByText('★ 4.5')).toBeInTheDocument();
+    onSubtitlesMenuToggle.mockClear();
+
+    // Advance queue to itemId=2 while PlayerControls stays mounted
+    rerender(
+      <PlayerControls
+        {...defaultProps}
+        itemId={2}
+        subtitles={[]}
+        onSearchSubtitles={onSearch}
+        onSubtitlesMenuToggle={onSubtitlesMenuToggle}
+      />
+    );
+
+    expect(onSubtitlesMenuToggle).toHaveBeenCalledWith(false);
+    expect(screen.queryByText('Episode.1.1080p.WEB-DL')).not.toBeInTheDocument();
+
+    // Reopen subtitles menu on item 2: back in clean unsearched list view with zero stale matches or warnings
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    expect(screen.getByRole('button', { name: /Search Subtitles Online/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+    expect(screen.queryByText('Episode.1.1080p.WEB-DL')).not.toBeInTheDocument();
+    expect(screen.queryByText(/OpenSubtitles search failed: 429/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No subtitles found/i)).not.toBeInTheDocument();
+  });
 });

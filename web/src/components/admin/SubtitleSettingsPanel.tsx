@@ -152,7 +152,7 @@ export const SubtitleSettingsPanel: React.FC<SubtitleSettingsPanelProps> = ({
     setBanner(null);
     try {
       const updated = await api.updateSubtitleSettings({ opensubtitles_api_key: '' });
-      applySettings(updated);
+      setSettings(updated);
       setOpensubtitlesApiKeyInput('');
       onSettingsChange?.(updated);
       setBanner({ type: 'success', text: 'OpenSubtitles API key cleared.' });
@@ -168,7 +168,7 @@ export const SubtitleSettingsPanel: React.FC<SubtitleSettingsPanelProps> = ({
     setBanner(null);
     try {
       const updated = await api.updateSubtitleSettings({ subdl_api_key: '' });
-      applySettings(updated);
+      setSettings(updated);
       setSubdlApiKeyInput('');
       onSettingsChange?.(updated);
       setBanner({ type: 'success', text: 'SubDL API key cleared.' });
@@ -375,6 +375,9 @@ export const SubtitleSettingsPanel: React.FC<SubtitleSettingsPanelProps> = ({
               }
               className="w-full bg-canvas border border-border-subtle rounded-xl px-3.5 py-2.5 text-sm text-text-main font-mono placeholder:text-muted focus:outline-none focus:border-accent focus-visible:ring-3 focus-visible:ring-highlight"
             />
+            <p className="text-xs text-muted">
+              Create a free API consumer key at opensubtitles.com/consumers.
+            </p>
           </div>
         </div>
 
@@ -442,6 +445,9 @@ export const SubtitleSettingsPanel: React.FC<SubtitleSettingsPanelProps> = ({
               }
               className="w-full bg-canvas border border-border-subtle rounded-xl px-3.5 py-2.5 text-sm text-text-main font-mono placeholder:text-muted focus:outline-none focus:border-accent focus-visible:ring-3 focus-visible:ring-highlight"
             />
+            <p className="text-xs text-muted">
+              Find your free API key at subdl.com/panel/api.
+            </p>
           </div>
         </div>
 
