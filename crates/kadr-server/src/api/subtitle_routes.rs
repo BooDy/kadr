@@ -6,7 +6,9 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use kadr_core::events::SystemEvent;
-use kadr_core::subtitles::{OnlineSubtitleMatch, SubtitleFormat, SubtitleSource, SubtitleTrack};
+use kadr_core::subtitles::{
+    OnlineSubtitleMatch, SubtitleFormat, SubtitleProvider, SubtitleSource, SubtitleTrack,
+};
 use kadr_storage::repos::{LibraryRepository, MediaItemRepository};
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +16,12 @@ use crate::api::access_guard::{
     verify_library_id_access, verify_optional_user_asset_library_access,
 };
 use crate::api::unlock_token::UnlockedLibraries;
-use crate::auth::jwt::AuthUser;
+use crate::auth::jwt::{AuthUser, RequireAdmin};
 use crate::events::EventBus;
-use crate::subtitles::{OpenSubtitlesClient, SubtitleDeliveryService, SubtitleServiceError};
+use crate::subtitles::{
+    OnlineSubtitleError, OnlineSubtitleService, SubtitleDeliveryService, SubtitleServiceError,
+    SubtitleSettingsResponse, SubtitleSettingsUpdate,
+};
 
 /// Subtitle track representation returned to API consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +67,13 @@ pub struct SubtitleSearchQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnlineSubtitleSearchResponse {
     pub configured: bool,
+    #[serde(default)]
+    pub preferred_languages: Vec<String>,
+    #[serde(default)]
+    pub providers: Vec<SubtitleProvider>,
     pub matches: Vec<OnlineSubtitleMatch>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Request body for downloading an online subtitle track.
@@ -244,8 +255,35 @@ pub async fn stream_webvtt(
     Ok(response)
 }
 
+/// `GET /api/v1/admin/settings/subtitles`
+pub async fn get_subtitle_settings(
+    _admin: RequireAdmin,
+    Extension(online_subtitles): Extension<Arc<OnlineSubtitleService>>,
+) -> Json<SubtitleSettingsResponse> {
+    let settings = online_subtitles.load_settings().await;
+    Json(settings.to_response())
+}
+
+/// `PUT /api/v1/admin/settings/subtitles`
+pub async fn put_subtitle_settings(
+    _admin: RequireAdmin,
+    Extension(online_subtitles): Extension<Arc<OnlineSubtitleService>>,
+    Json(update): Json<SubtitleSettingsUpdate>,
+) -> Result<Json<SubtitleSettingsResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let updated = online_subtitles.update_settings(update).await.map_err(|msg| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "INVALID_SETTINGS",
+                "message": msg,
+            })),
+        )
+    })?;
+    Ok(Json(updated.to_response()))
+}
+
 /// Handler for `GET /api/v1/subtitles/{item_id}/search`.
-/// Searches OpenSubtitles for subtitle matches for the specified media item.
+/// Searches configured online subtitle providers for matches for the specified media item.
 pub async fn search_online_subtitles(
     auth_user: AuthUser,
     unlocked: UnlockedLibraries,
@@ -253,7 +291,7 @@ pub async fn search_online_subtitles(
     Query(query): Query<SubtitleSearchQuery>,
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
-    Extension(opensubtitles_client): Extension<Arc<OpenSubtitlesClient>>,
+    Extension(online_subtitles): Extension<Arc<OnlineSubtitleService>>,
 ) -> Result<Json<OnlineSubtitleSearchResponse>, (StatusCode, Json<serde_json::Value>)> {
     // 1. Verify media item exists
     let item = media_repo.find_by_id(item_id).await.map_err(|e| {
@@ -284,40 +322,30 @@ pub async fn search_online_subtitles(
     )
     .await?;
 
-    // 3. Check if OpenSubtitles client is configured
-    if !opensubtitles_client.is_configured() {
-        return Ok(Json(OnlineSubtitleSearchResponse {
-            configured: false,
-            matches: Vec::new(),
-        }));
-    }
-
-    // 4. Parse language filter
-    let languages: Vec<String> = query
-        .languages
-        .as_deref()
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    // 5. Perform search
-    let year = item.release_year.map(|y| y as u32);
-    let matches = opensubtitles_client
-        .search(&item.title, year, &languages)
+    // 3. Perform multi-provider search
+    let outcome = online_subtitles
+        .search_for_item(&item, &media_repo, query.languages.as_deref())
         .await
-        .map_err(|e| {
-            tracing::error!("OpenSubtitles search failed for item {item_id}: {e}");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("OpenSubtitles search failed: {e}") })),
-            )
+        .map_err(|err| match err {
+            OnlineSubtitleError::BadRequest(msg) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            ),
+            OnlineSubtitleError::Upstream(msg) => {
+                tracing::error!("Online subtitle search failed for item {item_id}: {msg}");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "error": msg })),
+                )
+            }
         })?;
 
     Ok(Json(OnlineSubtitleSearchResponse {
-        configured: true,
-        matches,
+        configured: outcome.configured,
+        preferred_languages: outcome.preferred_languages,
+        providers: outcome.providers,
+        matches: outcome.matches,
+        warnings: outcome.warnings,
     }))
 }
 
@@ -331,7 +359,7 @@ pub async fn download_subtitle(
     Extension(media_repo): Extension<MediaItemRepository>,
     Extension(lib_repo): Extension<LibraryRepository>,
     Extension(subtitle_service): Extension<Arc<SubtitleDeliveryService>>,
-    Extension(opensubtitles_client): Extension<Arc<OpenSubtitlesClient>>,
+    Extension(online_subtitles): Extension<Arc<OnlineSubtitleService>>,
     event_bus: Option<Extension<Arc<EventBus>>>,
     Json(body): Json<DownloadSubtitleRequest>,
 ) -> Result<(StatusCode, Json<SubtitleTrackResponse>), (StatusCode, Json<serde_json::Value>)> {
@@ -361,30 +389,25 @@ pub async fn download_subtitle(
     )
     .await?;
 
-    // 3. Check if OpenSubtitles client is configured
-    if !opensubtitles_client.is_configured() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "OpenSubtitles integration is not configured" })),
-        ));
-    }
-
-    // 4. Download subtitle file from OpenSubtitles
-    let (bytes, _file_name) = opensubtitles_client
-        .download(&body.file_id)
+    // 3. Download and unpack subtitle payload from the matched provider
+    let payload = online_subtitles
+        .download_for_item(&item, &media_repo, &body.file_id)
         .await
-        .map_err(|e| {
-            tracing::error!(
-                "Failed to download subtitle {} from OpenSubtitles: {e}",
-                body.file_id
-            );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("Failed to download subtitle: {e}") })),
-            )
+        .map_err(|err| match err {
+            OnlineSubtitleError::BadRequest(msg) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            ),
+            OnlineSubtitleError::Upstream(msg) => {
+                tracing::error!("Failed to download subtitle {}: {msg}", body.file_id);
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "error": msg })),
+                )
+            }
         })?;
 
-    // 5. Save to target path: <data_dir>/subtitles/{item_id}/{file_id}.srt
+    // 4. Save normalized UTF-8 bytes to <data_dir>/subtitles/{item_id}/{safe_file_stem}.{extension}
     let item_subtitles_dir = subtitle_service
         .data_dir()
         .join("subtitles")
@@ -403,9 +426,11 @@ pub async fn download_subtitle(
             )
         })?;
 
-    let target_file_path = item_subtitles_dir.join(format!("{}.srt", body.file_id));
-    let normalized_srt = kadr_core::subtitles::decode_subtitle_bytes(&bytes, Some(&body.language));
-    tokio::fs::write(&target_file_path, normalized_srt.as_bytes())
+    let target_file_path =
+        item_subtitles_dir.join(format!("{}.{}", payload.safe_file_stem, payload.extension));
+    let normalized_text =
+        kadr_core::subtitles::decode_subtitle_bytes(&payload.bytes, Some(&body.language));
+    tokio::fs::write(&target_file_path, normalized_text.as_bytes())
         .await
         .map_err(|e| {
             tracing::error!(
@@ -424,14 +449,14 @@ pub async fn download_subtitle(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    // 6. Insert subtitle record into database
+    // 5. Insert subtitle record into database
     let track = SubtitleTrack {
         id: 0,
         media_item_id: item_id,
         source: SubtitleSource::Downloaded,
         language: body.language,
         title: body.title,
-        format: SubtitleFormat::Srt,
+        format: payload.format,
         file_path: Some(file_path_str),
         stream_index: None,
         is_default: false,

@@ -343,7 +343,31 @@ impl OnlineSubtitleService {
                     )),
                 })?;
             (SubtitleProvider::Subdl, bytes, fname)
-        } else if trimmed_id.starts_with("os:") || trimmed_id.chars().all(|c| c.is_ascii_digit()) {
+        } else if let Some(os_id) = trimmed_id.strip_prefix("os:") {
+            if os_id.is_empty() || !os_id.chars().all(|c| c.is_ascii_digit()) {
+                return Err(OnlineSubtitleError::BadRequest(format!(
+                    "Invalid OpenSubtitles file_id '{trimmed_id}'"
+                )));
+            }
+            if !settings.opensubtitles.is_active() {
+                return Err(OnlineSubtitleError::BadRequest(
+                    "OpenSubtitles integration is not configured".to_string(),
+                ));
+            }
+            let (bytes, fname) = self
+                .opensubtitles
+                .download_with_key(Some(&settings.opensubtitles.api_key), trimmed_id)
+                .await
+                .map_err(|e| match e {
+                    OpenSubtitlesError::NotConfigured => OnlineSubtitleError::BadRequest(
+                        "OpenSubtitles integration is not configured".to_string(),
+                    ),
+                    other => OnlineSubtitleError::Upstream(format!(
+                        "Failed to download subtitle: {other}"
+                    )),
+                })?;
+            (SubtitleProvider::Opensubtitles, bytes, fname)
+        } else if trimmed_id.chars().all(|c| c.is_ascii_digit()) {
             if !settings.opensubtitles.is_active() {
                 return Err(OnlineSubtitleError::BadRequest(
                     "OpenSubtitles integration is not configured".to_string(),

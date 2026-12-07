@@ -111,6 +111,12 @@ pub fn create_router_with_ingest(
     let playlist_repo = PlaylistRepository::new(media_repo.pool().clone());
     let search_repo = SearchRepository::new(media_repo.pool().clone());
     let settings_repo = SettingsRepository::new(media_repo.pool().clone());
+    let subdl_client = Arc::new(crate::subtitles::SubDLClient::new(None, None, None));
+    let default_online_subtitles = Arc::new(crate::subtitles::OnlineSubtitleService::new(
+        settings_repo.clone(),
+        opensubtitles_client.clone(),
+        subdl_client,
+    ));
     let metadata_service = Arc::new(crate::metadata::MetadataService::new(
         media_repo.clone(),
         config.clone(),
@@ -254,6 +260,10 @@ pub fn create_router_with_ingest(
             "/api/v1/subtitles/{subtitle_id}",
             delete(subtitle_routes::delete_subtitle),
         )
+        .route(
+            "/api/v1/admin/settings/subtitles",
+            get(subtitle_routes::get_subtitle_settings).put(subtitle_routes::put_subtitle_settings),
+        )
         // Real-time Event Streaming & System Telemetry routes
         .route("/api/v1/events", get(events_routes::stream_events))
         .route(
@@ -338,6 +348,7 @@ pub fn create_router_with_ingest(
                 let default_audio_probe = audio_probe_service.clone();
                 let default_playback_errors = playback_error_service.clone();
                 let default_auth_tracker = auth_tracker.clone();
+                let default_online_subtitles = default_online_subtitles.clone();
                 async move {
                     if req
                         .extensions()
@@ -387,6 +398,13 @@ pub fn create_router_with_ingest(
                         .is_none()
                     {
                         req.extensions_mut().insert(default_auth_tracker);
+                    }
+                    if req
+                        .extensions()
+                        .get::<Arc<crate::subtitles::OnlineSubtitleService>>()
+                        .is_none()
+                    {
+                        req.extensions_mut().insert(default_online_subtitles);
                     }
                     next.run(req).await
                 }
