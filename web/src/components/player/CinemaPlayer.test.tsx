@@ -1119,4 +1119,63 @@ describe('CinemaPlayer Component', () => {
     expect(cue20.startTime).toBe(20);
     expect(cue20.endTime).toBe(24);
   });
+
+  it('forwards full OnlineSubtitleSearchResponse (configured: false, preferred_languages, provider & SDH badges) to PlayerControls', async () => {
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+    const searchSpy = vi
+      .spyOn(api, 'searchSubtitles')
+      .mockResolvedValueOnce({
+        configured: false,
+        preferred_languages: ['en', 'ar'],
+        matches: [],
+      })
+      .mockResolvedValueOnce({
+        configured: true,
+        preferred_languages: ['en', 'ar'],
+        providers: ['opensubtitles', 'subdl'],
+        matches: [
+          {
+            id: 'sd:/subtitle/99.zip',
+            provider: 'subdl',
+            language: 'ar',
+            format: 'srt',
+            release_name: 'Blade.Runner.2049.Arabic.SDH',
+            hearing_impaired: true,
+            download_count: 120,
+          },
+        ],
+      });
+
+    render(<CinemaPlayer itemId={mockItemId} onClose={mockOnClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Blade Runner 2049')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Subtitles$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+
+    // Blank search delegates undefined to api.searchSubtitles and shows configured: false guidance
+    fireEvent.click(screen.getByRole('button', { name: /^Search$/i }));
+
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenNthCalledWith(1, mockItemId, undefined);
+      expect(
+        screen.getByText(
+          /No online subtitle providers are configured\. Add an OpenSubtitles or SubDL API key in Admin → Subtitles\./i
+        )
+      ).toBeInTheDocument();
+      expect(screen.getByDisplayValue('en, ar')).toBeInTheDocument();
+    });
+
+    // Search again after providers configured -> renders SubDL + SDH badges
+    fireEvent.click(screen.getByRole('button', { name: /^Search$/i }));
+
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenNthCalledWith(2, mockItemId, 'en, ar');
+      expect(screen.getByText('Blade.Runner.2049.Arabic.SDH')).toBeInTheDocument();
+      expect(screen.getByText('SubDL')).toBeInTheDocument();
+      expect(screen.getByText('SDH')).toBeInTheDocument();
+    });
+  });
 });

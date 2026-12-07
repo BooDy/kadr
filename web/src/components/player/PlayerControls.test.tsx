@@ -52,19 +52,47 @@ describe('PlayerControls Component', () => {
     },
   ];
 
-  it('renders search online button when no subtitles and switches to search view', async () => {
-    const onSearch = vi.fn().mockResolvedValue([
-      { id: 'sub-1', language: 'en', format: 'srt', release_name: 'Interstellar.1080p' },
-    ]);
+  it('renders search online button when no subtitles and switches to search view with blank server-default delegation', async () => {
+    const onSearch = vi.fn().mockResolvedValue({
+      configured: true,
+      preferred_languages: ['en', 'ar'],
+      providers: ['opensubtitles', 'subdl'],
+      matches: [
+        {
+          id: 'sub-1',
+          provider: 'opensubtitles',
+          language: 'en',
+          format: 'srt',
+          release_name: 'Interstellar.1080p',
+          hearing_impaired: true,
+          download_count: 100,
+        },
+        {
+          id: 'sd:/subtitle/2.zip',
+          provider: 'subdl',
+          language: 'ar',
+          format: 'srt',
+          release_name: 'Interstellar.Arabic',
+          hearing_impaired: false,
+          download_count: 45,
+        },
+      ],
+    });
     render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    expect(screen.getByRole('button', { name: /Search OpenSubtitles Online/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Search Subtitles Online/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
-    expect(screen.getByPlaceholderText(/Language/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+    const langInput = screen.getByPlaceholderText(/Languages/i) as HTMLInputElement;
+    expect(langInput.value).toBe('');
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
-    expect(onSearch).toHaveBeenCalledWith('en');
+    expect(onSearch).toHaveBeenCalledWith('');
     expect(await screen.findByText(/Interstellar.1080p/i)).toBeInTheDocument();
+    expect(screen.getByText(/Interstellar.Arabic/i)).toBeInTheDocument();
+    expect(screen.getByText('OpenSubtitles')).toBeInTheDocument();
+    expect(screen.getByText('SubDL')).toBeInTheDocument();
+    expect(screen.getByText('SDH')).toBeInTheDocument();
+    expect(langInput.value).toBe('en, ar');
   });
 
   it('allows entering a custom language filter and searching', async () => {
@@ -73,9 +101,9 @@ describe('PlayerControls Component', () => {
     ]);
     render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
 
-    const input = screen.getByPlaceholderText(/Language/i);
+    const input = screen.getByPlaceholderText(/Languages/i);
     fireEvent.change(input, { target: { value: 'fr' } });
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
@@ -83,18 +111,37 @@ describe('PlayerControls Component', () => {
     expect(await screen.findByText(/Interstellar.French/i)).toBeInTheDocument();
   });
 
-  it('falls back to "en" when search input is empty or whitespace', async () => {
+  it('delegates empty string when search input is empty or whitespace so server uses preferred_languages', async () => {
     const onSearch = vi.fn().mockResolvedValue([]);
     render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
 
-    const input = screen.getByPlaceholderText(/Language/i);
+    const input = screen.getByPlaceholderText(/Languages/i);
     fireEvent.change(input, { target: { value: '   ' } });
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
-    expect(onSearch).toHaveBeenCalledWith('en');
+    expect(onSearch).toHaveBeenCalledWith('');
     expect(await screen.findByText(/No subtitles found for this language/i)).toBeInTheDocument();
+  });
+
+  it('displays admin guidance notice when online subtitle providers are unconfigured (configured: false)', async () => {
+    const onSearch = vi.fn().mockResolvedValue({
+      configured: false,
+      preferred_languages: ['en'],
+      matches: [],
+    });
+    render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search/i }));
+
+    expect(
+      await screen.findByText(
+        /No online subtitle providers are configured\. Add an OpenSubtitles or SubDL API key in Admin → Subtitles\./i
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No subtitles found for this language/i)).not.toBeInTheDocument();
   });
 
   it('clicking download on a match calls onDownloadSubtitle and shows loading state', async () => {
@@ -122,7 +169,7 @@ describe('PlayerControls Component', () => {
       />
     );
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
     await screen.findByText(/Interstellar.1080p/i);
@@ -160,7 +207,7 @@ describe('PlayerControls Component', () => {
     expect(searchBtn).toBeInTheDocument();
 
     fireEvent.click(searchBtn);
-    expect(screen.getByPlaceholderText(/Language/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Languages/i)).toBeInTheDocument();
   });
 
   it('navigates back to track list when clicking back button in search view', () => {
@@ -168,7 +215,7 @@ describe('PlayerControls Component', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
     fireEvent.click(screen.getByRole('button', { name: /\+ Search & Download Online/i }));
 
-    expect(screen.getByPlaceholderText(/Language/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Languages/i)).toBeInTheDocument();
     const backBtn = screen.getByRole('button', { name: /Back to Subtitles/i });
     fireEvent.click(backBtn);
 
@@ -190,7 +237,7 @@ describe('PlayerControls Component', () => {
     const onSearch = vi.fn().mockRejectedValue(new Error('OpenSubtitles unconfigured'));
     render(<PlayerControls {...defaultProps} subtitles={[]} onSearchSubtitles={onSearch} />);
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
     expect(await screen.findByText(/Failed to search online subtitles/i)).toBeInTheDocument();
@@ -215,7 +262,7 @@ describe('PlayerControls Component', () => {
       />
     );
     fireEvent.click(screen.getByRole('button', { name: 'Subtitles' }));
-    fireEvent.click(screen.getByRole('button', { name: /Search OpenSubtitles Online/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Search Subtitles Online/i }));
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
 
     await screen.findByText(/Failed.Release/i);

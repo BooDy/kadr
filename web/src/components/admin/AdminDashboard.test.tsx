@@ -57,6 +57,20 @@ describe('AdminDashboard Component', () => {
       api_key_configured: false,
       api_key_hint: null,
     });
+    vi.spyOn(api, 'getSubtitleSettings').mockResolvedValue({
+      preferred_languages: ['en'],
+      hearing_impaired: 'include',
+      opensubtitles: {
+        enabled: false,
+        api_key_configured: false,
+        api_key_hint: null,
+      },
+      subdl: {
+        enabled: false,
+        api_key_configured: false,
+        api_key_hint: null,
+      },
+    });
     vi.spyOn(api, 'browseFilesystem').mockImplementation(
       () =>
         new Promise((resolve) =>
@@ -846,6 +860,41 @@ describe('AdminDashboard Component', () => {
       expect(updateUserSpy).toHaveBeenCalledWith('u2', { username: 'KidsUpdated' });
       expect(screen.getByRole('heading', { name: 'KidsUpdated' })).toBeInTheDocument();
       expect(screen.getByText('1 Library')).toBeInTheDocument();
+    });
+  });
+
+  it('shows the Subtitles tab right after Metadata & TMDb and renders SubtitleSettingsPanel', async () => {
+    vi.spyOn(api, 'getSubtitleSettings').mockResolvedValue({
+      preferred_languages: ['en', 'ar'],
+      hearing_impaired: 'prefer',
+      opensubtitles: {
+        enabled: true,
+        api_key_configured: true,
+        api_key_hint: '••••9012',
+      },
+      subdl: {
+        enabled: false,
+        api_key_configured: false,
+        api_key_hint: null,
+      },
+    });
+
+    render(<AdminDashboard />);
+    await waitFor(() => expect(screen.getByText('Featured Movies')).toBeInTheDocument());
+
+    const metadataTab = screen.getByRole('button', { name: /Metadata & TMDb/i });
+    const subtitlesTab = screen.getByRole('button', { name: /^Subtitles$/i });
+    expect(metadataTab.nextElementSibling).toBe(subtitlesTab);
+
+    fireEvent.click(subtitlesTab);
+
+    await waitFor(() => {
+      expect(api.getSubtitleSettings).toHaveBeenCalled();
+      expect(
+        screen.getByRole('heading', { name: /Online Subtitle Providers & Defaults/i })
+      ).toBeInTheDocument();
+      expect(screen.getByDisplayValue('en, ar')).toBeInTheDocument();
+      expect(screen.getByText('Configured (••••9012)')).toBeInTheDocument();
     });
   });
 });

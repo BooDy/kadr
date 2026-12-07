@@ -4,6 +4,7 @@ import type {
   AudioStreamInfo,
   SubtitleTrack,
   SubtitleSearchResult,
+  OnlineSubtitleSearchResponse,
   ItemDetailsPayload,
   PlaylistItemView,
 } from '../../types';
@@ -189,9 +190,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   }, [isAudioMenuOpen, isSubtitlesMenuOpen, isQueueMenuOpen, showControls]);
 
   const handleSearchSubtitles = useCallback(
-    async (language: string): Promise<SubtitleSearchResult[]> => {
-      const res = await api.searchSubtitles(itemId, language.trim() || undefined);
-      return res.matches || [];
+    async (language: string): Promise<OnlineSubtitleSearchResponse> => {
+      return api.searchSubtitles(itemId, language.trim() || undefined);
     },
     [itemId]
   );

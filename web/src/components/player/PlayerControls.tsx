@@ -24,6 +24,8 @@ import type {
   AudioStreamInfo,
   SubtitleTrack,
   SubtitleSearchResult,
+  SubtitleProvider,
+  OnlineSubtitleSearchResponse,
   PlaylistItemView,
 } from '../../types';
 import {
@@ -75,12 +77,20 @@ export interface PlayerControlsProps {
   onToggleFullscreen: () => void;
   onSelectSubtitle: (subtitleId: number | null) => void;
   onClose: () => void;
-  onSearchSubtitles?: (language: string) => Promise<SubtitleSearchResult[]>;
+  onSearchSubtitles?: (
+    language: string
+  ) => Promise<SubtitleSearchResult[] | OnlineSubtitleSearchResponse>;
   onDownloadSubtitle?: (result: SubtitleSearchResult) => Promise<void>;
   recentlyDownloadedId?: number | null;
   onSubtitlesMenuToggle?: (isOpen: boolean) => void;
   subtitleOffsetSeconds?: number;
   onSubtitleOffsetChange?: (offsetSeconds: number) => void;
+}
+
+export function formatSubtitleProviderLabel(provider?: SubtitleProvider): string | null {
+  if (provider === 'opensubtitles') return 'OpenSubtitles';
+  if (provider === 'subdl') return 'SubDL';
+  return null;
 }
 
 export function formatPlaybackTime(seconds: number): string {
@@ -146,8 +156,10 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
   } | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<number, boolean>>({});
   const [popoverView, setPopoverView] = useState<'list' | 'search'>('list');
-  const [searchLang, setSearchLang] = useState('en');
+  const [searchLang, setSearchLang] = useState('');
   const [searchResults, setSearchResults] = useState<SubtitleSearchResult[]>([]);
+  const [providersConfigured, setProvidersConfigured] = useState(true);
+  const [searchWarnings, setSearchWarnings] = useState<string[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -308,9 +320,20 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
     setSearchError(null);
     setDownloadError(null);
     try {
-      const lang = searchLang.trim() || 'en';
-      const results = await onSearchSubtitles(lang);
-      setSearchResults(results || []);
+      const trimmedLang = searchLang.trim();
+      const res = await onSearchSubtitles(trimmedLang);
+      if (Array.isArray(res)) {
+        setProvidersConfigured(true);
+        setSearchResults(res);
+        setSearchWarnings([]);
+      } else {
+        setProvidersConfigured(res?.configured ?? true);
+        setSearchResults(res?.matches || []);
+        setSearchWarnings(res?.warnings || []);
+        if (!trimmedLang && res?.preferred_languages?.length) {
+          setSearchLang(res.preferred_languages.join(', '));
+        }
+      }
       setHasSearched(true);
     } catch {
       setSearchError('Failed to search online subtitles.');
@@ -932,7 +955,7 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                             className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-cta hover:bg-cta-hover text-white text-xs font-semibold shadow-md transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
                           >
                             <Search className="w-3.5 h-3.5" />
-                            <span>Search OpenSubtitles Online</span>
+                            <span>Search Subtitles Online</span>
                           </button>
                         </div>
                       )}
@@ -975,7 +998,7 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                       <form onSubmit={handleSearch} className="flex items-center gap-2 mb-2.5">
                         <input
                           type="text"
-                          placeholder="Language (e.g. en, fr, es, ar)..."
+                          placeholder="Languages (e.g. en, ar — blank uses server default)..."
                           value={searchLang}
                           onChange={(e) => setSearchLang(e.target.value)}
                           className="flex-1 px-3 py-1.5 rounded-xl bg-canvas/60 border border-border-subtle text-text-main placeholder-muted text-xs focus:outline-none focus:border-accent focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight"
@@ -1010,6 +1033,13 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                           {downloadError}
                         </div>
                       )}
+                      {searchWarnings.length > 0 && (
+                        <div className="p-2.5 mb-2 rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-300 text-[11px] space-y-0.5">
+                          {searchWarnings.map((w, idx) => (
+                            <div key={idx}>{w}</div>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Search Results */}
                       {searchResults.length > 0 && (
@@ -1018,62 +1048,82 @@ export const PlayerControls: FC<PlayerControlsProps> = ({
                             Found {searchResults.length} online match{searchResults.length === 1 ? '' : 'es'}:
                           </div>
                           <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                            {searchResults.map((match) => (
-                              <div
-                                key={match.id}
-                                className="flex items-center justify-between p-2.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors gap-2"
-                              >
-                                <div className="space-y-0.5 flex-1 min-w-0 pr-1">
-                                  <div className="text-xs font-semibold text-text-main font-mono truncate">
-                                    {match.release_name || `${match.language} Subtitle`}
-                                  </div>
-                                  <div className="flex items-center gap-1.5 text-[10px] text-muted">
-                                    <span className="uppercase font-semibold">{match.language}</span>
-                                    <span>•</span>
-                                    <span className="uppercase">{match.format}</span>
-                                    {match.download_count !== undefined && (
-                                      <>
-                                        <span>•</span>
-                                        <span>{match.download_count} dl</span>
-                                      </>
-                                    )}
-                                    {match.rating !== undefined && (
-                                      <>
-                                        <span>•</span>
-                                        <span className="text-highlight">★ {match.rating}</span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                                <button
-                                  onClick={() => handleDownload(match)}
-                                  disabled={downloadingId !== null}
-                                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cta hover:bg-cta-hover text-white text-xs font-semibold shadow-md transition-colors disabled:opacity-50 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none shrink-0"
+                            {searchResults.map((match) => {
+                              const providerLabel = formatSubtitleProviderLabel(match.provider);
+                              return (
+                                <div
+                                  key={match.id}
+                                  className="flex items-center justify-between p-2.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors gap-2"
                                 >
-                                  {downloadingId === match.id ? (
-                                    <>
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                      <span>Downloading...</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Download className="w-3.5 h-3.5" />
-                                      <span>Download</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                            ))}
+                                  <div className="space-y-1 flex-1 min-w-0 pr-1">
+                                    <div className="text-xs font-semibold text-text-main font-mono truncate">
+                                      {match.release_name || `${match.language} Subtitle`}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[10px] text-muted flex-wrap">
+                                      <span className="uppercase font-semibold">{match.language}</span>
+                                      <span>•</span>
+                                      <span className="uppercase">{match.format}</span>
+                                      {providerLabel && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-accent/15 text-accent border border-accent/30">
+                                          {providerLabel}
+                                        </span>
+                                      )}
+                                      {match.hearing_impaired && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-highlight/20 text-highlight border border-highlight/30">
+                                          SDH
+                                        </span>
+                                      )}
+                                      {match.download_count !== undefined && (
+                                        <>
+                                          <span>•</span>
+                                          <span>{match.download_count} dl</span>
+                                        </>
+                                      )}
+                                      {match.rating !== undefined && (
+                                        <>
+                                          <span>•</span>
+                                          <span className="text-highlight">★ {match.rating}</span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <button
+                                    onClick={() => handleDownload(match)}
+                                    disabled={downloadingId !== null}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cta hover:bg-cta-hover text-white text-xs font-semibold shadow-md transition-colors disabled:opacity-50 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none shrink-0"
+                                  >
+                                    {downloadingId === match.id ? (
+                                      <>
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        <span>Downloading...</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Download className="w-3.5 h-3.5" />
+                                        <span>Download</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       )}
 
-                      {/* Zero Results Empty Notice */}
+                      {/* Unconfigured Providers or Zero Results Notice */}
                       {hasSearched && searchResults.length === 0 && !searchError && (
-                        <div className="py-4 text-center">
-                          <p className="text-xs text-muted">
-                            No subtitles found for this language. Try another language code.
-                          </p>
+                        <div className="py-4 text-center px-1">
+                          {!providersConfigured ? (
+                            <p className="text-xs text-amber-300 bg-amber-950/70 border border-amber-500/40 rounded-xl p-2.5">
+                              No online subtitle providers are configured. Add an OpenSubtitles or
+                              SubDL API key in Admin → Subtitles.
+                            </p>
+                          ) : (
+                            <p className="text-xs text-muted">
+                              No subtitles found for this language. Try another language code.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>

@@ -341,6 +341,30 @@ export interface WidgetDataResponse {
 // Subtitles
 export type SubtitleSource = 'sidecar' | 'embedded' | 'downloaded';
 export type SubtitleFormat = 'srt' | 'vtt' | 'ass' | 'sub' | 'unknown';
+export type SubtitleProvider = 'opensubtitles' | 'subdl';
+export type HearingImpairedPreference = 'include' | 'prefer' | 'exclude';
+
+export interface SubtitleProviderStatus {
+  enabled: boolean;
+  api_key_configured: boolean;
+  api_key_hint?: string | null;
+}
+
+export interface SubtitleSettings {
+  preferred_languages: string[];
+  hearing_impaired: HearingImpairedPreference;
+  opensubtitles: SubtitleProviderStatus;
+  subdl: SubtitleProviderStatus;
+}
+
+export interface UpdateSubtitleSettingsPayload {
+  preferred_languages?: string[];
+  hearing_impaired?: HearingImpairedPreference;
+  opensubtitles_enabled?: boolean;
+  opensubtitles_api_key?: string;
+  subdl_enabled?: boolean;
+  subdl_api_key?: string;
+}
 
 export interface SubtitleTrack {
   id: number;
@@ -356,6 +380,7 @@ export interface SubtitleTrack {
 
 export interface SubtitleSearchResult {
   id: string;
+  provider?: SubtitleProvider;
   language: string;
   format: string;
   release_name?: string;
@@ -371,7 +396,10 @@ export interface OnlineSubtitleMatch extends SubtitleSearchResult {
 
 export interface OnlineSubtitleSearchResponse {
   configured: boolean;
+  preferred_languages?: string[];
+  providers?: SubtitleProvider[];
   matches: OnlineSubtitleMatch[];
+  warnings?: string[];
 }
 
 export interface DownloadSubtitleRequest {

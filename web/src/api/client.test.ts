@@ -366,6 +366,65 @@ describe('ApiClient', () => {
       expect(delRes).toEqual({ deleted: true });
       expect(mockFetch.mock.calls[3][0]).toBe('/api/v1/subtitles/2');
       expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
+
+      // getSubtitleSettings
+      const mockSubtitleSettings = {
+        preferred_languages: ['en', 'ar'],
+        hearing_impaired: 'include' as const,
+        opensubtitles: {
+          enabled: true,
+          api_key_configured: true,
+          api_key_hint: '••••1234',
+        },
+        subdl: {
+          enabled: false,
+          api_key_configured: false,
+          api_key_hint: null,
+        },
+      };
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => mockSubtitleSettings,
+      });
+      const subSettings = await client.getSubtitleSettings();
+      expect(subSettings).toEqual(mockSubtitleSettings);
+      expect(mockFetch.mock.calls[4][0]).toBe('/api/v1/admin/settings/subtitles');
+
+      // updateSubtitleSettings
+      const updateSubPayload = {
+        preferred_languages: ['en', 'ar', 'fr'],
+        hearing_impaired: 'prefer' as const,
+        opensubtitles_enabled: true,
+        subdl_enabled: true,
+        subdl_api_key: 'subdl-secret-9999',
+      };
+      const updatedSubSettings = {
+        preferred_languages: ['en', 'ar', 'fr'],
+        hearing_impaired: 'prefer' as const,
+        opensubtitles: {
+          enabled: true,
+          api_key_configured: true,
+          api_key_hint: '••••1234',
+        },
+        subdl: {
+          enabled: true,
+          api_key_configured: true,
+          api_key_hint: '••••9999',
+        },
+      };
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => updatedSubSettings,
+      });
+      const savedSubSettings = await client.updateSubtitleSettings(updateSubPayload);
+      expect(savedSubSettings).toEqual(updatedSubSettings);
+      expect(mockFetch.mock.calls[5][0]).toBe('/api/v1/admin/settings/subtitles');
+      expect(mockFetch.mock.calls[5][1].method).toBe('PUT');
+      expect(JSON.parse(mockFetch.mock.calls[5][1].body)).toEqual(updateSubPayload);
     });
 
     it('calls getTelemetry and returns snapshot', async () => {

@@ -106,12 +106,15 @@ describe('BrowseScreen & Declarative Widgets', () => {
 
   const mockOnlineSubtitles: OnlineSubtitleSearchResponse = {
     configured: true,
+    preferred_languages: ['en', 'fr'],
+    providers: ['opensubtitles', 'subdl'],
     matches: [
       {
         id: 'sub-8899',
+        provider: 'subdl',
         language: 'French',
         release_name: 'Blade.Runner.2049.2160p.UHD.BluRay.x265',
-        hearing_impaired: false,
+        hearing_impaired: true,
         format: 'srt',
         download_count: 1420,
         rating: 4.8,
@@ -210,26 +213,28 @@ describe('BrowseScreen & Declarative Widgets', () => {
     });
   });
 
-  it('allows searching and downloading subtitles in ItemDetailsModal', async () => {
+  it('allows searching, viewing provider/SDH badges, downloading, and deleting downloaded subtitles in ItemDetailsModal', async () => {
+    const downloadedFrenchTrack: SubtitleTrack = {
+      id: 502,
+      media_item_id: 101,
+      source: 'downloaded',
+      language: 'French',
+      title: 'Blade.Runner.2049.2160p.UHD.BluRay.x265',
+      format: 'srt',
+      is_default: false,
+      is_forced: false,
+      stream_url: '/api/v1/subtitles/502',
+    };
     vi.spyOn(api, 'getScreen').mockResolvedValueOnce(mockHomeLayout);
     vi.spyOn(api, 'getItemDetails').mockResolvedValueOnce(mockItemDetails);
     vi.spyOn(api, 'getSubtitles')
       .mockResolvedValueOnce(mockSubtitles) // Initial tracks
-      .mockResolvedValueOnce([ // After download
-        ...mockSubtitles,
-        {
-          id: 502,
-          media_item_id: 101,
-          source: 'downloaded',
-          language: 'French',
-          title: 'Blade.Runner.2049.2160p.UHD.BluRay.x265',
-          format: 'srt',
-          is_default: false,
-          is_forced: false,
-          stream_url: '/api/v1/subtitles/502',
-        },
-      ]);
-    vi.spyOn(api, 'searchSubtitles').mockResolvedValueOnce(mockOnlineSubtitles);
+      .mockResolvedValueOnce([...mockSubtitles, downloadedFrenchTrack]) // After download
+      .mockResolvedValueOnce(mockSubtitles); // After delete
+    const searchSpy = vi
+      .spyOn(api, 'searchSubtitles')
+      .mockResolvedValueOnce({ configured: false, matches: [] })
+      .mockResolvedValueOnce(mockOnlineSubtitles);
     vi.spyOn(api, 'downloadSubtitle').mockResolvedValueOnce({
       id: 502,
       media_item_id: 101,
@@ -240,6 +245,7 @@ describe('BrowseScreen & Declarative Widgets', () => {
       is_forced: false,
       stream_url: '/api/v1/subtitles/502',
     });
+    const deleteSpy = vi.spyOn(api, 'deleteSubtitle').mockResolvedValueOnce({ deleted: true });
 
     render(<BrowseScreen screenId="home" onPlayItem={onPlayItem} />);
 
@@ -255,27 +261,55 @@ describe('BrowseScreen & Declarative Widgets', () => {
     // Switch to subtitles tab
     fireEvent.click(screen.getByRole('button', { name: /subtitles/i }));
 
-    // Should list existing English subtitle
+    // Should list existing Embedded English subtitle (no Remove subtitle button on embedded track)
     await waitFor(() => {
-      expect(screen.getByText('English [CC]')).toBeDefined();
+      expect(screen.getByText('English [CC]')).toBeInTheDocument();
+      expect(screen.getByText(/Search Subtitles Online/i)).toBeInTheDocument();
     });
+    expect(screen.queryByRole('button', { name: /Remove subtitle/i })).toBeNull();
 
-    // Search OpenSubtitles button
+    // First search returns configured: false -> shows actionable Admin -> Subtitles notice
     const searchBtn = screen.getByRole('button', { name: /search online/i });
     fireEvent.click(searchBtn);
 
-    // Wait for search result match
     await waitFor(() => {
-      expect(screen.getByText(/Blade\.Runner\.2049\.2160p/i)).toBeDefined();
+      expect(searchSpy).toHaveBeenNthCalledWith(1, 101, undefined);
+      expect(
+        screen.getByText(
+          /No online subtitle providers are configured\. Add an OpenSubtitles or SubDL API key in Admin → Subtitles\./i
+        )
+      ).toBeInTheDocument();
+    });
+
+    // Second search returns SubDL + SDH match
+    fireEvent.click(searchBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Blade\.Runner\.2049\.2160p/i)).toBeInTheDocument();
+      expect(screen.getByText('SubDL')).toBeInTheDocument();
+      expect(screen.getByText('SDH')).toBeInTheDocument();
     });
 
     // Download button
     const downloadBtn = screen.getByRole('button', { name: /download/i });
     fireEvent.click(downloadBtn);
 
-    // Verify downloaded subtitle appears in tracks
+    // Verify downloaded subtitle appears in tracks with a Remove subtitle button
+    const removeBtn = await screen.findByRole('button', {
+      name: 'Remove subtitle Blade.Runner.2049.2160p.UHD.BluRay.x265',
+    });
+    expect(screen.getAllByText(/Downloaded/i).length).toBeGreaterThan(0);
+
+    // Click Remove subtitle -> calls api.deleteSubtitle(502) and refreshes tracks
+    fireEvent.click(removeBtn);
+
     await waitFor(() => {
-      expect(screen.getAllByText(/Downloaded/i).length).toBeGreaterThan(0);
+      expect(deleteSpy).toHaveBeenCalledWith(502);
+      expect(
+        screen.queryByRole('button', {
+          name: 'Remove subtitle Blade.Runner.2049.2160p.UHD.BluRay.x265',
+        })
+      ).toBeNull();
     });
   });
 

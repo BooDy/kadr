@@ -1911,47 +1911,108 @@ Clients consume all subtitle sources identically by passing `stream_url` (normal
   - The built-in Web `CinemaPlayer` exposes an ephemeral per-item **Sync Offset** (`-5.00s..=+5.00s` in `0.05s` / `50ms` increments) inside the Subtitles popover (`-50ms`, range slider, `+50ms`, and `Reset`) alongside **`G`** (`-50ms`, advance earlier) and **`H`** (`+50ms`, delay later) keyboard shortcuts whenever a subtitle track is active (`activeSubtitleId !== null`).
   - Cue shifting composes idempotently with HLS `start_time` offsets (`nextCueTime = Math.max(0, origCueTime + subtitleOffsetSeconds - timeOffset)` while preserving `VTTCue` `startTime <= endTime` ordering), applies automatically on `<track>` load events and Direct Play $\to$ HLS transitions, and resets to `0.00s` when switching `itemId` or closing the player.
 
-### 7.3 In-Player Live Subtitle Search & Download
+### 7.3 Multi-Provider Live Subtitle Search, Download, Deletion & Admin Settings
 
-If the user needs a subtitle track not present on disk, clients can search OpenSubtitles directly while remaining inside the playback interface.
+If the user needs a subtitle track not present on disk, clients can search Kadr's multi-provider online subtitle engine (**OpenSubtitles.com** + **SubDL.com**) directly from Item Details or while remaining inside the playback interface.
 
-#### 1. Search OpenSubtitles
+#### 1. Search Online Subtitle Providers — `GET /api/v1/subtitles/{item_id}/search`
 
-- **Method & Route**: `GET /api/v1/subtitles/{item_id}/search?languages=en,ar,es`
-- **Headers**: `Authorization: Bearer <token>`
-- **Response (`200 OK`)**:
+- **Method & Route**: `GET /api/v1/subtitles/{item_id}/search` (optional `?languages=en,ar,es`; omit `languages` or pass blank to delegate to the server's configured `preferred_languages`)
+- **Headers**: `Authorization: Bearer <token>`, optional `X-Kadr-Unlocked` / `X-Library-Unlock-Token`
+- **Multi-Provider Fan-Out & Ranking**:
+  - Queries all active providers (`opensubtitles` and/or `subdl`) concurrently via `tokio::join!`, matching by IMDb ID (`imdb_id` / parent series `imdb_id`), TMDb ID (`tmdb_id` / parent series `tmdb_id`), season/episode numbers, release title, and year.
+  - Ranks up to 60 combined candidates by exact filename stem, release group, resolution (`2160p`/`1080p`/`720p`), source (`BluRay`/`WEB-DL`/`WEBRip`), video codec (`HEVC`/`AVC`/`AV1`), `SxxExx` episode markers, admin `hearing_impaired` preference (`"include"` | `"prefer"` | `"exclude"`), preferred language order, download count, and rating.
+  - Partial provider failures degrade gracefully: if one provider fails while the other succeeds, Kadr returns `200 OK` with the surviving provider's `matches` and populates `warnings[]` (returning `502 Bad Gateway` only if every active provider fails).
+  - When **no** provider has an active API key + enabled toggle, Kadr returns `200 OK` with `"configured": false`, `"providers": []`, and `"matches": []` so clients can display an actionable notice pointing administrators to **Admin → Subtitles**.
+- **Response (`200 OK` — `OnlineSubtitleSearchResponse`)**:
   ```json
   {
     "configured": true,
+    "preferred_languages": ["en", "ar"],
+    "providers": ["opensubtitles", "subdl"],
     "matches": [
       {
-        "id": "os-sub-881",
-        "file_id": "19532891",
+        "id": "os:19532891",
+        "provider": "opensubtitles",
         "language": "en",
+        "release_name": "Dune.Part.Two.2024.1080p.WEBRip",
+        "hearing_impaired": false,
         "format": "srt",
-        "release": "Dune.Part.Two.2024.1080p.WEBRip",
         "download_count": 2841,
         "rating": 9.2
+      },
+      {
+        "id": "sd:/subtitle/3198245-3219981.zip",
+        "provider": "subdl",
+        "language": "ar",
+        "release_name": "Dune.Part.Two.2024.1080p.BluRay.x265",
+        "hearing_impaired": true,
+        "format": "srt",
+        "download_count": 640
       }
-    ]
+    ],
+    "warnings": []
   }
   ```
 
-#### 2. Download Selected Subtitle
+#### 2. Download Selected Subtitle — `POST /api/v1/subtitles/{item_id}/download`
 
 - **Method & Route**: `POST /api/v1/subtitles/{item_id}/download`
-- **Headers**: `Authorization: Bearer <token>`
+- **Headers**: `Authorization: Bearer <token>`, optional `X-Kadr-Unlocked` / `X-Library-Unlock-Token`
 - **Request Body**:
   ```json
   {
-    "file_id": "19532891",
-    "language": "en",
-    "title": "English (WEBRip)",
+    "file_id": "sd:/subtitle/3198245-3219981.zip",
+    "language": "ar",
+    "title": "Dune.Part.Two.2024.1080p.BluRay.x265",
     "is_forced": false
   }
   ```
+  - Pass `match.id` verbatim as `file_id`. Kadr routes `"os:<digits>"` (and legacy bare numeric `"<digits>"`) to OpenSubtitles and `"sd:/subtitle/<slug>.zip"` to SubDL, automatically unpacking `.zip` archives in pure Rust (selecting the matching `SxxExx` episode entry for multi-episode season packs and enforcing bounded zip-bomb extraction limits) and normalizing legacy charsets (`UTF-8`, `UTF-16`, `Windows-1256`, `Windows-1252`) to UTF-8 on disk.
 - **Response (`201 Created`)**:
-  Returns the registered `SubtitleTrackResponse` object with its new `stream_url`. The server simultaneously emits a `subtitle:downloaded` event over SSE so other active players update their track lists.
+  Returns the registered `SubtitleTrackResponse` (`source: "downloaded"`) with its new `stream_url`. The server simultaneously emits a `subtitle:downloaded` event over SSE so active players update their track lists.
+
+#### 3. Delete Subtitle Track — `DELETE /api/v1/subtitles/{subtitle_id}`
+
+- **Method & Route**: `DELETE /api/v1/subtitles/{subtitle_id}`
+- **Headers**: `Authorization: Bearer <token>`, optional `X-Kadr-Unlocked` / `X-Library-Unlock-Token`
+- **Response (`200 OK`)**: `{"deleted": true}` (removes the SQLite subtitle record and purges both the cached `.vtt` file and any downloaded source file under `<data_dir>/subtitles/{item_id}/`).
+
+#### 4. Admin Online Subtitle Settings — `GET` & `PUT /api/v1/admin/settings/subtitles`
+
+Both endpoints require an `admin` bearer token (`RequireAdmin`; `403 Forbidden` for `standard` profiles). Raw API keys are **never** returned in responses — only boolean `api_key_configured` flags and masked `api_key_hint` previews (`"••••1234"`).
+
+- **`GET /api/v1/admin/settings/subtitles` (`200 OK`)**:
+  ```json
+  {
+    "preferred_languages": ["en", "ar"],
+    "hearing_impaired": "include",
+    "opensubtitles": {
+      "enabled": true,
+      "api_key_configured": true,
+      "api_key_hint": "••••1234"
+    },
+    "subdl": {
+      "enabled": false,
+      "api_key_configured": false,
+      "api_key_hint": null
+    }
+  }
+  ```
+- **`PUT /api/v1/admin/settings/subtitles` (`200 OK`, all fields optional)**:
+  ```json
+  {
+    "preferred_languages": ["en", "ar", "pt-br"],
+    "hearing_impaired": "prefer",
+    "opensubtitles_enabled": true,
+    "opensubtitles_api_key": "os-new-secret-key",
+    "subdl_enabled": true,
+    "subdl_api_key": "subdl-new-secret-key"
+  }
+  ```
+  - `preferred_languages`: Up to 12 language codes/names (normalized to canonical lowercase codes like `"en"`, `"ar"`, `"pt-br"`).
+  - `hearing_impaired`: `"include"` (default), `"prefer"` (boosts SDH matches in ranking), or `"exclude"` (filters out SDH matches).
+  - Omit `opensubtitles_api_key` / `subdl_api_key` to keep the existing stored key unchanged; pass `""` (empty string) to explicitly clear a stored key (which also overrides any `KADR_OPENSUBTITLES_API_KEY` or `KADR_SUBDL_API_KEY` environment fallback).
 
 ---
 

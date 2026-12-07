@@ -54,6 +54,7 @@ import type {
   StoryboardFetchResult,
   StoryboardManifest,
   StoryboardSheet,
+  SubtitleSettings,
   SubtitleTrack,
   SystemConfig,
   TargetDevice,
@@ -68,6 +69,7 @@ import type {
   UpdatePluginSettingsPayload,
   UpdateSelfProfilePayload,
   UpdateSelfProfileResponse,
+  UpdateSubtitleSettingsPayload,
   User,
   WidgetDataResponse,
   WidgetPreviewRequest,
@@ -796,6 +798,19 @@ export class ApiClient {
   ): Promise<{ deleted: boolean }> {
     return this.request<{ deleted: boolean }>(`/api/v1/subtitles/${subtitleId}`, {
       method: 'DELETE',
+    });
+  }
+
+  public async getSubtitleSettings(): Promise<SubtitleSettings> {
+    return this.request<SubtitleSettings>('/api/v1/admin/settings/subtitles');
+  }
+
+  public async updateSubtitleSettings(
+    payload: UpdateSubtitleSettingsPayload
+  ): Promise<SubtitleSettings> {
+    return this.request<SubtitleSettings>('/api/v1/admin/settings/subtitles', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     });
   }
 

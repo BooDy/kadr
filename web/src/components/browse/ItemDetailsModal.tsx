@@ -14,6 +14,7 @@ import {
   Sparkles,
   RefreshCw,
   Lock,
+  Trash2,
 } from 'lucide-react';
 import type {
   AudioStreamInfo,
@@ -21,6 +22,7 @@ import type {
   ItemDetailsPayload,
   OnlineSubtitleMatch,
   PlaylistAddTarget,
+  SubtitleProvider,
   SubtitleTrack,
   User,
 } from '../../types';
@@ -43,6 +45,12 @@ import {
   formatChannelLayout,
   formatLanguageCode,
 } from '../../player/compatibility';
+
+function formatSubtitleProviderLabel(provider?: SubtitleProvider): string | null {
+  if (provider === 'opensubtitles') return 'OpenSubtitles';
+  if (provider === 'subdl') return 'SubDL';
+  return null;
+}
 
 function formatAudioStreamBadge(track: AudioStreamInfo): string {
   const lang =
@@ -277,8 +285,11 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
   const [searchLang, setSearchLang] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<OnlineSubtitleMatch[]>([]);
+  const [providersConfigured, setProvidersConfigured] = useState<boolean | null>(null);
+  const [searchWarnings, setSearchWarnings] = useState<string[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [deletingTrackId, setDeletingTrackId] = useState<number | null>(null);
   const [downloadSuccessMsg, setDownloadSuccessMsg] = useState<string | null>(null);
 
   // Artwork & child modal state
@@ -314,8 +325,12 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
       setDetails(null);
       setSubtitles([]);
       setFetchedAudioTracks([]);
+      setSearchLang('');
       setSearchResults([]);
+      setProvidersConfigured(null);
+      setSearchWarnings([]);
       setSearchError(null);
+      setDeletingTrackId(null);
       setDownloadSuccessMsg(null);
       setActiveTab('details');
       setBackdropFailed(false);
@@ -613,12 +628,34 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     setSearchError(null);
     setDownloadSuccessMsg(null);
     try {
-      const res = await api.searchSubtitles(itemId, searchLang.trim() || undefined);
+      const trimmedLang = searchLang.trim();
+      const res = await api.searchSubtitles(itemId, trimmedLang || undefined);
+      setProvidersConfigured(res.configured);
       setSearchResults(res.matches || []);
+      setSearchWarnings(res.warnings || []);
+      if (!trimmedLang && res.preferred_languages?.length) {
+        setSearchLang(res.preferred_languages.join(', '));
+      }
     } catch {
       setSearchError('Failed to search online subtitles.');
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleDeleteSubtitle = async (track: SubtitleTrack) => {
+    if (itemId === null) return;
+    setDeletingTrackId(track.id);
+    setSearchError(null);
+    setDownloadSuccessMsg(null);
+    try {
+      await api.deleteSubtitle(track.id);
+      const updatedTracks = await api.getSubtitles(itemId);
+      setSubtitles(updatedTracks);
+    } catch {
+      setSearchError('Failed to remove subtitle.');
+    } finally {
+      setDeletingTrackId(null);
     }
   };
 
@@ -1277,10 +1314,10 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                         {subtitles.map((track) => (
                           <div
                             key={track.id}
-                            className="flex items-center justify-between p-3.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors"
+                            className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors"
                           >
-                            <div className="flex items-center gap-3">
-                              <span className="font-semibold text-sm text-text-main">
+                            <div className="flex items-center gap-3 flex-wrap min-w-0">
+                              <span className="font-semibold text-sm text-text-main truncate">
                                 {track.title || track.language}
                               </span>
                               <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-canvas text-muted border border-border-subtle uppercase">
@@ -1302,6 +1339,23 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                                 </span>
                               )}
                             </div>
+
+                            {track.source === 'downloaded' && (
+                              <button
+                                type="button"
+                                aria-label={`Remove subtitle ${track.title || track.language}`}
+                                disabled={deletingTrackId === track.id}
+                                onClick={() => handleDeleteSubtitle(track)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-panel hover:bg-cta/15 text-muted hover:text-cta border border-border-subtle hover:border-cta/40 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer shrink-0 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                              >
+                                {deletingTrackId === track.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                                <span>Remove subtitle</span>
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -1312,13 +1366,13 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                   <div className="space-y-4 pt-4 border-t border-border-subtle">
                     <h3 className="text-xs font-bold tracking-wider text-muted uppercase flex items-center gap-2">
                       <Search className="w-4 h-4 text-accent" />
-                      Search OpenSubtitles
+                      Search Subtitles Online
                     </h3>
 
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
-                        placeholder="Language filter (e.g. French, Spanish, en, fr)..."
+                        placeholder="Languages (e.g. en, ar — blank uses server default)..."
                         value={searchLang}
                         onChange={(e) => setSearchLang(e.target.value)}
                         onKeyDown={(e) => {
@@ -1358,6 +1412,30 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                       </div>
                     )}
 
+                    {searchWarnings.length > 0 && (
+                      <div className="p-3 rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-300 text-xs space-y-1">
+                        {searchWarnings.map((w, idx) => (
+                          <div key={idx}>{w}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {providersConfigured === false && !searchError && (
+                      <div className="p-3.5 rounded-xl bg-amber-950/70 border border-amber-500/40 text-amber-300 text-sm">
+                        No online subtitle providers are configured. Add an OpenSubtitles or SubDL
+                        API key in Admin → Subtitles.
+                      </div>
+                    )}
+
+                    {providersConfigured === true &&
+                      searchResults.length === 0 &&
+                      !searching &&
+                      !searchError && (
+                        <p className="text-sm text-muted italic p-3 rounded-xl bg-canvas/50 border border-border-subtle">
+                          No subtitles found matching your filter.
+                        </p>
+                      )}
+
                     {/* Search Results List */}
                     {searchResults.length > 0 && (
                       <div className="space-y-2 pt-2">
@@ -1365,49 +1443,62 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                           Found {searchResults.length} online match{searchResults.length === 1 ? '' : 'es'}:
                         </h4>
                         <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                          {searchResults.map((match) => (
-                            <div
-                              key={match.id}
-                              className="flex items-center justify-between p-3.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors"
-                            >
-                              <div className="space-y-1 flex-1 pr-4">
-                                <div className="text-sm font-semibold text-text-main font-mono">
-                                  {match.release_name || `${match.language} Subtitle`}
+                          {searchResults.map((match) => {
+                            const providerLabel = formatSubtitleProviderLabel(match.provider);
+                            return (
+                              <div
+                                key={match.id}
+                                className="flex items-center justify-between p-3.5 rounded-xl bg-canvas/50 border border-border-subtle hover:bg-canvas transition-colors"
+                              >
+                                <div className="space-y-1 flex-1 pr-4">
+                                  <div className="text-sm font-semibold text-text-main font-mono">
+                                    {match.release_name || `${match.language} Subtitle`}
+                                  </div>
+                                  <div className="flex items-center gap-2 text-xs text-muted flex-wrap">
+                                    <span className="uppercase font-semibold">{match.language}</span>
+                                    <span>•</span>
+                                    <span className="uppercase">{match.format}</span>
+                                    {providerLabel && (
+                                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-accent/15 text-accent border border-accent/30">
+                                        {providerLabel}
+                                      </span>
+                                    )}
+                                    {match.hearing_impaired && (
+                                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-highlight/20 text-highlight border border-highlight/30">
+                                        SDH
+                                      </span>
+                                    )}
+                                    <span>•</span>
+                                    <span>{match.download_count} downloads</span>
+                                    {match.rating !== undefined && (
+                                      <>
+                                        <span>•</span>
+                                        <span className="text-highlight">★ {match.rating}</span>
+                                      </>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-2 text-xs text-muted">
-                                  <span>{match.language}</span>
-                                  <span>•</span>
-                                  <span className="uppercase">{match.format}</span>
-                                  <span>•</span>
-                                  <span>{match.download_count} downloads</span>
-                                  {match.rating && (
+
+                                <button
+                                  onClick={() => handleDownloadSubtitle(match)}
+                                  disabled={downloadingId === match.id}
+                                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cta hover:bg-cta-hover text-white text-xs font-semibold shadow-md transition-colors disabled:opacity-50 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                                >
+                                  {downloadingId === match.id ? (
                                     <>
-                                      <span>•</span>
-                                      <span className="text-highlight">★ {match.rating}</span>
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      Downloading...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Download className="w-3.5 h-3.5" />
+                                      Download
                                     </>
                                   )}
-                                </div>
+                                </button>
                               </div>
-
-                              <button
-                                onClick={() => handleDownloadSubtitle(match)}
-                                disabled={downloadingId === match.id}
-                                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cta hover:bg-cta-hover text-white text-xs font-semibold shadow-md transition-colors disabled:opacity-50 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-                              >
-                                {downloadingId === match.id ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    Downloading...
-                                  </>
-                                ) : (
-                                  <>
-                                    <Download className="w-3.5 h-3.5" />
-                                    Download
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}

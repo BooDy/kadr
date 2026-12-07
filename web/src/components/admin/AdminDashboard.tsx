@@ -21,6 +21,7 @@ import {
   Activity,
   Puzzle,
   Sparkles,
+  Subtitles,
   Loader2,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -30,6 +31,7 @@ import { LayoutStudio } from '../studio/LayoutStudio';
 import { TelemetryDashboard } from '../telemetry/TelemetryDashboard';
 import { PluginsPanel } from './PluginsPanel';
 import { MetadataSettingsPanel } from './MetadataSettingsPanel';
+import { SubtitleSettingsPanel } from './SubtitleSettingsPanel';
 import { UsersPanel } from './UsersPanel';
 
 export type AdminTab =
@@ -39,7 +41,8 @@ export type AdminTab =
   | 'telemetry'
   | 'config'
   | 'plugins'
-  | 'metadata';
+  | 'metadata'
+  | 'subtitles';
 
 export interface AdminDashboardProps {
   currentUser?: User | null;
@@ -518,6 +521,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <Sparkles className="w-4 h-4" />
           Metadata & TMDb
         </button>
+        <button
+          onClick={() => setActiveTab('subtitles')}
+          className={`flex items-center gap-2 px-4 py-2.5 text-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-highlight shrink-0 ${
+            activeTab === 'subtitles'
+              ? 'bg-accent text-canvas font-semibold rounded-xl shadow-md'
+              : 'text-muted hover:text-text-main hover:bg-panel-hover rounded-xl'
+          }`}
+        >
+          <Subtitles className="w-4 h-4" />
+          Subtitles
+        </button>
       </div>
 
       {/* Tab 1: Libraries Management */}
@@ -774,6 +788,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onSettingsChange={setMetadataSettings}
         />
       )}
+
+      {activeTab === 'subtitles' && <SubtitleSettingsPanel />}
 
       {activeTab === 'config' && (
         <div className="mt-8 max-w-3xl space-y-6">
