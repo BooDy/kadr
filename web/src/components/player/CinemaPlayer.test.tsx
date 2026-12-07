@@ -1114,8 +1114,11 @@ describe('CinemaPlayer Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Dune: Part Two')).toBeInTheDocument();
-      expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
     });
+    // Subtitles popover closes cleanly on queue item transition; reopen to verify 0.00s reset
+    expect(screen.queryByTestId('subtitle-offset-value')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /subtitles/i }));
+    expect(screen.getByTestId('subtitle-offset-value')).toHaveTextContent('0.00s');
     expect(cue20.startTime).toBe(20);
     expect(cue20.endTime).toBe(24);
   });
