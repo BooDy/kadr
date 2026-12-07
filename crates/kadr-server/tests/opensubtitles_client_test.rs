@@ -7,6 +7,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use kadr_core::subtitles::{OnlineSubtitleMatch, SubtitleProvider};
+use kadr_server::subtitles::opensubtitles::USER_AGENT;
 use kadr_server::subtitles::{OpenSubtitlesClient, OpenSubtitlesError};
 use serde::{Deserialize, Serialize};
 
@@ -75,10 +76,7 @@ async fn test_configured_client_search_and_download() {
                  Query(params): Query<SearchQueryParams>,
                  State(st): State<MockState>| async move {
                     assert_eq!(headers.get("Api-Key").unwrap(), "test-api-key");
-                    assert_eq!(
-                        headers.get("User-Agent").unwrap(),
-                        "Kadr Media Server v0.1.0"
-                    );
+                    assert_eq!(headers.get("User-Agent").unwrap(), USER_AGENT);
                     assert_eq!(headers.get("Accept").unwrap(), "application/json");
 
                     assert_eq!(params.query, "Inception");
@@ -140,10 +138,7 @@ async fn test_configured_client_search_and_download() {
                  State(st): State<MockState>,
                  Json(body): Json<DownloadReqBody>| async move {
                     assert_eq!(headers.get("Api-Key").unwrap(), "test-api-key");
-                    assert_eq!(
-                        headers.get("User-Agent").unwrap(),
-                        "Kadr Media Server v0.1.0"
-                    );
+                    assert_eq!(headers.get("User-Agent").unwrap(), USER_AGENT);
                     assert_eq!(headers.get("Accept").unwrap(), "application/json");
                     assert_eq!(body.file_id, 19542031);
 
