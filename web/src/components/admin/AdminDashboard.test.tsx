@@ -57,12 +57,21 @@ describe('AdminDashboard Component', () => {
       api_key_configured: false,
       api_key_hint: null,
     });
-    vi.spyOn(api, 'browseFilesystem').mockResolvedValue({
-      current_path: '/media/docs',
-      parent_path: '/media',
-      directories: [],
-      shortcuts: [{ name: 'Media', path: '/media' }],
-    });
+    vi.spyOn(api, 'browseFilesystem').mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                current_path: '/media/docs',
+                parent_path: '/media',
+                directories: [],
+                shortcuts: [{ name: 'Media', path: '/media' }],
+              }),
+            15
+          )
+        )
+    );
     vi.spyOn(api, 'addLibraryPath').mockResolvedValue();
     vi.spyOn(api, 'removeLibraryPath').mockResolvedValue();
     vi.spyOn(api, 'createLibrary').mockImplementation(async (payload) => ({
@@ -148,9 +157,10 @@ describe('AdminDashboard Component', () => {
     const addFolderBtn = screen.getByRole('button', { name: /\+ Add Server Folder/i });
     fireEvent.click(addFolderBtn);
 
-    // FolderPickerModal opens
+    // FolderPickerModal opens and finishes loading directory state
     await waitFor(() => {
       expect(screen.getByText('Select Server Folder')).toBeDefined();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
 
     // Select current folder
@@ -197,7 +207,10 @@ describe('AdminDashboard Component', () => {
 
     // Add first folder
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Server Folder/i }));
-    await waitFor(() => expect(screen.getByText('Select Server Folder')).toBeDefined());
+    await waitFor(() => {
+      expect(screen.getByText('Select Server Folder')).toBeDefined();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
+    });
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
 
     await waitFor(() => {
@@ -228,8 +241,15 @@ describe('AdminDashboard Component', () => {
 
     // Add folder
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Server Folder/i }));
-    await waitFor(() => expect(screen.getByText('Select Server Folder')).toBeDefined());
+    await waitFor(() => {
+      expect(screen.getByText('Select Server Folder')).toBeDefined();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
+    });
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('/media/docs')).toBeDefined();
+    });
 
     const privateToggle = screen.getByLabelText(/Private Library/i);
     expect(screen.queryByPlaceholderText(/4-digit PIN/i)).toBeNull();
@@ -242,6 +262,7 @@ describe('AdminDashboard Component', () => {
     fireEvent.change(pinInput, { target: { value: '5678' } });
 
     const submitBtn = screen.getByRole('button', { name: 'Create Library' });
+    expect(submitBtn).not.toBeDisabled();
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
@@ -306,6 +327,7 @@ describe('AdminDashboard Component', () => {
     await waitFor(() => {
       expect(api.browseFilesystem).toHaveBeenCalledWith('/media/shows');
       expect(screen.getByText('Select Server Folder')).toBeDefined();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
@@ -334,6 +356,7 @@ describe('AdminDashboard Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Select Server Folder')).toBeDefined();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));

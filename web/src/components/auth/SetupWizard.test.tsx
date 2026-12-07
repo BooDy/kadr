@@ -133,12 +133,21 @@ describe('SetupWizard Component', () => {
       user: createdAdmin,
       server_name: 'Kadr Media Server',
     });
-    vi.spyOn(api, 'browseFilesystem').mockResolvedValue({
-      current_path: '/media/movies',
-      parent_path: '/media',
-      directories: [{ name: '4k', path: '/media/movies/4k' }],
-      shortcuts: [{ name: 'Media', path: '/media' }],
-    });
+    vi.spyOn(api, 'browseFilesystem').mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                current_path: '/media/movies',
+                parent_path: '/media',
+                directories: [{ name: '4k', path: '/media/movies/4k' }],
+                shortcuts: [{ name: 'Media', path: '/media' }],
+              }),
+            15
+          )
+        )
+    );
     const createLibrarySpy = vi.spyOn(api, 'createLibrary').mockResolvedValueOnce({
       id: 'lib-movies-1',
       name: '4K Vault',
@@ -182,6 +191,7 @@ describe('SetupWizard Component', () => {
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: /Select Server Folder/i })).toBeInTheDocument();
       expect(screen.getByText('/media/movies')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
@@ -195,6 +205,7 @@ describe('SetupWizard Component', () => {
     fireEvent.click(screen.getByRole('button', { name: /Browse Server Folders/i }));
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: /Select Server Folder/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
     await waitFor(() => {
@@ -214,6 +225,7 @@ describe('SetupWizard Component', () => {
     fireEvent.click(screen.getByRole('button', { name: /4k/i }));
     await waitFor(() => {
       expect(screen.getByText('/media/movies/4k')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Select This Folder/i })).not.toBeDisabled();
     });
     fireEvent.click(screen.getByRole('button', { name: /Select This Folder/i }));
     await waitFor(() => {
