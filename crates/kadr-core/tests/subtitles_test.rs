@@ -3,7 +3,8 @@ use std::borrow::Cow;
 
 use kadr_core::subtitles::{
     decode_subtitle_bytes, detect_and_decode_bytes, srt_to_webvtt, srt_to_webvtt_bytes,
-    DetectedCharset, OnlineSubtitleMatch, SubtitleFormat, SubtitleSource, SubtitleTrack,
+    DetectedCharset, OnlineSubtitleMatch, SubtitleFormat, SubtitleProvider, SubtitleSource,
+    SubtitleTrack,
 };
 
 #[test]
@@ -147,6 +148,7 @@ fn test_subtitle_track_serialization_roundtrip() {
 fn test_online_subtitle_match_serialization_roundtrip() {
     let match_item = OnlineSubtitleMatch {
         id: "opensubtitles_12345".to_string(),
+        provider: SubtitleProvider::Opensubtitles,
         language: "ar".to_string(),
         release_name: Some("Cairo.Station.1958.1080p.BluRay.x264".to_string()),
         hearing_impaired: false,

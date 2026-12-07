@@ -117,14 +117,47 @@ pub struct SubtitleTrack {
     pub created_at: i64,
 }
 
-/// Match candidate returned from OpenSubtitles REST search.
+/// Online subtitle provider identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleProvider {
+    #[default]
+    Opensubtitles,
+    Subdl,
+}
+
+impl SubtitleProvider {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Opensubtitles => "opensubtitles",
+            Self::Subdl => "subdl",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Opensubtitles => "OpenSubtitles",
+            Self::Subdl => "SubDL",
+        }
+    }
+}
+
+impl std::fmt::Display for SubtitleProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+/// Match candidate returned from online subtitle provider search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnlineSubtitleMatch {
-    pub id: String,                   // OpenSubtitles file ID
-    pub language: String,             // e.g. "en", "ar"
-    pub release_name: Option<String>, // Release name/hash sync
+    pub id: String,
+    #[serde(default)]
+    pub provider: SubtitleProvider,
+    pub language: String,
+    pub release_name: Option<String>,
     pub hearing_impaired: bool,
-    pub format: String, // "srt"
+    pub format: String,
     pub download_count: u32,
     pub rating: Option<f32>,
 }
@@ -173,5 +206,35 @@ mod tests {
             SubtitleSource::Downloaded
         );
         assert!(SubtitleSource::from_str("invalid").is_err());
+    }
+
+    #[test]
+    fn test_subtitle_provider_serde_and_backward_compat_default() {
+        let legacy_json = r#"{
+            "id": "98765",
+            "language": "en",
+            "release_name": "Inception.2010.1080p",
+            "hearing_impaired": false,
+            "format": "srt",
+            "download_count": 42,
+            "rating": 9.0
+        }"#;
+        let parsed: OnlineSubtitleMatch = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.provider, SubtitleProvider::Opensubtitles);
+        assert_eq!(parsed.provider.display_name(), "OpenSubtitles");
+
+        let subdl_match = OnlineSubtitleMatch {
+            id: "sd:/subtitle/123.zip".to_string(),
+            provider: SubtitleProvider::Subdl,
+            language: "ar".to_string(),
+            release_name: Some("Cairo.Station.1958".to_string()),
+            hearing_impaired: true,
+            format: "srt".to_string(),
+            download_count: 10,
+            rating: None,
+        };
+        let serialized = serde_json::to_value(&subdl_match).unwrap();
+        assert_eq!(serialized["provider"], "subdl");
+        assert_eq!(SubtitleProvider::Subdl.display_name(), "SubDL");
     }
 }

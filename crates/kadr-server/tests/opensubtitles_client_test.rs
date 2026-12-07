@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use kadr_core::subtitles::OnlineSubtitleMatch;
+use kadr_core::subtitles::{OnlineSubtitleMatch, SubtitleProvider};
 use kadr_server::subtitles::{OpenSubtitlesClient, OpenSubtitlesError};
 use serde::{Deserialize, Serialize};
 
@@ -198,6 +198,7 @@ async fn test_configured_client_search_and_download() {
         matches[0],
         OnlineSubtitleMatch {
             id: "19542031".to_string(),
+            provider: SubtitleProvider::Opensubtitles,
             language: "en".to_string(),
             release_name: Some("Inception.2010.1080p.BluRay.x264".to_string()),
             hearing_impaired: false,
@@ -211,6 +212,7 @@ async fn test_configured_client_search_and_download() {
         matches[1],
         OnlineSubtitleMatch {
             id: "19542032".to_string(),
+            provider: SubtitleProvider::Opensubtitles,
             language: "ar".to_string(),
             release_name: Some("Inception.2010.Arabic.x264".to_string()),
             hearing_impaired: true,

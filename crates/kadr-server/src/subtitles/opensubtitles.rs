@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use kadr_core::subtitles::OnlineSubtitleMatch;
+use kadr_core::subtitles::{OnlineSubtitleMatch, SubtitleProvider};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.opensubtitles.com/api/v1";
@@ -202,6 +202,7 @@ impl OpenSubtitlesClient {
 
                 OnlineSubtitleMatch {
                     id,
+                    provider: SubtitleProvider::Opensubtitles,
                     language: item.attributes.language.unwrap_or_default(),
                     release_name: item.attributes.release,
                     hearing_impaired: item.attributes.hearing_impaired.unwrap_or(false),
