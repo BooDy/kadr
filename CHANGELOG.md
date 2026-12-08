@@ -5,6 +5,11 @@ All notable changes to the Kadr media server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.6.0] - 2026-12-08
+
+### Added
+- **Persisted Multi-Provider Online Subtitles (`OpenSubtitles.com` + `SubDL.com`) & Admin Subtitle Settings**: Added SQLite `settings`-persisted subtitle provider configuration (`GET` / `PUT /api/v1/admin/settings/subtitles`, masked `••••<last4>` API key hints, 1-click key clearing, `KADR_OPENSUBTITLES_API_KEY` / `KADR_SUBDL_API_KEY` environment fallback, normalized preferred ISO language lists, and `include` / `prefer` / `exclude` SDH hearing-impaired preference), `SubDLClient` (`api.subdl.com/api/v1/subtitles` with `unpack=1` and SSRF-guarded `dl.subdl.com/subtitle/...` downloads), parent `Show` IMDb/TMDb context enrichment on episode searches, concurrent `tokio::join!` multi-provider fan-out with partial-failure `warnings` and release-aware candidate ranking (stem, release group, resolution, source, codec, `SxxExx`, SDH, language priority, and popularity), a pure-Rust bounded PKZIP Central Directory `.zip` subtitle extractor (`flate2::read::DeflateDecoder` with `16 MiB` zip-bomb guard and zero new dependencies), format-preserving UTF-8 subtitle downloads composing with legacy CP1256/CP1252/UTF-16 charset decoding, a dedicated **Administration > Subtitles** tab (`SubtitleSettingsPanel`) in the Web UI, provider-neutral online search with `OpenSubtitles`/`SubDL` & `SDH` badges and blank server-default language delegation in `CinemaPlayer` and `ItemDetailsModal`, and 1-click removal of downloaded subtitle tracks.
+
 ## [v0.5.1] - 2026-12-04
 
 ### Added

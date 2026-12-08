@@ -101,7 +101,7 @@ Before displaying an IP entry screen, clients should perform local network disco
   "app": "kadr",
   "server_id": "8f3e2b1a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
   "name": "Living Room Server",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "protocol_version": 1,
   "port": 8492,
   "setup_completed": true,
@@ -116,7 +116,7 @@ Before displaying an IP entry screen, clients should perform local network disco
 | `app` | String | Constant identifier: always `"kadr"`. |
 | `server_id` | String | Persistent server UUID; remains stable across server reboots. |
 | `name` | String | Human-readable server friendly name (`1..=80` chars; persisted in SQLite `settings` under `server.name` when set via `POST /api/v1/setup` or `PUT /api/v1/system/config`, taking precedence over `kadr.toml` across restarts). |
-| `version` | String | Server Cargo package semver string (e.g. `"0.5.0"`). |
+| `version` | String | Server Cargo package semver string (e.g. `"0.6.0"`). |
 | `protocol_version` | Integer | Protocol integer version (`1`). Incremented for breaking protocol changes. |
 | `port` | Integer | Port number bound by the HTTP server (e.g. `8492`). |
 | `setup_completed` | Boolean | `false` when zero user accounts exist (fresh install awaiting onboarding); `true` once the initial administrator has been provisioned. |
@@ -3392,5 +3392,5 @@ try {
 
 ---
 
-*Document Version: 1.6.0 (Kadr 0.5.0 with Zero-Default-Credential Setup Wizard, Household User Lifecycle & Optional PINs, Per-User Library RBAC, Zero-Key Public Metadata Auto-Enrichment, Playback Error Diagnostics, Scoped Per-User/Device Layouts, Time-Window Shelves, DenseList Widgets, Per-User Favorites, Declarative Filter AST, Managed Git Plugins, Global FTS5 Search, Storyboard Trickplay, Playlists & Universal HLS Fallback)*  
+*Document Version: 1.7.0 (Kadr 0.6.0 with Persisted OpenSubtitles & SubDL Multi-Provider Subtitles, Pure-Rust ZIP Unpacking, Legacy Subtitle Charset Normalization, Live Sync Offset, Zero-Default-Credential Setup Wizard, Household User Lifecycle & Optional PINs, Per-User Library RBAC, Zero-Key Public Metadata Auto-Enrichment, Playback Error Diagnostics, Scoped Per-User/Device Layouts, Time-Window Shelves, DenseList Widgets, Per-User Favorites, Declarative Filter AST, Managed Git Plugins, Global FTS5 Search, Storyboard Trickplay, Playlists & Universal HLS Fallback)*  
 *Maintained by the Kadr Core Engineering Team.*

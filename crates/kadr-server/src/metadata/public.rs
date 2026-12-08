@@ -1398,8 +1398,8 @@ mod tests {
                         .get(header::USER_AGENT)
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
-                    assert!(
-                        ua.starts_with("KadrMediaServer/0.5"),
+                    assert_eq!(
+                        ua, PUBLIC_RESOLVER_USER_AGENT,
                         "expected polite User-Agent, got {ua}"
                     );
                     if uri.path() == "/x/inception%202010.json" {
