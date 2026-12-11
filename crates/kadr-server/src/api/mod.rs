@@ -9,6 +9,7 @@ pub mod favorite_routes;
 pub mod hls_routes;
 pub mod item_routes;
 pub mod library_routes;
+pub mod maintenance_routes;
 pub mod metadata_routes;
 pub mod playback;
 pub mod playlist_routes;
@@ -129,6 +130,16 @@ pub fn create_router_with_ingest(
         event_bus.clone(),
     ));
     let auth_tracker = crate::auth::UserAuthTracker::new();
+    let default_maintenance_service = Arc::new(crate::maintenance::MaintenanceService::new(
+        media_repo.pool().clone(),
+        config.clone(),
+        jwt_svc.clone(),
+        auth_tracker.clone(),
+        layout_registry.clone(),
+        storyboard_service.clone(),
+        subtitle_service.clone(),
+        event_bus.clone(),
+    ));
 
     let router = Router::new()
         .merge(hls_routes::hls_routes())
@@ -138,6 +149,7 @@ pub fn create_router_with_ingest(
         .merge(playlist_routes::playlist_routes())
         .merge(search_routes::search_routes())
         .merge(metadata_routes::metadata_routes())
+        .merge(maintenance_routes::maintenance_routes())
         // Public discovery & first-run setup routes
         .route("/api/v1/discovery", get(discovery_routes::get_discovery))
         .route("/api/v1/setup", post(setup_routes::complete_initial_setup))
@@ -349,6 +361,7 @@ pub fn create_router_with_ingest(
                 let default_playback_errors = playback_error_service.clone();
                 let default_auth_tracker = auth_tracker.clone();
                 let default_online_subtitles = default_online_subtitles.clone();
+                let default_maintenance = default_maintenance_service.clone();
                 async move {
                     if req
                         .extensions()
@@ -405,6 +418,13 @@ pub fn create_router_with_ingest(
                         .is_none()
                     {
                         req.extensions_mut().insert(default_online_subtitles);
+                    }
+                    if req
+                        .extensions()
+                        .get::<Arc<crate::maintenance::MaintenanceService>>()
+                        .is_none()
+                    {
+                        req.extensions_mut().insert(default_maintenance);
                     }
                     next.run(req).await
                 }

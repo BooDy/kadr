@@ -440,6 +440,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::time::Duration::from_secs(30),
     );
 
+    let maintenance_service = Arc::new(
+        kadr_server::maintenance::MaintenanceService::new(
+            pool.clone(),
+            shared_config.clone(),
+            jwt_svc.clone(),
+            auth_tracker.clone(),
+            layout_registry.clone(),
+            storyboard_service.clone(),
+            subtitle_service.clone(),
+            event_bus.clone(),
+        )
+        .with_ingest(
+            watcher_registry.clone(),
+            pipeline.clone(),
+            ingest_tx.clone(),
+        ),
+    );
+    let maintenance_handle = maintenance_service.clone().spawn_background_loop();
+
     // Assemble Axum HTTP router
     let mut app = create_router_with_ingest(
         user_repo,
@@ -464,7 +483,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .layer(axum::Extension(plugin_service.clone()))
     .layer(axum::Extension(metadata_service))
     .layer(axum::Extension(watcher_registry.clone()))
-    .layer(axum::Extension(auth_tracker));
+    .layer(axum::Extension(auth_tracker))
+    .layer(axum::Extension(maintenance_service));
 
     // Mount static web SPA serving if assets exist
     let env_web = std::env::var("KADR_WEB_DIR")
@@ -525,6 +545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry_handle.abort();
     prune_handle.abort();
     backfill_handle.abort();
+    maintenance_handle.abort();
     health_monitor_handle.abort();
     plugin_service.shutdown_managed_plugins().await;
     watcher_registry.clear().await;
