@@ -7,7 +7,9 @@ import type {
   ApprovePluginResponse,
   AudioStreamInfo,
   AutoEnrichItemResponse,
+  BackupEntry,
   BatchWatchStateResponse,
+  CacheGcReport,
   CardViewModel,
   CatalogFacets,
   CreateLibraryPayload,
@@ -27,6 +29,8 @@ import type {
   ItemDetailsPayload,
   Library,
   LibraryFolderResponse,
+  MaintenanceSettings,
+  MaintenanceStatusResponse,
   MetadataSettings,
   OnlineSubtitleSearchResponse,
   PlaybackErrorRecord,
@@ -41,6 +45,7 @@ import type {
   PluginRecord,
   PluginSettings,
   RegisterPluginResponse,
+  RestoreBackupResponse,
   InstallPluginPayload,
   InstallPluginResponse,
   UpdatePluginResponse,
@@ -64,6 +69,7 @@ import type {
   UpdateConfigPayload,
   UpdateItemMetadataPayload,
   UpdateLibraryPayload,
+  UpdateMaintenanceSettingsPayload,
   UpdateMetadataSettingsPayload,
   UpdatePlaylistPayload,
   UpdatePluginSettingsPayload,
@@ -1338,6 +1344,99 @@ export class ApiClient {
         method: 'DELETE',
       }
     );
+  }
+
+  // Database Backups, Live Restore & Orphan Cache GC (Admin)
+  public async getMaintenanceStatus(): Promise<MaintenanceStatusResponse> {
+    return this.request<MaintenanceStatusResponse>('/api/v1/admin/maintenance/status');
+  }
+
+  public async updateMaintenanceSettings(
+    payload: UpdateMaintenanceSettingsPayload
+  ): Promise<MaintenanceSettings> {
+    return this.request<MaintenanceSettings>('/api/v1/admin/maintenance/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public async createBackup(): Promise<{ backup: BackupEntry }> {
+    return this.request<{ backup: BackupEntry }>('/api/v1/admin/backups', {
+      method: 'POST',
+    });
+  }
+
+  public async downloadBackup(filename: string): Promise<Blob> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/admin/backups/${encodeURIComponent(filename)}`,
+      { method: 'GET', headers }
+    );
+    if (!response.ok) {
+      let msg = `HTTP ${response.status}`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(response.status, msg);
+    }
+    return response.blob();
+  }
+
+  public async deleteBackup(filename: string): Promise<void> {
+    await this.request<void>(
+      `/api/v1/admin/backups/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' }
+    );
+  }
+
+  public async restoreBackup(filename: string): Promise<RestoreBackupResponse> {
+    return this.request<RestoreBackupResponse>(
+      `/api/v1/admin/backups/${encodeURIComponent(filename)}/restore`,
+      { method: 'POST' }
+    );
+  }
+
+  public async restoreBackupUpload(file: Blob, filename?: string): Promise<RestoreBackupResponse> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/octet-stream',
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const query = filename ? `?filename=${encodeURIComponent(filename)}` : '';
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/admin/backups/restore-upload${query}`,
+      {
+        method: 'POST',
+        headers,
+        body: file,
+      }
+    );
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        data?.error || `Restore upload failed (HTTP ${response.status})`,
+        data,
+        data?.code
+      );
+    }
+    return data as RestoreBackupResponse;
+  }
+
+  public async runCacheGc(dryRun: boolean): Promise<CacheGcReport> {
+    return this.request<CacheGcReport>('/api/v1/admin/cache/gc', {
+      method: 'POST',
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
   }
 }
 

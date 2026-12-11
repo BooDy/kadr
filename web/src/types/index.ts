@@ -894,6 +894,77 @@ export interface FavoritesQueryParams {
   offset?: number;
 }
 
+// Maintenance, Backups & Orphan Cache GC
+export type BackupSchedule = 'off' | 'daily' | 'weekly';
+export type BackupKind = 'manual' | 'scheduled' | 'pre_restore';
+
+export interface MaintenanceSettings {
+  backup_schedule: BackupSchedule;
+  backup_retention: number;
+  last_scheduled_backup_at: number | null;
+  last_gc_at: number | null;
+}
+
+export interface UpdateMaintenanceSettingsPayload {
+  backup_schedule?: BackupSchedule;
+  backup_retention?: number;
+}
+
+export interface BackupEntry {
+  filename: string;
+  kind: BackupKind;
+  size_bytes: number;
+  created_at: number;
+}
+
+export interface CategoryStorageUsage {
+  bytes: number;
+  file_count: number;
+}
+
+export interface StorageBreakdown {
+  database_bytes: number;
+  backups_bytes: number;
+  total_cache_bytes: number;
+  thumbnails: CategoryStorageUsage;
+  artwork: CategoryStorageUsage;
+  storyboards: CategoryStorageUsage;
+  subtitles: CategoryStorageUsage;
+  subtitles_cache: CategoryStorageUsage;
+}
+
+export interface MaintenanceStatusResponse {
+  settings: MaintenanceSettings;
+  storage: StorageBreakdown;
+  backups: BackupEntry[];
+}
+
+export interface RestoreBackupResponse {
+  restored_from: string;
+  safety_backup: BackupEntry;
+  reconciled_dangling_subtitles: number;
+  reconciled_dangling_artwork: number;
+  session_token: string | null;
+  requires_relogin: boolean;
+}
+
+export interface CacheGcCategoryStats {
+  orphan_files: number;
+  reclaimed_bytes: number;
+}
+
+export interface CacheGcReport {
+  dry_run: boolean;
+  total_orphan_files: number;
+  total_reclaimed_bytes: number;
+  dangling_db_rows_cleaned: number;
+  thumbnails: CacheGcCategoryStats;
+  artwork: CacheGcCategoryStats;
+  storyboards: CacheGcCategoryStats;
+  subtitles: CacheGcCategoryStats;
+  subtitles_cache: CacheGcCategoryStats;
+}
+
 export * from './search';
 export * from './filterAst';
 

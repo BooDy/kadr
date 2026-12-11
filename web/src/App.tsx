@@ -643,6 +643,7 @@ export const App: FC = () => {
                 onCurrentUserUpdated={handleCurrentUserUpdated}
                 onPlayItem={handlePlayItem}
                 onLibrariesChange={refreshLibraries}
+                onRequiresRelogin={handleLogout}
               />
             )}
           </>

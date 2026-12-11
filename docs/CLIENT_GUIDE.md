@@ -20,6 +20,7 @@ Welcome to the **Kadr Client Developer Guide**. This document is the definitive 
 8. [Libraries, Hierarchical Folder Browsing & Real-Time Events (SSE)](#8-libraries-hierarchical-folder-browsing--real-time-events-sse)
 9. [Playlists, Per-User Favorites & Client Queue Playback](#9-playlists-per-user-favorites--client-queue-playback)
    - [9.5 Per-User Favorites / Watchlist (`/api/v1/favorites`)](#95-per-user-favorites--watchlist-apiv1favorites)
+   - [9.6 Admin Database Maintenance, Live Restore & Orphan Cache GC (`/api/v1/admin/maintenance/*`, `/api/v1/admin/backups*`, `/api/v1/admin/cache/gc`)](#96-admin-database-maintenance-live-restore--orphan-cache-gc-apiv1adminmaintenance-apiv1adminbackups-apiv1admincachegc)
 10. [Client Architecture Recipes & Best Practices](#10-client-architecture-recipes--best-practices)
 11. [Error Handling & HTTP Status Matrix](#11-error-handling--http-status-matrix)
 
@@ -3179,6 +3180,106 @@ Because `FavoriteItemView` carries `favorited_at`, `duration_seconds`, `resume_p
 
 ---
 
+### 9.6 Admin Database Maintenance, Live Restore & Orphan Cache GC (`/api/v1/admin/maintenance/*`, `/api/v1/admin/backups*`, `/api/v1/admin/cache/gc`)
+
+Kadr exposes 7 administrator-only (`RequireAdmin`: `Authorization: Bearer <admin_jwt>`) maintenance endpoints powering online SQLite snapshots (`VACUUM INTO`), scheduled backup retention, zero-restart live database restore (`rusqlite::backup::Backup`), and 5-category orphan cache garbage collection. All mutating maintenance operations serialize on a single server-side mutex (`409 Conflict` with `"code": "MAINTENANCE_BUSY"` if another backup, restore, or cache sweep is already running).
+
+#### 9.6.1 Get Maintenance Status — `GET /api/v1/admin/maintenance/status`
+
+Returns current backup schedule/retention settings, storage usage across live SQLite, vault backups, and all 5 derived caches, plus saved `.db` snapshots in `<data_dir>/backups/` sorted newest-first.
+
+```json
+{
+  "settings": {
+    "backup_schedule": "daily",
+    "backup_retention": 7,
+    "last_scheduled_backup_at": 1796950800,
+    "last_gc_at": 1796950800
+  },
+  "storage": {
+    "database_bytes": 1048576,
+    "backups_bytes": 524288,
+    "total_cache_bytes": 3145728,
+    "thumbnails": { "bytes": 524288, "file_count": 10 },
+    "artwork": { "bytes": 1048576, "file_count": 6 },
+    "storyboards": { "bytes": 1048576, "file_count": 2 },
+    "subtitles": { "bytes": 262144, "file_count": 4 },
+    "subtitles_cache": { "bytes": 262144, "file_count": 4 }
+  },
+  "backups": [
+    {
+      "filename": "kadr-manual-20261211-201500.db",
+      "kind": "manual",
+      "size_bytes": 262144,
+      "created_at": 1797020100
+    }
+  ]
+}
+```
+- `BackupSchedule`: `"off" | "daily" | "weekly"`.
+- `BackupKind`: `"manual" | "scheduled" | "pre_restore"`.
+
+#### 9.6.2 Update Maintenance Schedule & Retention — `PUT /api/v1/admin/maintenance/settings`
+
+- **Request Body**: `{"backup_schedule"?: "off" | "daily" | "weekly", "backup_retention"?: 1..=30}` (`400 INVALID_SETTINGS` if `backup_retention` is outside `1..=30`).
+- **Behavior**: Persists settings in SQLite `settings` (`maintenance.backup_schedule`, `maintenance.backup_retention`) and immediately prunes excess `"scheduled"` snapshots beyond `backup_retention` (never auto-deleting `"manual"` or `"pre_restore"` snapshots).
+- **Response (`200 OK`)**: Updated `MaintenanceSettings`.
+
+#### 9.6.3 Create, Download & Delete Vault Backups
+
+- **`POST /api/v1/admin/backups` (`201 Created`)**: Executes online `VACUUM INTO` into `<data_dir>/backups/kadr-manual-<YYYYMMDD-HHMMSS>.db` (`0600` file permissions inside `0700` vault dir) without blocking concurrent readers or active streams. Returns `{"backup": BackupEntry}`.
+- **`GET /api/v1/admin/backups/{filename}` (`200 OK`)**: Streams the `.db` snapshot with `Content-Type: application/vnd.sqlite3` and `Content-Disposition: attachment; filename="<filename>"` (`400` on invalid/traversal filename, `404 NOT_FOUND` if missing).
+- **`DELETE /api/v1/admin/backups/{filename}` (`204 No Content`)**: Removes a saved `.db` snapshot from `<data_dir>/backups/`.
+
+#### 9.6.4 Live In-Process Database Restore & `session_token` Rotation
+
+- **Restore Vault Snapshot**: `POST /api/v1/admin/backups/{filename}/restore`
+- **Restore Uploaded `.db` File**: `POST /api/v1/admin/backups/restore-upload?filename=<optional_label>` (`Content-Type: application/octet-stream`, raw SQLite bytes `<= 512 MiB`; `413 BACKUP_TOO_LARGE` above 512 MiB)
+- **Validation & Atomicity**:
+  1. Stages an isolated copy, verifies SQLite 3 magic header + `PRAGMA integrity_check(1)`, rejects backups created by newer Kadr schemas (`400 BACKUP_NEWER_SCHEMA`), runs forward migrations on older Kadr backups, and verifies at least one `admin` user exists (`400 BACKUP_NO_ADMIN`; non-SQLite/corrupt files return `400 INVALID_BACKUP`).
+  2. Automatically saves a `kadr-pre-restore-<timestamp>.db` (`kind: "pre_restore"`) safety snapshot of the current live database.
+  3. Copies validated pages atomically into the live database via `rusqlite::backup::Backup` and re-hydrates `UserAuthTracker`, `AppConfig`, `LayoutRegistry`, `SubtitleDeliveryService`, and `LibraryWatcherRegistry` in-process without restarting the HTTP server, reconciling any dangling downloaded subtitle/artwork rows whose disk files do not exist.
+- **Response (`200 OK` — `RestoreBackupResponse`)**:
+  ```json
+  {
+    "restored_from": "kadr-manual-20261211-201500.db",
+    "safety_backup": {
+      "filename": "kadr-pre-restore-20261211-214500.db",
+      "kind": "pre_restore",
+      "size_bytes": 270336,
+      "created_at": 1797025500
+    },
+    "reconciled_dangling_subtitles": 0,
+    "reconciled_dangling_artwork": 1,
+    "session_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "requires_relogin": false
+  }
+  ```
+- **Client Session Token Rotation**: Because the restored `users` table may have a different `token_version` or user UUID for the acting admin:
+  - When `requires_relogin` is `false` and `session_token` is non-null, admin clients **must** immediately replace their stored bearer token with `session_token` and refresh cached libraries/config/users.
+  - When `requires_relogin` is `true` (`session_token: null`, meaning the acting admin's ID/username does not exist as an `admin` in the restored snapshot), clients **must** clear their stored JWT and return to the Profile Select screen.
+
+#### 9.6.5 5-Category Orphan Cache Garbage Collection — `POST /api/v1/admin/cache/gc`
+
+- **Request Body**: `{"dry_run": true}` (preview without deleting) or `{"dry_run": false}` (sweep orphans and reconcile dangling DB references).
+- **Response (`200 OK` — `CacheGcReport`)**:
+  ```json
+  {
+    "dry_run": false,
+    "total_orphan_files": 7,
+    "total_reclaimed_bytes": 2097152,
+    "dangling_db_rows_cleaned": 2,
+    "thumbnails": { "orphan_files": 3, "reclaimed_bytes": 524288 },
+    "artwork": { "orphan_files": 1, "reclaimed_bytes": 524288 },
+    "storyboards": { "orphan_files": 1, "reclaimed_bytes": 524288 },
+    "subtitles": { "orphan_files": 1, "reclaimed_bytes": 262144 },
+    "subtitles_cache": { "orphan_files": 1, "reclaimed_bytes": 262144 }
+  }
+  ```
+  *(In-flight `.tmp` files modified within the 10-minute grace window are always preserved.)*
+
+---
+
 ## 10. Client Architecture Recipes & Best Practices
 
 ### 10.1 Smart TV (10-Foot UI) Guidelines
@@ -3369,6 +3470,7 @@ try {
 | `400 Bad Request` | `{"error": "...", "code": "INVALID_SERVER_NAME"}` | `POST /api/v1/setup` or `PUT /api/v1/system/config` submitted a `server_name` / `name` exceeding 80 characters or containing control characters (`PUT /api/v1/system/config` also ignores empty whitespace when omitted). | Enforce trimmed 1–80 character server name validation without control characters. |
 | `400 Bad Request` | `{"error": "...", "code": "INVALID_USERNAME"}` / `"INVALID_AVATAR_COLOR"` / `"INVALID_PIN"` / `"ADMIN_REQUIRES_PIN"` / `"ADMIN_CANNOT_BE_RESTRICTED"` / `"UNKNOWN_LIBRARY"` / `"CONFLICTING_PIN_ACTION"` / `"CURRENT_PIN_REQUIRED"` | First-run setup (`POST /api/v1/setup`), user creation, or profile update failed validation (empty/`>64`-char/control-char username, non-`#RRGGBB` avatar color, non-4-digit PIN, missing PIN on `admin` profile, attempting to restrict library access on an `admin` profile, unknown library ID in `allowed_library_ids`, both `new_pin`/`pin` and `clear_pin: true`, or missing `current_pin` when modifying an existing PIN on `PATCH /api/v1/users/me`). | Highlight the offending field inline and keep wizard/modal state intact. |
 | `400 Bad Request` | `{"error": "TMDB_NOT_CONFIGURED", "message": "..."}` / `"INVALID_TITLE"` / `"INVALID_RATING"` / `"BLOCKED_URL"` / `"UNSUPPORTED_IMAGE"` / `"ARTWORK_TOO_LARGE"` | TMDb disabled or missing API key on `/tmdb/*`, empty title or out-of-range rating (`0.0..=10.0`) on `PATCH /api/v1/items/{id}/metadata`, or rejected custom artwork URL. | Prompt admin to configure TMDb under `Administration > Metadata & TMDb` or validate form inputs. |
+| `400 Bad Request` | `{"code": "INVALID_BACKUP" \| "BACKUP_NO_ADMIN" \| "BACKUP_NEWER_SCHEMA" \| "INVALID_SETTINGS", "error": "..."}` | Restore target is not a valid Kadr SQLite 3 database / failed `PRAGMA integrity_check`, contains zero `admin` profiles (`BACKUP_NO_ADMIN`), was created by a newer Kadr schema version (`BACKUP_NEWER_SCHEMA`), or `backup_retention` is outside `1..=30` (`INVALID_SETTINGS`). | Surface `error` banner in the maintenance UI; upgrade Kadr before restoring a `BACKUP_NEWER_SCHEMA` snapshot. |
 | `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT — including invalid/expired/revoked credentials supplied on `Option<AuthUser>` `<img src>` / `<track src>` / SSE routes — or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
 | `401 Unauthorized` | `{"error": "Current PIN is incorrect", "code": "INVALID_CURRENT_PIN"}` | Incorrect `current_pin` supplied to `PATCH /api/v1/users/me`. | Keep user signed in and display an inline error on the Current PIN input. |
 | `403 Forbidden` | `{"error": "Forbidden"}` | Non-owner, non-admin caller attempting to update, add/remove/reorder items, or delete another user's public playlist; or `Standard` user attempting to read/save/reset `scope_user_id=global` or another user's scoped screen layout. | Hide edit/reorder/delete controls whenever `summary.is_editable == false`, and lock non-admin Layout Studio sessions to `scope_user_id=me`. |
@@ -3382,6 +3484,8 @@ try {
 | `409 Conflict` | `{"error": "...", "code": "USERNAME_TAKEN"}` / `"LAST_ADMIN"` / `"CANNOT_DELETE_SELF"` | Case-insensitive duplicate username on create/rename, attempting to delete or demote the sole remaining `admin`, or attempting to `DELETE /api/v1/users/{id}` on the caller's own active profile. | Display server conflict message (`USERNAME_TAKEN`, `LAST_ADMIN`, `CANNOT_DELETE_SELF`) and disable self-delete / sole-admin demotion in admin UIs. |
 | `409 Conflict` | `{"error": "PLAYBACK_REQUIRES_TRANSCODE", "hls_url": "/api/v1/media/{id}/hls/master.m3u8"}` | `GET /api/v1/stream/{id}` resolved a `"transcode"`-mode plugin item that cannot be raw-streamed. | Switch player to `hls_url` (appending `video_codec`, `audio_codec`, optional `max_height`, and `?token=` / `&unlocked=`). |
 | `409 Conflict` | `{"error": "PLAYBACK_DIRECT_ONLY", "url": "<external_url>"}` | `GET /api/v1/media/{id}/hls/master.m3u8` called on a `"direct"`-mode plugin item (never passed to server `ffmpeg`). | Open `url` directly in the client media player (or play `/api/v1/stream/{id}`). |
+| `409 Conflict` | `{"code": "MAINTENANCE_BUSY", "error": "Another backup, restore, or cache cleanup operation is currently in progress"}` | Concurrent backup creation, database restore, or orphan cache GC triggered while another maintenance operation holds the server mutex. | Disable maintenance action buttons while a request is in flight and retry once the active operation completes. |
+| `413 Payload Too Large` | `{"code": "BACKUP_TOO_LARGE", "error": "Uploaded backup exceeds 512 MiB limit"}` | `POST /api/v1/admin/backups/restore-upload` body exceeded `512 MiB`. | Reject oversized backup uploads client-side or restore via local vault `<data_dir>/backups/`. |
 | `416 Range Not Satisfiable` | Unsatisfiable Range | Video seek requested a byte offset beyond the file's or upstream proxy resource's total size. | Clamp seek offset to `[0, total_size - 1]`. |
 | `429 Too Many Requests` | Rate Limited / `{"error": "Transcoding capacity exceeded"}` | Exceeded 5 consecutive failed PIN attempts (`retry_after_seconds`), or `HlsSessionManager` reached `max_concurrent_transcodes`. | Display PIN lockout countdown or notify user that server transcode slots are full. |
 | `502 Bad Gateway` | `{"error": "PLUGIN_BAD_RESPONSE", "message": "..."}` | Plugin returned `4xx` / malformed descriptor, proxy target blocked by SSRF private-IP guard, or upstream `proxy` origin returned status outside `{200, 206, 416}`. | Show upstream source error toast and offer retry or alternate title. |

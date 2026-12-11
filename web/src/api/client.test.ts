@@ -2045,6 +2045,229 @@ describe('Initial First-Run Setup API', () => {
   });
 });
 
+describe('ApiClient maintenance, backups & cache GC', () => {
+  let client: ApiClient;
+  let mockFetch: ReturnType<typeof vi.fn>;
+
+  const jsonResponse = (body: unknown, status = 200) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: 'OK',
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockFetch = vi.fn();
+    globalThis.fetch = mockFetch;
+    client = new ApiClient();
+    client.setToken('admin-jwt-token');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('fetches maintenance status and updates maintenance settings', async () => {
+    const statusPayload = {
+      settings: {
+        backup_schedule: 'off' as const,
+        backup_retention: 7,
+        last_scheduled_backup_at: null,
+        last_gc_at: null,
+      },
+      storage: {
+        database_bytes: 524288,
+        backups_bytes: 262144,
+        total_cache_bytes: 1048576,
+        thumbnails: { bytes: 204800, file_count: 5 },
+        artwork: { bytes: 409600, file_count: 4 },
+        storyboards: { bytes: 307200, file_count: 2 },
+        subtitles: { bytes: 81920, file_count: 3 },
+        subtitles_cache: { bytes: 45056, file_count: 3 },
+      },
+      backups: [
+        {
+          filename: 'kadr-manual-20261211-200000.db',
+          kind: 'manual' as const,
+          size_bytes: 262144,
+          created_at: 1797019200,
+        },
+      ],
+    };
+
+    mockFetch.mockResolvedValueOnce(jsonResponse(statusPayload));
+    const status = await client.getMaintenanceStatus();
+    expect(status).toEqual(statusPayload);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/admin/maintenance/status');
+    expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer admin-jwt-token');
+
+    const updatedSettings = {
+      backup_schedule: 'daily' as const,
+      backup_retention: 14,
+      last_scheduled_backup_at: null,
+      last_gc_at: null,
+    };
+    mockFetch.mockResolvedValueOnce(jsonResponse(updatedSettings));
+    const saved = await client.updateMaintenanceSettings({
+      backup_schedule: 'daily',
+      backup_retention: 14,
+    });
+    expect(saved).toEqual(updatedSettings);
+    const [url, init] = mockFetch.mock.calls[1];
+    expect(url).toBe('/api/v1/admin/maintenance/settings');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body)).toEqual({
+      backup_schedule: 'daily',
+      backup_retention: 14,
+    });
+  });
+
+  it('creates, downloads, and deletes vault backups', async () => {
+    const createdEntry = {
+      backup: {
+        filename: 'kadr-manual-20261211-210000.db',
+        kind: 'manual' as const,
+        size_bytes: 300000,
+        created_at: 1797022800,
+      },
+    };
+    mockFetch.mockResolvedValueOnce(jsonResponse(createdEntry, 201));
+    const created = await client.createBackup();
+    expect(created).toEqual(createdEntry);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/admin/backups');
+    expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+
+    const fakeBlob = new Blob(['SQLite format 3\0'], { type: 'application/vnd.sqlite3' });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/vnd.sqlite3' }),
+      blob: async () => fakeBlob,
+    });
+    const downloaded = await client.downloadBackup('kadr-manual-20261211-210000.db');
+    expect(downloaded).toBe(fakeBlob);
+    expect(mockFetch.mock.calls[1][0]).toBe(
+      '/api/v1/admin/backups/kadr-manual-20261211-210000.db'
+    );
+    expect(mockFetch.mock.calls[1][1].method).toBe('GET');
+    expect(mockFetch.mock.calls[1][1].headers.Authorization).toBe('Bearer admin-jwt-token');
+
+    // Download error handling
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ error: 'Backup not found' }),
+    });
+    await expect(client.downloadBackup('missing.db')).rejects.toThrow('Backup not found');
+
+    // Delete backup (204 No Content)
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 204,
+      headers: new Headers(),
+    });
+    await client.deleteBackup('kadr-manual-20261211-210000.db');
+    expect(mockFetch.mock.calls[3][0]).toBe(
+      '/api/v1/admin/backups/kadr-manual-20261211-210000.db'
+    );
+    expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
+  });
+
+  it('restores from vault backup and from uploaded file (including error codes)', async () => {
+    const restoreRes = {
+      restored_from: 'kadr-manual-20261211-210000.db',
+      safety_backup: {
+        filename: 'kadr-pre-restore-20261211-211000.db',
+        kind: 'pre_restore' as const,
+        size_bytes: 310000,
+        created_at: 1797023400,
+      },
+      reconciled_dangling_subtitles: 1,
+      reconciled_dangling_artwork: 2,
+      session_token: 'rotated-admin-jwt',
+      requires_relogin: false,
+    };
+
+    mockFetch.mockResolvedValueOnce(jsonResponse(restoreRes));
+    const res1 = await client.restoreBackup('kadr-manual-20261211-210000.db');
+    expect(res1).toEqual(restoreRes);
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      '/api/v1/admin/backups/kadr-manual-20261211-210000.db/restore'
+    );
+    expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+
+    const uploadBlob = new Blob(['SQLite format 3\0'], { type: 'application/octet-stream' });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        ...restoreRes,
+        restored_from: 'my backup.db',
+      }),
+    });
+    const res2 = await client.restoreBackupUpload(uploadBlob, 'my backup.db');
+    expect(res2.restored_from).toBe('my backup.db');
+    expect(mockFetch.mock.calls[1][0]).toBe(
+      '/api/v1/admin/backups/restore-upload?filename=my%20backup.db'
+    );
+    expect(mockFetch.mock.calls[1][1].method).toBe('POST');
+    expect(mockFetch.mock.calls[1][1].headers).toMatchObject({
+      'Content-Type': 'application/octet-stream',
+      Authorization: 'Bearer admin-jwt-token',
+    });
+    expect(mockFetch.mock.calls[1][1].body).toBe(uploadBlob);
+
+    // Upload error preserves ApiError status and code
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        code: 'BACKUP_NO_ADMIN',
+        error: 'Backup contains no administrator user account',
+      }),
+    });
+    await expect(client.restoreBackupUpload(uploadBlob)).rejects.toMatchObject({
+      status: 400,
+      code: 'BACKUP_NO_ADMIN',
+      message: 'Backup contains no administrator user account',
+    });
+  });
+
+  it('runs cache GC in dry-run and live cleanup modes', async () => {
+    const gcReport = {
+      dry_run: true,
+      total_orphan_files: 6,
+      total_reclaimed_bytes: 2097152,
+      dangling_db_rows_cleaned: 0,
+      thumbnails: { orphan_files: 2, reclaimed_bytes: 524288 },
+      artwork: { orphan_files: 1, reclaimed_bytes: 524288 },
+      storyboards: { orphan_files: 1, reclaimed_bytes: 524288 },
+      subtitles: { orphan_files: 1, reclaimed_bytes: 262144 },
+      subtitles_cache: { orphan_files: 1, reclaimed_bytes: 262144 },
+    };
+
+    mockFetch.mockResolvedValueOnce(jsonResponse(gcReport));
+    const dryRes = await client.runCacheGc(true);
+    expect(dryRes).toEqual(gcReport);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/admin/cache/gc');
+    expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({ dry_run: true });
+
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ...gcReport, dry_run: false, dangling_db_rows_cleaned: 2 }));
+    const liveRes = await client.runCacheGc(false);
+    expect(liveRes.dry_run).toBe(false);
+    expect(liveRes.dangling_db_rows_cleaned).toBe(2);
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({ dry_run: false });
+  });
+});
+
+
 
 
 

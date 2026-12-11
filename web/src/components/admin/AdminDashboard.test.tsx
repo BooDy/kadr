@@ -120,6 +120,25 @@ describe('AdminDashboard Component', () => {
       wal_size_bytes: 4096,
       timestamp: Date.now(),
     });
+    vi.spyOn(api, 'getMaintenanceStatus').mockResolvedValue({
+      settings: {
+        backup_schedule: 'off',
+        backup_retention: 7,
+        last_scheduled_backup_at: null,
+        last_gc_at: null,
+      },
+      storage: {
+        database_bytes: 1048576,
+        backups_bytes: 262144,
+        total_cache_bytes: 524288,
+        thumbnails: { bytes: 131072, file_count: 2 },
+        artwork: { bytes: 131072, file_count: 2 },
+        storyboards: { bytes: 131072, file_count: 1 },
+        subtitles: { bytes: 65536, file_count: 1 },
+        subtitles_cache: { bytes: 65536, file_count: 1 },
+      },
+      backups: [],
+    });
   });
 
   it('renders admin header and tabs with initial libraries and multiple paths', async () => {
@@ -895,6 +914,26 @@ describe('AdminDashboard Component', () => {
       ).toBeInTheDocument();
       expect(screen.getByDisplayValue('en, ar')).toBeInTheDocument();
       expect(screen.getByText('Configured (••••9012)')).toBeInTheDocument();
+    });
+  });
+
+  it('renders MaintenancePanel (Database Backups & Restore and Orphan Cache Cleanup) inside Server Configuration tab', async () => {
+    render(<AdminDashboard />);
+    await waitFor(() => expect(screen.getByText('Featured Movies')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Server Configuration/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /Server & Pipeline Configuration/i })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: /Database Backups & Restore/i })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: /Storage Footprint & Orphan Cache Cleanup/i })
+      ).toBeInTheDocument();
+      expect(api.getMaintenanceStatus).toHaveBeenCalled();
     });
   });
 });

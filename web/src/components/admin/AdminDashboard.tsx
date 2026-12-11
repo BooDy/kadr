@@ -33,6 +33,7 @@ import { PluginsPanel } from './PluginsPanel';
 import { MetadataSettingsPanel } from './MetadataSettingsPanel';
 import { SubtitleSettingsPanel } from './SubtitleSettingsPanel';
 import { UsersPanel } from './UsersPanel';
+import { MaintenancePanel } from './MaintenancePanel';
 
 export type AdminTab =
   | 'libraries'
@@ -50,6 +51,7 @@ export interface AdminDashboardProps {
   onClose?: () => void;
   onPlayItem?: (itemId: number) => void;
   onLibrariesChange?: () => void;
+  onRequiresRelogin?: () => void;
   initialTab?: AdminTab;
 }
 
@@ -59,6 +61,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onClose,
   onPlayItem,
   onLibrariesChange,
+  onRequiresRelogin,
   initialTab,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab || 'libraries');
@@ -923,6 +926,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             </div>
           </form>
+
+          <MaintenancePanel
+            onDatabaseRestored={() => {
+              void loadData();
+              onLibrariesChange?.();
+            }}
+            onRequiresRelogin={onRequiresRelogin}
+          />
         </div>
       )}
 
