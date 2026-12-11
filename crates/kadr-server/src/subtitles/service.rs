@@ -122,6 +122,11 @@ impl SubtitleDeliveryService {
         &self.media_repo
     }
 
+    /// Clears the in-memory set of items whose embedded subtitle streams have been lazily probed.
+    pub fn clear_probed_cache(&self) {
+        self.probed_embedded_items.lock().unwrap().clear();
+    }
+
     /// Retrieves a subtitle track record by ID.
     pub async fn get_track(
         &self,

@@ -522,6 +522,43 @@ impl LayoutRegistry {
 
         Ok(())
     }
+
+    /// Resets the registry to factory built-in screens (`Home`, `Movies`, `Shows`), reloads
+    /// optional disk overrides, reloads SQLite `scoped_entries`, and ensures default screens are
+    /// registered for all `active_libraries`.
+    pub fn reset_and_reload(
+        &self,
+        config_screens_dir: Option<&Path>,
+        data_screens_dir: Option<&Path>,
+        scoped_entries: Vec<StoredLayoutOverride>,
+        active_libraries: &[kadr_core::models::Library],
+    ) {
+        {
+            let mut inner = self.inner.write().expect("layout registry lock poisoned");
+            inner.order.clear();
+            inner.screens.clear();
+            inner.scoped_overrides.clear();
+            inner.disk_overridden.clear();
+        }
+        self.register_screen(default_home_layout());
+        self.register_screen(default_movies_layout());
+        self.register_screen(default_shows_layout());
+
+        if let Some(dir) = config_screens_dir.filter(|d| d.exists()) {
+            let _ = self.load_overrides_from_dir(dir);
+        }
+        if let Some(dir) = data_screens_dir.filter(|d| d.exists()) {
+            let _ = self.load_overrides_from_dir(dir);
+        }
+
+        self.load_scoped_overrides(scoped_entries);
+
+        for lib in active_libraries {
+            if self.find_screen_for_library(&lib.id, &lib.name).is_none() {
+                self.register_screen(default_library_layout(&lib.id, &lib.name));
+            }
+        }
+    }
 }
 
 /// Builds the default `Home` screen layout.

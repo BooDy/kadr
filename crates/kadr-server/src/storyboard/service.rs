@@ -118,6 +118,58 @@ impl StoryboardService {
         self.inner.frame_generations.load(Ordering::SeqCst)
     }
 
+    pub fn cache_root(&self) -> &Path {
+        &self.inner.cache_root
+    }
+
+    pub fn is_source_in_flight(&self, source_hash: &str) -> bool {
+        let guard = match self.inner.in_flight.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.contains(source_hash)
+    }
+
+    /// Computes valid `path_hash` keys (raw + canonical) for an item and, when the media file is
+    /// currently accessible on disk and has a valid storyboard plan, its current `source_hash`.
+    /// When the media file is temporarily unmounted/unreachable, returns `None` for `source_hash`
+    /// so callers preserve existing `<source_hash>` directories for those `path_hash` keys.
+    pub async fn expected_cache_hashes(
+        &self,
+        file_path: &Path,
+        duration_seconds: i64,
+    ) -> (HashSet<String>, Option<String>) {
+        let mut path_hashes = HashSet::new();
+        path_hashes.insert(Self::path_hash_from_canonical(file_path));
+        if let Ok(canon) = tokio::fs::canonicalize(file_path).await {
+            path_hashes.insert(Self::path_hash_from_canonical(&canon));
+        }
+
+        let current_source_hash = match (
+            compute_storyboard_plan(
+                duration_seconds,
+                self.inner.settings.interval_secs,
+                self.inner.settings.tile_width,
+            ),
+            Self::file_fingerprint(file_path).await,
+        ) {
+            (Some(plan), Ok((canonical, mtime_secs, mtime_nanos, file_size))) => {
+                path_hashes.insert(Self::path_hash_from_canonical(&canonical));
+                Some(Self::compute_source_hash(
+                    &canonical,
+                    mtime_secs,
+                    mtime_nanos,
+                    file_size,
+                    plan.tile_width,
+                    plan.interval_ms,
+                ))
+            }
+            _ => None,
+        };
+
+        (path_hashes, current_source_hash)
+    }
+
     pub fn path_hash(file_path: &Path) -> String {
         let canonical =
             std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
