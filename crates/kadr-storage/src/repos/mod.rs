@@ -19,7 +19,7 @@ pub use layout_override_repo::{
     LayoutOverrideRepo, LayoutOverrideRepository, StoredLayoutOverride,
 };
 pub use library_repo::{LibraryRepo, LibraryRepository};
-pub use media_item_repo::{MediaItemRepo, MediaItemRepository};
+pub use media_item_repo::{MediaCacheRef, MediaItemRepo, MediaItemRepository};
 pub use playback_error_repo::PlaybackErrorRepository;
 pub use playback_repo::PlaybackRepository;
 pub use playlist_repo::PlaylistRepository;

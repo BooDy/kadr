@@ -149,6 +149,25 @@ impl SubtitleRepository {
         .await?
     }
 
+    pub async fn list_all(&self) -> Result<Vec<SubtitleTrack>> {
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT id, media_item_id, source, language, title, format, file_path,
+                        stream_index, is_default, is_forced, created_at
+                 FROM media_subtitles
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], map_subtitle_row)?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r?);
+            }
+            Ok(list)
+        })
+        .await?
+    }
+
     pub async fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.pool.get().await?;
         conn.interact(move |c| {

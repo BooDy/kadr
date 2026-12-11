@@ -54,6 +54,19 @@ fn sync_poster_extra_from(meta: &mut MediaMetadata, ex_meta: &MediaMetadata) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaCacheRef {
+    pub id: i64,
+    pub library_id: String,
+    pub item_type: MediaType,
+    pub file_path: PathBuf,
+    pub duration_seconds: i64,
+    pub video_codec: Option<String>,
+    pub container: Option<String>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct MediaItemRepository {
     pool: Pool,
@@ -1525,6 +1538,90 @@ impl MediaItemRepository {
 
     /// Deduplicates media items in storage that point to the same physical file on disk (via symlinks, hardlinks, or alias paths).
     /// Preserves user playback states, playlist items, and user favorites by migrating them to the canonical item.
+    pub async fn list_cache_references(&self) -> Result<Vec<MediaCacheRef>> {
+        let conn = self.pool.get().await?;
+        conn.interact(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, library_id, item_type, file_path, duration_seconds,
+                        video_codec, container,
+                        json_extract(metadata, '$.poster_path'),
+                        json_extract(metadata, '$.backdrop_path')
+                 FROM media_items
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let item_type_str: String = row.get(2)?;
+                let item_type: MediaType = serde_json::from_str(&format!("\"{item_type_str}\""))
+                    .unwrap_or(MediaType::Unknown);
+                let file_path_str: String = row.get(3)?;
+                Ok(MediaCacheRef {
+                    id: row.get(0)?,
+                    library_id: row.get(1)?,
+                    item_type,
+                    file_path: PathBuf::from(file_path_str),
+                    duration_seconds: row.get(4)?,
+                    video_codec: row.get(5)?,
+                    container: row.get(6)?,
+                    poster_path: row.get(7)?,
+                    backdrop_path: row.get(8)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+        .await?
+    }
+
+    pub async fn clear_missing_artwork_slots(
+        &self,
+        item_id: i64,
+        clear_poster: bool,
+        clear_backdrop: bool,
+    ) -> Result<bool> {
+        if !clear_poster && !clear_backdrop {
+            return Ok(false);
+        }
+        let conn = self.pool.get().await?;
+        conn.interact(move |c| {
+            let existing_raw: Option<String> = c
+                .query_row(
+                    "SELECT metadata FROM media_items WHERE id = ?1",
+                    params![item_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = existing_raw else {
+                return Ok(false);
+            };
+            let mut meta: MediaMetadata = serde_json::from_str(&raw).unwrap_or_default();
+            let mut changed = false;
+            if clear_poster && meta.poster_path.is_some() {
+                meta.poster_path = None;
+                meta.extra.remove("poster_source");
+                meta.extra.remove("poster_rev");
+                changed = true;
+            }
+            if clear_backdrop && meta.backdrop_path.is_some() {
+                meta.backdrop_path = None;
+                changed = true;
+            }
+            if !changed {
+                return Ok(false);
+            }
+            let json_str = serde_json::to_string(&meta)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            let rows = c.execute(
+                "UPDATE media_items SET metadata = ?1 WHERE id = ?2",
+                params![json_str, item_id],
+            )?;
+            Ok(rows > 0)
+        })
+        .await?
+    }
+
     pub async fn deduplicate_media_items(&self) -> Result<usize> {
         let conn = self.pool.get().await?;
         conn.interact(|c| {

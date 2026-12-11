@@ -2,6 +2,12 @@ use crate::error::Result;
 use rusqlite::Connection;
 use rusqlite_migration::{Migrations, M};
 
+pub const LATEST_SCHEMA_VERSION: u32 = 19;
+
+pub fn latest_schema_version() -> u32 {
+    LATEST_SCHEMA_VERSION
+}
+
 pub fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(include_str!("migrations/001_initial_schema.sql")),
