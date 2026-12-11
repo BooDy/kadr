@@ -477,8 +477,7 @@ mod tests {
         let repo = SettingsRepository::new(pool);
 
         // 1. Env fallback activates provider when SQLite has no row yet
-        let initial =
-            load_subtitle_settings_with_env(&repo, Some("env-os-key-9988"), None).await;
+        let initial = load_subtitle_settings_with_env(&repo, Some("env-os-key-9988"), None).await;
         assert_eq!(initial.preferred_languages, vec!["en"]);
         assert!(initial.opensubtitles.is_active());
         assert_eq!(

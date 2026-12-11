@@ -456,7 +456,10 @@ mod tests {
 
     #[test]
     fn test_parse_numeric_imdb_id_and_language_mapping() {
-        assert_eq!(parse_numeric_imdb_id("tt1375666").as_deref(), Some("1375666"));
+        assert_eq!(
+            parse_numeric_imdb_id("tt1375666").as_deref(),
+            Some("1375666")
+        );
         assert_eq!(parse_numeric_imdb_id("tt0076759").as_deref(), Some("76759"));
         assert_eq!(parse_numeric_imdb_id("1375666").as_deref(), Some("1375666"));
         assert_eq!(parse_numeric_imdb_id("tt0000"), None);

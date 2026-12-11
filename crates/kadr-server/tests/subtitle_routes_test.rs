@@ -551,7 +551,9 @@ async fn test_search_and_download_flow_with_mock_opensubtitles() {
         .await
         .unwrap();
     let legacy_track: Value = serde_json::from_slice(&legacy_bytes).unwrap();
-    let legacy_track_id = legacy_track["id"].as_i64().expect("expected legacy track id");
+    let legacy_track_id = legacy_track["id"]
+        .as_i64()
+        .expect("expected legacy track id");
     let legacy_saved_path = ctx
         .subtitle_service
         .data_dir()
@@ -1470,12 +1472,12 @@ async fn test_admin_subtitle_settings_rbac_and_hot_reload_dual_providers() {
     );
     let matches = search_json["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 2);
-    assert!(matches.iter().any(|m| m["provider"] == "opensubtitles" && m["id"] == "os:112233"));
-    assert!(
-        matches
-            .iter()
-            .any(|m| m["provider"] == "subdl" && m["id"] == "sd:/subtitle/3197651-3213944.zip")
-    );
+    assert!(matches
+        .iter()
+        .any(|m| m["provider"] == "opensubtitles" && m["id"] == "os:112233"));
+    assert!(matches
+        .iter()
+        .any(|m| m["provider"] == "subdl" && m["id"] == "sd:/subtitle/3197651-3213944.zip"));
 
     // 7. Malformed non-numeric "os:abc" returns 400 Bad Request (not 502)
     let malformed_dl = app

@@ -20,6 +20,38 @@ permissions:
 
 jobs:
   # =========================================================================
+  # 0. Rust Quality & Test Gate (Keep tag releases aligned with main CI)
+  # =========================================================================
+  rust-check:
+    name: Rust (Format, Clippy, Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Configure Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check code formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy linter
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Install system dependencies (ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  # =========================================================================
   # 1. Compile Frontend SPA Bundle
   # =========================================================================
   build-web:
@@ -61,7 +93,7 @@ jobs:
   build-linux-packages:
     name: Package Linux (${{ matrix.target }})
     runs-on: ubuntu-latest
-    needs: [build-web]
+    needs: [rust-check, build-web]
     strategy:
       fail-fast: false
       matrix:

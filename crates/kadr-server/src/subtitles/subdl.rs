@@ -601,10 +601,7 @@ mod tests {
                     }
 
                     assert_eq!(params.get("type").map(String::as_str), Some("movie"));
-                    assert_eq!(
-                        params.get("imdb_id").map(String::as_str),
-                        Some("tt1375666")
-                    );
+                    assert_eq!(params.get("imdb_id").map(String::as_str), Some("tt1375666"));
 
                     (
                         StatusCode::OK,

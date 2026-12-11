@@ -270,15 +270,18 @@ pub async fn put_subtitle_settings(
     Extension(online_subtitles): Extension<Arc<OnlineSubtitleService>>,
     Json(update): Json<SubtitleSettingsUpdate>,
 ) -> Result<Json<SubtitleSettingsResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let updated = online_subtitles.update_settings(update).await.map_err(|msg| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "INVALID_SETTINGS",
-                "message": msg,
-            })),
-        )
-    })?;
+    let updated = online_subtitles
+        .update_settings(update)
+        .await
+        .map_err(|msg| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "INVALID_SETTINGS",
+                    "message": msg,
+                })),
+            )
+        })?;
     Ok(Json(updated.to_response()))
 }
 

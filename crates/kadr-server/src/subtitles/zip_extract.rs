@@ -149,12 +149,12 @@ fn find_eocd_offset(bytes: &[u8]) -> Result<usize, ZipExtractError> {
 
 fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCdEntry>, ZipExtractError> {
     let eocd_pos = find_eocd_offset(bytes)?;
-    let total_entries = read_u16_le(bytes, eocd_pos + 10).ok_or_else(|| {
-        ZipExtractError::InvalidArchive("Truncated EOCD entry count".to_string())
-    })? as usize;
-    let cd_offset = read_u32_le(bytes, eocd_pos + 16).ok_or_else(|| {
-        ZipExtractError::InvalidArchive("Truncated EOCD offset".to_string())
-    })? as usize;
+    let total_entries = read_u16_le(bytes, eocd_pos + 10)
+        .ok_or_else(|| ZipExtractError::InvalidArchive("Truncated EOCD entry count".to_string()))?
+        as usize;
+    let cd_offset = read_u32_le(bytes, eocd_pos + 16)
+        .ok_or_else(|| ZipExtractError::InvalidArchive("Truncated EOCD offset".to_string()))?
+        as usize;
 
     if total_entries == 0 {
         return Err(ZipExtractError::NoSubtitleFound);
@@ -179,17 +179,15 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCdEntry>, ZipExtractEr
                 "Invalid Central Directory file header signature".to_string(),
             ));
         }
-        let flags = read_u16_le(bytes, cursor + 8).ok_or_else(|| {
-            ZipExtractError::InvalidArchive("Truncated CD flags".to_string())
-        })?;
+        let flags = read_u16_le(bytes, cursor + 8)
+            .ok_or_else(|| ZipExtractError::InvalidArchive("Truncated CD flags".to_string()))?;
         if (flags & 0x0001) != 0 {
             return Err(ZipExtractError::InvalidArchive(
                 "Encrypted ZIP entries are not supported".to_string(),
             ));
         }
-        let compression_method = read_u16_le(bytes, cursor + 10).ok_or_else(|| {
-            ZipExtractError::InvalidArchive("Truncated CD method".to_string())
-        })?;
+        let compression_method = read_u16_le(bytes, cursor + 10)
+            .ok_or_else(|| ZipExtractError::InvalidArchive("Truncated CD method".to_string()))?;
         let compressed_size = read_u32_le(bytes, cursor + 20).ok_or_else(|| {
             ZipExtractError::InvalidArchive("Truncated CD compressed size".to_string())
         })? as usize;

@@ -240,11 +240,7 @@ impl OnlineSubtitleService {
             if sd_active {
                 Some(
                     self.subdl
-                        .search_with_context(
-                            Some(&settings.subdl.api_key),
-                            &ctx,
-                            &requested_langs,
-                        )
+                        .search_with_context(Some(&settings.subdl.api_key), &ctx, &requested_langs)
                         .await,
                 )
             } else {
@@ -569,9 +565,7 @@ fn detect_codec_from_str(raw: &str) -> Option<CodecTier> {
     }
 }
 
-const NON_RELEASE_GROUP_SUFFIXES: &[&str] = &[
-    "dl", "ray", "hd", "hdrip", "dd5", "dts", "atmos",
-];
+const NON_RELEASE_GROUP_SUFFIXES: &[&str] = &["dl", "ray", "hd", "hdrip", "dd5", "dts", "atmos"];
 
 fn extract_trailing_release_group(file_name: &str) -> Option<String> {
     let stem = strip_known_extension(file_name);

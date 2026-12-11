@@ -12,10 +12,10 @@ pub use online::{
 pub use opensubtitles::{OpenSubtitlesClient, OpenSubtitlesError};
 pub use service::{SubtitleDeliveryService, SubtitleServiceError, MAX_SUBTITLE_TEXT_BYTES};
 pub use settings::{
-    load_subtitle_settings, load_subtitle_settings_with_env, mask_api_key,
-    normalize_language_code, parse_language_list, update_subtitle_settings,
-    HearingImpairedPreference, ProviderSettingsStatus, StoredProviderSettings,
-    StoredSubtitleSettings, SubtitleSettingsResponse, SubtitleSettingsUpdate,
+    load_subtitle_settings, load_subtitle_settings_with_env, mask_api_key, normalize_language_code,
+    parse_language_list, update_subtitle_settings, HearingImpairedPreference,
+    ProviderSettingsStatus, StoredProviderSettings, StoredSubtitleSettings,
+    SubtitleSettingsResponse, SubtitleSettingsUpdate,
 };
 pub use subdl::{validate_subdl_path, SubDLClient, SubDLError};
 pub use zip_extract::{
