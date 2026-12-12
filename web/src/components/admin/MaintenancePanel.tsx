@@ -24,10 +24,12 @@ import type {
   CacheGcReport,
   MaintenanceStatusResponse,
   StorageBreakdown,
+  User,
 } from '../../types';
 
 export interface MaintenancePanelProps {
   onDatabaseRestored?: () => void;
+  onCurrentUserUpdated?: (user: User) => void;
   onRequiresRelogin?: () => void;
 }
 
@@ -95,6 +97,7 @@ const EMPTY_STORAGE: StorageBreakdown = {
 
 export const MaintenancePanel: React.FC<MaintenancePanelProps> = ({
   onDatabaseRestored,
+  onCurrentUserUpdated,
   onRequiresRelogin,
 }) => {
   const [status, setStatus] = useState<MaintenanceStatusResponse | null>(null);
@@ -278,12 +281,32 @@ export const MaintenancePanel: React.FC<MaintenancePanelProps> = ({
 
       if (resp.requires_relogin) {
         api.clearToken();
+        if (typeof api.clearUnlockedTokens === 'function') {
+          api.clearUnlockedTokens();
+        }
         onRequiresRelogin?.();
         return;
       }
 
       if (resp.session_token) {
         api.setToken(resp.session_token);
+      }
+      if (typeof api.clearUnlockedTokens === 'function') {
+        api.clearUnlockedTokens();
+      }
+      if (typeof api.getCurrentUser === 'function') {
+        try {
+          const maybeUser = api.getCurrentUser();
+          if (maybeUser && typeof maybeUser.then === 'function') {
+            const me = await maybeUser;
+            if (me) {
+              api.setUser?.(me);
+              onCurrentUserUpdated?.(me);
+            }
+          }
+        } catch {
+          // Non-fatal: keep rotated session token and refresh status/libraries
+        }
       }
 
       await loadStatus(false);

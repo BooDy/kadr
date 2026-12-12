@@ -130,6 +130,19 @@ impl StoryboardService {
         guard.contains(source_hash)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_source_in_flight_for_test(&self, source_hash: &str, active: bool) {
+        let mut guard = match self.inner.in_flight.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if active {
+            guard.insert(source_hash.to_string());
+        } else {
+            guard.remove(source_hash);
+        }
+    }
+
     /// Computes valid `path_hash` keys (raw + canonical) for an item and, when the media file is
     /// currently accessible on disk and has a valid storyboard plan, its current `source_hash`.
     /// When the media file is temporarily unmounted/unreachable, returns `None` for `source_hash`

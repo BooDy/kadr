@@ -1378,13 +1378,14 @@ export class ApiClient {
     );
     if (!response.ok) {
       let msg = `HTTP ${response.status}`;
+      let errJson: { error?: string; code?: string } | null = null;
       try {
-        const errJson = await response.json();
+        errJson = await response.json();
         if (errJson?.error) msg = errJson.error;
       } catch {
         // ignore non-json error body
       }
-      throw new ApiError(response.status, msg);
+      throw new ApiError(response.status, msg, errJson, errJson?.code);
     }
     return response.blob();
   }

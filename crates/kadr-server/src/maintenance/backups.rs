@@ -167,6 +167,9 @@ struct TempFileCleanup(PathBuf);
 impl Drop for TempFileCleanup {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
     }
 }
 
@@ -271,7 +274,7 @@ impl MaintenanceService {
             None => (None, true),
         };
 
-        // Reload AppConfig server.name & plugin settings
+        // Reload AppConfig server.name & plugin settings against startup baselines
         let saved_server_name = self
             .settings_repo
             .get(SERVER_NAME_SETTING_KEY)
@@ -279,12 +282,12 @@ impl MaintenanceService {
             .ok()
             .flatten()
             .and_then(|raw| validate_server_name(&raw).ok());
-        let base_plugins = { self.config.read().await.plugins.clone() };
+        let base_plugins = self.base_plugin_settings.clone();
         let reloaded_plugins =
             crate::plugins::settings::load_plugin_settings(&self.settings_repo, base_plugins).await;
         let (data_dir, debounce_millis) = {
             let mut cfg = self.config.write().await;
-            cfg.server.name = saved_server_name.unwrap_or_else(|| "Kadr Media Server".to_string());
+            cfg.server.name = saved_server_name.unwrap_or_else(|| self.base_server_name.clone());
             cfg.plugins = reloaded_plugins;
             (cfg.server.data_dir.clone(), cfg.scanner.debounce_millis)
         };
@@ -517,5 +520,24 @@ mod tests {
         );
         assert!(remaining.iter().any(|b| b.kind == BackupKind::Manual));
         assert!(remaining.iter().any(|b| b.kind == BackupKind::PreRestore));
+    }
+
+    #[test]
+    fn test_temp_file_cleanup_removes_sqlite_wal_shm_and_journal_sidecars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join(".stage-restore-test.db");
+        let wal = tmp.path().join(".stage-restore-test.db-wal");
+        let shm = tmp.path().join(".stage-restore-test.db-shm");
+        let journal = tmp.path().join(".stage-restore-test.db-journal");
+
+        for p in [&db, &wal, &shm, &journal] {
+            std::fs::write(p, b"sidecar").unwrap();
+        }
+        {
+            let _guard = TempFileCleanup(db.clone());
+        }
+        for p in [&db, &wal, &shm, &journal] {
+            assert!(!p.exists(), "expected {:?} to be cleaned up", p);
+        }
     }
 }

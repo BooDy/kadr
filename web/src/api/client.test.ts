@@ -2155,14 +2155,19 @@ describe('ApiClient maintenance, backups & cache GC', () => {
     expect(mockFetch.mock.calls[1][1].method).toBe('GET');
     expect(mockFetch.mock.calls[1][1].headers.Authorization).toBe('Bearer admin-jwt-token');
 
-    // Download error handling
+    // Download error handling preserves ApiError status, details, and code
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 404,
       headers: new Headers({ 'content-type': 'application/json' }),
-      json: async () => ({ error: 'Backup not found' }),
+      json: async () => ({ code: 'NOT_FOUND', error: 'Backup not found' }),
     });
-    await expect(client.downloadBackup('missing.db')).rejects.toThrow('Backup not found');
+    await expect(client.downloadBackup('missing.db')).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+      message: 'Backup not found',
+      details: { code: 'NOT_FOUND', error: 'Backup not found' },
+    });
 
     // Delete backup (204 No Content)
     mockFetch.mockResolvedValueOnce({

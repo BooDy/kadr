@@ -59,6 +59,7 @@ fn is_tmp_filename(name: &str) -> bool {
         || name.starts_with(".tmp-")
         || name.ends_with(".tmp")
         || name.contains(".vtt.tmp.")
+        || name.contains(".utf8_input.")
         || name.contains(".jpg.tmp.")
         || name.contains(".json.tmp.")
 }
@@ -398,8 +399,12 @@ impl MaintenanceService {
                                     let sh_path = sh_entry.path();
                                     if sh_ft.is_dir() {
                                         if sh_name.starts_with(".tmp.") {
+                                            let in_flight = sh_name
+                                                .rsplit('.')
+                                                .next()
+                                                .is_some_and(|sh| sb_svc.is_source_in_flight(sh));
                                             if let Ok(m) = sh_entry.metadata() {
-                                                if !is_within_tmp_grace(&m, now) {
+                                                if !in_flight && !is_within_tmp_grace(&m, now) {
                                                     for (f_path, len) in
                                                         collect_all_files_recursive(&sh_path)
                                                     {

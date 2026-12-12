@@ -154,7 +154,8 @@ async fn setup_maintenance_env() -> MaintenanceTestEnv {
         dummy_pipeline,
         config,
         identity,
-    );
+    )
+    .layer(axum::Extension(storyboard_service.clone()));
 
     MaintenanceTestEnv {
         temp_dir,

@@ -31,7 +31,7 @@ pub use settings::{
 
 use crate::auth::jwt::JwtService;
 use crate::auth::UserAuthTracker;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, PluginSettings};
 use crate::events::EventBus;
 use crate::layout::LayoutRegistry;
 use crate::maintenance::settings::{record_last_gc_at, record_last_scheduled_backup_at};
@@ -69,6 +69,8 @@ pub enum MaintenanceError {
 pub struct MaintenanceService {
     pub(crate) pool: StoragePool,
     pub(crate) config: Arc<RwLock<AppConfig>>,
+    pub(crate) base_server_name: String,
+    pub(crate) base_plugin_settings: PluginSettings,
     pub(crate) settings_repo: SettingsRepository,
     pub(crate) user_repo: UserRepository,
     pub(crate) lib_repo: LibraryRepository,
@@ -99,6 +101,13 @@ impl MaintenanceService {
         subtitle_service: Arc<SubtitleDeliveryService>,
         event_bus: Arc<EventBus>,
     ) -> Self {
+        let (base_server_name, base_plugin_settings) = match config.try_read() {
+            Ok(cfg) => (cfg.server.name.clone(), cfg.plugins.clone()),
+            Err(_) => {
+                let def = AppConfig::default();
+                (def.server.name, def.plugins)
+            }
+        };
         Self {
             settings_repo: SettingsRepository::new(pool.clone()),
             user_repo: UserRepository::new(pool.clone()),
@@ -108,6 +117,8 @@ impl MaintenanceService {
             layout_override_repo: LayoutOverrideRepository::new(pool.clone()),
             pool,
             config,
+            base_server_name,
+            base_plugin_settings,
             jwt_svc,
             auth_tracker,
             layout_registry,
@@ -119,6 +130,20 @@ impl MaintenanceService {
             ingest_tx: None,
             op_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub fn with_config_baselines(
+        mut self,
+        base_server_name: String,
+        base_plugin_settings: PluginSettings,
+    ) -> Self {
+        self.base_server_name = base_server_name;
+        self.base_plugin_settings = base_plugin_settings;
+        self
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.op_lock.try_lock().is_err()
     }
 
     pub fn with_ingest(
@@ -217,6 +242,11 @@ impl MaintenanceService {
         tokio::fs::copy(&vault_path, &staged_path)
             .await
             .map_err(|e| MaintenanceError::Internal(format!("Failed to stage backup copy: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&staged_path, std::fs::Permissions::from_mode(0o600));
+        }
 
         self.restore_staged_file_unlocked(
             staged_path,
@@ -939,5 +969,160 @@ mod tests {
         assert!(status.settings.last_gc_at.is_some());
         assert_eq!(status.backups.len(), 1);
         assert_eq!(status.backups[0].kind, BackupKind::Scheduled);
+    }
+
+    #[tokio::test]
+    async fn test_gc_preserves_backdated_in_flight_storyboard_tmp_dir_and_fresh_utf8_input_ass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, _admin, _bus) = build_test_harness(&tmp).await;
+        let data_dir = svc.data_dir().await;
+
+        let media_dir = tmp.path().join("media_in_flight");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let video_path = media_dir.join("Long4kMovie.mkv");
+        std::fs::write(&video_path, b"4k-hevc-video-payload").unwrap();
+
+        svc.lib_repo
+            .create("lib-4k", "4K", &media_dir, MediaType::Movie, false, None)
+            .await
+            .unwrap();
+        svc.media_repo
+            .upsert_batch(&[MediaItem {
+                id: None,
+                library_id: "lib-4k".to_string(),
+                item_type: MediaType::Movie,
+                title: "Long 4K Movie".to_string(),
+                original_title: None,
+                release_year: Some(2026),
+                added_at: 100,
+                file_path: video_path.clone(),
+                file_name: "Long4kMovie.mkv".to_string(),
+                file_size: 21,
+                technical: TechnicalInfo {
+                    duration_seconds: 7200,
+                    video_codec: Some("hevc".to_string()),
+                    container: Some("mkv".to_string()),
+                    ..Default::default()
+                },
+                metadata: MediaMetadata::default(),
+                locked_fields: Vec::new(),
+            }])
+            .await
+            .unwrap();
+
+        let (phs, sh_opt) = svc
+            .storyboard_service
+            .expected_cache_hashes(&video_path, 7200)
+            .await;
+        let ph = phs.iter().next().unwrap().clone();
+        let in_flight_sh = sh_opt.unwrap();
+
+        // Mark `in_flight_sh` as actively extracting in StoryboardService
+        svc.storyboard_service
+            .set_source_in_flight_for_test(&in_flight_sh, true);
+
+        let sb_item_dir = data_dir.join("storyboards").join("items").join(&ph);
+        let in_flight_tmp_dir = sb_item_dir.join(format!(".tmp.4242.0.{in_flight_sh}"));
+        let dead_tmp_dir = sb_item_dir.join(".tmp.4242.1.crashed_not_in_flight_hash");
+        std::fs::create_dir_all(&in_flight_tmp_dir).unwrap();
+        std::fs::create_dir_all(&dead_tmp_dir).unwrap();
+        let in_flight_sheet = in_flight_tmp_dir.join("sheet_001.jpg");
+        let dead_sheet = dead_tmp_dir.join("sheet_001.jpg");
+        std::fs::write(&in_flight_sheet, vec![0xAA; 512]).unwrap();
+        std::fs::write(&dead_sheet, vec![0xBB; 512]).unwrap();
+
+        // Backdate BOTH .tmp.* directories beyond the 10-minute grace window (simulating a 25-min 4K SBC run)
+        backdate_mtime(&in_flight_sheet, Duration::from_secs(25 * 60));
+        backdate_mtime(&in_flight_tmp_dir, Duration::from_secs(25 * 60));
+        backdate_mtime(&dead_sheet, Duration::from_secs(25 * 60));
+        backdate_mtime(&dead_tmp_dir, Duration::from_secs(25 * 60));
+
+        // Seed transient ASS/SSA normalized input files in subtitles_cache/
+        let subs_cache_dir = data_dir.join("subtitles_cache");
+        std::fs::create_dir_all(&subs_cache_dir).unwrap();
+        let fresh_ass_tmp =
+            subs_cache_dir.join("77.utf8_input.11111111-2222-3333-4444-555555555555.ass");
+        let stale_ass_tmp =
+            subs_cache_dir.join("78.utf8_input.99999999-8888-7777-6666-555555555555.ass");
+        std::fs::write(&fresh_ass_tmp, b"[Script Info]\nTitle: Fresh\n").unwrap();
+        std::fs::write(&stale_ass_tmp, b"[Script Info]\nTitle: Stale\n").unwrap();
+        backdate_mtime(&stale_ass_tmp, Duration::from_secs(25 * 60));
+
+        let report = svc.run_cache_gc(false).await.unwrap();
+        assert_eq!(report.storyboards.orphan_files, 1); // only dead_tmp_dir/sheet_001.jpg
+        assert_eq!(report.subtitles_cache.orphan_files, 1); // only stale_ass_tmp
+
+        // Active in-flight .tmp.*.<source_hash> directory and fresh .utf8_input.*.ass preserved!
+        assert!(in_flight_tmp_dir.exists());
+        assert!(in_flight_sheet.exists());
+        assert!(fresh_ass_tmp.exists());
+
+        // Non-in-flight expired .tmp dir and expired .utf8_input.*.ass removed
+        assert!(!dead_tmp_dir.exists());
+        assert!(!stale_ass_tmp.exists());
+
+        // Once the job finishes (no longer in-flight), a subsequent GC cleans up the backdated .tmp dir
+        svc.storyboard_service
+            .set_source_in_flight_for_test(&in_flight_sh, false);
+        let report_after = svc.run_cache_gc(false).await.unwrap();
+        assert_eq!(report_after.storyboards.orphan_files, 1);
+        assert!(!in_flight_tmp_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn test_restore_rehydrates_server_name_and_plugin_settings_to_startup_baselines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, admin, _bus) = build_test_harness(&tmp).await;
+        let baseline_plugins = PluginSettings {
+            enabled: false,
+            resolve_timeout_secs: 17,
+            allow_private_proxy: true,
+        };
+        let svc =
+            svc.with_config_baselines("TOML Startup Cinema".to_string(), baseline_plugins.clone());
+        {
+            let mut cfg = svc.config.write().await;
+            cfg.server.name = "TOML Startup Cinema".to_string();
+            cfg.plugins = baseline_plugins.clone();
+        }
+
+        // Take snapshot BEFORE any `server.name` or `plugins.*` overrides exist in SQLite `settings`
+        let snap = svc.create_manual_backup().await.unwrap();
+
+        // Admin later mutates both SQLite settings and in-memory AppConfig at runtime
+        svc.settings_repo
+            .set(SERVER_NAME_SETTING_KEY, "Runtime Mutated Name")
+            .await
+            .unwrap();
+        svc.settings_repo
+            .set("plugins.enabled", "true")
+            .await
+            .unwrap();
+        svc.settings_repo
+            .set("plugins.resolve_timeout_secs", "45")
+            .await
+            .unwrap();
+        svc.settings_repo
+            .set("plugins.allow_private_proxy", "false")
+            .await
+            .unwrap();
+        {
+            let mut cfg = svc.config.write().await;
+            cfg.server.name = "Runtime Mutated Name".to_string();
+            cfg.plugins = PluginSettings {
+                enabled: true,
+                resolve_timeout_secs: 45,
+                allow_private_proxy: false,
+            };
+        }
+
+        // Restoring the pre-override snapshot must roll AppConfig back to the TOML/env startup baselines!
+        svc.restore_from_vault(&snap.filename, &admin.id, &admin.username)
+            .await
+            .unwrap();
+
+        let cfg = svc.config.read().await;
+        assert_eq!(cfg.server.name, "TOML Startup Cinema");
+        assert_eq!(cfg.plugins, baseline_plugins);
     }
 }

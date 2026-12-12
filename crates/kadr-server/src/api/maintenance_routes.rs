@@ -191,6 +191,10 @@ pub async fn restore_uploaded_backup(
     Query(query): Query<UploadRestoreQuery>,
     body: Body,
 ) -> Result<Json<RestoreBackupResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if svc.is_busy() {
+        return Err(map_maintenance_error(MaintenanceError::Busy));
+    }
+
     let backups_dir = svc.backups_dir().await;
     tokio::fs::create_dir_all(&backups_dir).await.map_err(|e| {
         map_maintenance_error(MaintenanceError::Internal(format!(

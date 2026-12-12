@@ -1536,8 +1536,6 @@ impl MediaItemRepository {
         .await?
     }
 
-    /// Deduplicates media items in storage that point to the same physical file on disk (via symlinks, hardlinks, or alias paths).
-    /// Preserves user playback states, playlist items, and user favorites by migrating them to the canonical item.
     pub async fn list_cache_references(&self) -> Result<Vec<MediaCacheRef>> {
         let conn = self.pool.get().await?;
         conn.interact(|c| {
@@ -1622,6 +1620,8 @@ impl MediaItemRepository {
         .await?
     }
 
+    /// Deduplicates media items in storage that point to the same physical file on disk (via symlinks, hardlinks, or alias paths).
+    /// Preserves user playback states, playlist items, and user favorites by migrating them to the canonical item.
     pub async fn deduplicate_media_items(&self) -> Result<usize> {
         let conn = self.pool.get().await?;
         conn.interact(|c| {

@@ -932,6 +932,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               void loadData();
               onLibrariesChange?.();
             }}
+            onCurrentUserUpdated={onCurrentUserUpdated}
             onRequiresRelogin={onRequiresRelogin}
           />
         </div>

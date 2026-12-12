@@ -48,6 +48,7 @@ describe('MaintenancePanel Component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('renders initial storage breakdown tiles, saved backups list, and saves schedule updates (Daily, retention 14)', async () => {
@@ -207,9 +208,21 @@ describe('MaintenancePanel Component', () => {
     });
   });
 
-  it('restores a vault backup via confirmation dialog (rotates token + onDatabaseRestored, and handles requires_relogin)', async () => {
+  it('restores a vault backup via confirmation dialog (rotates token, clears unlock tokens, refreshes currentUser, and handles requires_relogin)', async () => {
     vi.spyOn(api, 'getMaintenanceStatus').mockResolvedValue(baseStatus);
+    api.storeUnlockToken('lib-secret', 'stale-unlock-jwt');
+    const restoredAdmin = {
+      id: 'u-admin',
+      username: 'restored_admin',
+      role: 'admin' as const,
+      avatar_color: '#10B981',
+    };
     const setTokenSpy = vi.spyOn(api, 'setToken');
+    const setUserSpy = vi.spyOn(api, 'setUser');
+    const clearUnlockedSpy = vi.spyOn(api, 'clearUnlockedTokens');
+    const getCurrentUserSpy = vi
+      .spyOn(api, 'getCurrentUser')
+      .mockResolvedValueOnce(restoredAdmin);
     const clearTokenSpy = vi.spyOn(api, 'clearToken');
     const restoreSpy = vi
       .spyOn(api, 'restoreBackup')
@@ -241,11 +254,13 @@ describe('MaintenancePanel Component', () => {
       });
 
     const onDatabaseRestored = vi.fn();
+    const onCurrentUserUpdated = vi.fn();
     const onRequiresRelogin = vi.fn();
 
     render(
       <MaintenancePanel
         onDatabaseRestored={onDatabaseRestored}
+        onCurrentUserUpdated={onCurrentUserUpdated}
         onRequiresRelogin={onRequiresRelogin}
       />
     );
@@ -254,7 +269,7 @@ describe('MaintenancePanel Component', () => {
       expect(screen.getByText('kadr-manual-20261211-200000.db')).toBeInTheDocument();
     });
 
-    // Case A: session_token rotation
+    // Case A: session_token rotation + unlock token wipe + currentUser refresh
     fireEvent.click(
       screen.getByRole('button', {
         name: 'Restore backup kadr-manual-20261211-200000.db',
@@ -271,6 +286,11 @@ describe('MaintenancePanel Component', () => {
     await waitFor(() => {
       expect(restoreSpy).toHaveBeenCalledWith('kadr-manual-20261211-200000.db');
       expect(setTokenSpy).toHaveBeenCalledWith('rotated-jwt');
+      expect(clearUnlockedSpy).toHaveBeenCalledTimes(1);
+      expect(api.getUnlockedLibraryIds()).toEqual([]);
+      expect(getCurrentUserSpy).toHaveBeenCalledTimes(1);
+      expect(setUserSpy).toHaveBeenCalledWith(restoredAdmin);
+      expect(onCurrentUserUpdated).toHaveBeenCalledWith(restoredAdmin);
       expect(onDatabaseRestored).toHaveBeenCalledTimes(1);
       expect(
         screen.getByText(/kadr-pre-restore-20261211-214500\.db/i)
@@ -278,6 +298,7 @@ describe('MaintenancePanel Component', () => {
     });
 
     // Case B: requires_relogin: true
+    api.storeUnlockToken('lib-secret-2', 'stale-unlock-jwt-2');
     fireEvent.click(
       screen.getByRole('button', {
         name: 'Restore backup kadr-scheduled-20261210-030000.db',
@@ -290,12 +311,18 @@ describe('MaintenancePanel Component', () => {
     await waitFor(() => {
       expect(restoreSpy).toHaveBeenCalledWith('kadr-scheduled-20261210-030000.db');
       expect(clearTokenSpy).toHaveBeenCalledTimes(1);
+      expect(api.getUnlockedLibraryIds()).toEqual([]);
       expect(onRequiresRelogin).toHaveBeenCalledTimes(1);
     });
   });
 
   it('uploads an external .db file via backup-upload-input -> confirmation modal -> api.restoreBackupUpload', async () => {
     vi.spyOn(api, 'getMaintenanceStatus').mockResolvedValue(baseStatus);
+    vi.spyOn(api, 'getCurrentUser').mockResolvedValue({
+      id: 'u-admin',
+      username: 'admin',
+      role: 'admin',
+    });
     const setTokenSpy = vi.spyOn(api, 'setToken');
     const uploadSpy = vi.spyOn(api, 'restoreBackupUpload').mockResolvedValueOnce({
       restored_from: 'external-migration.db',

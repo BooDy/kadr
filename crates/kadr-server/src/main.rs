@@ -134,6 +134,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = create_pool(&config.storage.database_path, config.storage.max_readers)?;
     initialize_database(&pool).await?;
 
+    let base_server_name = config.server.name.clone();
+    let base_plugin_settings = config.plugins.clone();
     let settings_repo = kadr_storage::repos::SettingsRepository::new(pool.clone());
     if let Ok(Some(saved_name)) = settings_repo
         .get(kadr_core::models::SERVER_NAME_SETTING_KEY)
@@ -451,6 +453,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             subtitle_service.clone(),
             event_bus.clone(),
         )
+        .with_config_baselines(base_server_name, base_plugin_settings)
         .with_ingest(
             watcher_registry.clone(),
             pipeline.clone(),
