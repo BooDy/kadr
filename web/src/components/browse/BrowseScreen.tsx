@@ -6,6 +6,7 @@ import {
   collectCardsNeedingEnrich,
   subscribeToMetadataUpdates,
 } from '../../api/client';
+import { buildLibraryHref } from '../../router';
 import { SpotlightWidget } from './SpotlightWidget';
 import { CarouselWidget } from './CarouselWidget';
 import { GridWidget } from './GridWidget';
@@ -19,8 +20,15 @@ import { detectClientTargetDevice, formatLocalTimeHHMM } from '../../utils/layou
 export interface BrowseScreenProps {
   screenId: string;
   onPlayItem: (itemId: number) => void;
+  onInspectItem?: (itemId: number) => void;
   initialViewMode?: 'catalog' | 'folders';
   initialFolder?: string;
+  page?: number; // 1-based
+  onPageChange?: (page: number) => void;
+  getPageHref?: (page: number) => string;
+  onViewModeChange?: (viewMode: 'catalog' | 'folders') => void;
+  onFolderStateChange?: (folderPath: string, page: number) => void;
+  getFolderPageHref?: (folderPath: string, page: number) => string;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
 }
 
@@ -86,15 +94,24 @@ const HydratedSpotlight: FC<{
 export const BrowseScreen: FC<BrowseScreenProps> = ({
   screenId,
   onPlayItem,
+  onInspectItem,
   initialViewMode,
   initialFolder,
+  page,
+  onPageChange,
+  getPageHref,
+  onViewModeChange,
+  onFolderStateChange,
+  getFolderPageHref,
   onNavigateToFolder,
 }) => {
   const [layout, setLayout] = useState<ScreenLayout | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
-  const [viewMode, setViewMode] = useState<'catalog' | 'folders'>(initialViewMode ?? 'catalog');
+  const [viewMode, setViewMode] = useState<'catalog' | 'folders'>(
+    initialViewMode ?? 'catalog'
+  );
   const [folderPath, setFolderPath] = useState<string>(initialFolder ?? '');
 
   useEffect(() => {
@@ -102,10 +119,31 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
     setFolderPath(initialFolder ?? '');
   }, [screenId, initialViewMode, initialFolder]);
 
+  const handleSelectItemId = (id: number) => {
+    if (onInspectItem) {
+      onInspectItem(id);
+    } else {
+      setSelectedItemId(id);
+    }
+  };
+
+  const handleSwitchViewMode = (nextMode: 'catalog' | 'folders') => {
+    if (nextMode === viewMode) return;
+    setViewMode(nextMode);
+    if (nextMode === 'folders') {
+      onFolderStateChange?.(folderPath, 1);
+    } else {
+      onPageChange?.(1);
+    }
+    onViewModeChange?.(nextMode);
+  };
+
   const handleFolderNavigate = (targetLibId: string, targetFolder: string) => {
     if (targetLibId === screenId) {
       setViewMode('folders');
       setFolderPath(targetFolder);
+      onFolderStateChange?.(targetFolder, 1);
+      onViewModeChange?.('folders');
     } else {
       onNavigateToFolder?.(targetLibId, targetFolder);
     }
@@ -232,6 +270,46 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
 
   const currentTargetDevice = detectClientTargetDevice();
 
+  // On library catalog screens (screenId !== 'home'), wire the primary paginated
+  // GridWidget or DenseListWidget directly to URL ?page=N when present.
+  const primaryPaginatedWidgetId = (() => {
+    if (screenId === 'home' || !layout?.widgets) return null;
+    for (const widget of layout.widgets) {
+      const displayType =
+        (widget as { display_type?: string }).display_type || widget.type;
+      if (
+        displayType === 'grid' ||
+        widget.type === 'grid' ||
+        displayType === 'dense_list' ||
+        widget.type === 'dense_list'
+      ) {
+        return widget.id;
+      }
+    }
+    return null;
+  })();
+
+  const effectiveCatalogGetPageHref =
+    screenId !== 'home'
+      ? getPageHref ??
+        ((targetPage: number) =>
+          buildLibraryHref(screenId, {
+            page: targetPage,
+            viewMode: 'catalog',
+          }))
+      : undefined;
+
+  const effectiveFolderGetPageHref =
+    screenId !== 'home'
+      ? getFolderPageHref ??
+        ((targetFolder: string, targetPage: number) =>
+          buildLibraryHref(screenId, {
+            page: targetPage,
+            viewMode: 'folders',
+            folderPath: targetFolder,
+          }))
+      : undefined;
+
   return (
     <div className="min-h-screen bg-canvas text-text-main space-y-8 pb-12">
       {/* Top Header / View Mode Switcher for Library Screens */}
@@ -244,7 +322,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
           >
             <button
               type="button"
-              onClick={() => setViewMode('catalog')}
+              onClick={() => handleSwitchViewMode('catalog')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none ${
                 viewMode === 'catalog'
                   ? 'bg-accent text-canvas font-semibold shadow-xs'
@@ -256,7 +334,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('folders')}
+              onClick={() => handleSwitchViewMode('folders')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none ${
                 viewMode === 'folders'
                   ? 'bg-accent text-canvas font-semibold shadow-xs'
@@ -275,6 +353,13 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
         <FolderBrowser
           libraryId={screenId}
           initialPath={folderPath}
+          page={page}
+          onFolderStateChange={(nextFolder, nextPage) => {
+            setFolderPath(nextFolder);
+            onFolderStateChange?.(nextFolder, nextPage);
+          }}
+          getPageHref={effectiveFolderGetPageHref}
+          onInspectItem={onInspectItem}
           onPlayItem={onPlayItem}
           onNavigateToFolder={handleFolderNavigate}
         />
@@ -331,7 +416,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
                       screenId={screenId}
                       targetDevice={currentTargetDevice}
                       onPlay={onPlayItem}
-                      onMoreInfo={(id) => setSelectedItemId(id)}
+                      onMoreInfo={handleSelectItemId}
                     />
                   );
                 }
@@ -349,7 +434,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
                       targetDevice={currentTargetDevice}
                       title={carouselWidget.title}
                       items={carouselWidget.items}
-                      onSelectItem={(item) => setSelectedItemId(item.id)}
+                      onSelectItem={(item) => handleSelectItemId(item.id)}
                       onPlayItem={onPlayItem}
                     />
                   );
@@ -357,6 +442,8 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
 
                 if (displayType === 'grid' || widget.type === 'grid') {
                   const gridWidget = widget as Extract<WidgetNode, { type: 'grid' }>;
+                  const isPrimaryCatalog =
+                    gridWidget.id === primaryPaginatedWidgetId;
                   return (
                     <GridWidget
                       key={gridWidget.id}
@@ -368,7 +455,13 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
                       items={gridWidget.items}
                       totalCount={gridWidget.total_count}
                       nextCursor={gridWidget.next_cursor}
-                      onSelectItem={(item) => setSelectedItemId(item.id)}
+                      pageSize={gridWidget.binding?.limit || 24}
+                      page={isPrimaryCatalog ? page : undefined}
+                      onPageChange={isPrimaryCatalog ? onPageChange : undefined}
+                      getPageHref={
+                        isPrimaryCatalog ? effectiveCatalogGetPageHref : undefined
+                      }
+                      onSelectItem={(item) => handleSelectItemId(item.id)}
                       onPlayItem={onPlayItem}
                     />
                   );
@@ -379,6 +472,8 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
                     WidgetNode,
                     { type: 'dense_list' }
                   >;
+                  const isPrimaryCatalog =
+                    denseWidget.id === primaryPaginatedWidgetId;
                   return (
                     <DenseListWidget
                       key={denseWidget.id}
@@ -389,7 +484,13 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
                       items={denseWidget.items}
                       totalCount={denseWidget.total_count}
                       nextCursor={denseWidget.next_cursor}
-                      onSelectItem={(item) => setSelectedItemId(item.id)}
+                      pageSize={denseWidget.binding?.limit || 20}
+                      page={isPrimaryCatalog ? page : undefined}
+                      onPageChange={isPrimaryCatalog ? onPageChange : undefined}
+                      getPageHref={
+                        isPrimaryCatalog ? effectiveCatalogGetPageHref : undefined
+                      }
+                      onSelectItem={(item) => handleSelectItemId(item.id)}
                       onPlayItem={onPlayItem}
                     />
                   );
@@ -402,14 +503,16 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
         </>
       )}
 
-      {/* Item Details Inspection Modal */}
-      <ItemDetailsModal
-        itemId={selectedItemId}
-        isOpen={selectedItemId !== null}
-        onClose={() => setSelectedItemId(null)}
-        onPlay={onPlayItem}
-        onNavigateToFolder={handleFolderNavigate}
-      />
+      {/* Item Details Inspection Modal (used when parent does not intercept via onInspectItem) */}
+      {!onInspectItem && (
+        <ItemDetailsModal
+          itemId={selectedItemId}
+          isOpen={selectedItemId !== null}
+          onClose={() => setSelectedItemId(null)}
+          onPlay={onPlayItem}
+          onNavigateToFolder={handleFolderNavigate}
+        />
+      )}
     </div>
   );
 };

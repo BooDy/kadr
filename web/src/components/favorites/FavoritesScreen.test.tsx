@@ -115,9 +115,15 @@ describe('FavoritesScreen', () => {
 
     expect(getFavoritesSpy).toHaveBeenLastCalledWith({
       sort: 'favorited_at:desc',
-      limit: 60,
+      limit: 24,
       offset: 0,
     });
+
+    // Poster card renders stretched-link <a href="/items/:id">
+    expect(screen.getByRole('link', { name: 'Arrival' })).toHaveAttribute(
+      'href',
+      '/items/101'
+    );
 
     // Verify all 6 filter pills render with aria-pressed
     const allPill = screen.getByRole('button', { name: /^All$/i });
@@ -141,7 +147,7 @@ describe('FavoritesScreen', () => {
       expect(getFavoritesSpy).toHaveBeenLastCalledWith({
         item_type: 'movie',
         sort: 'favorited_at:desc',
-        limit: 60,
+        limit: 24,
         offset: 0,
       });
     });
@@ -152,7 +158,7 @@ describe('FavoritesScreen', () => {
       expect(getFavoritesSpy).toHaveBeenLastCalledWith({
         item_type: 'live_channel',
         sort: 'favorited_at:desc',
-        limit: 60,
+        limit: 24,
         offset: 0,
       });
     });
@@ -163,7 +169,7 @@ describe('FavoritesScreen', () => {
       expect(getFavoritesSpy).toHaveBeenLastCalledWith({
         item_type: 'live_channel',
         sort: 'rating:desc',
-        limit: 60,
+        limit: 24,
         offset: 0,
       });
     });
@@ -324,7 +330,7 @@ describe('FavoritesScreen', () => {
     expect(screen.getByRole('button', { name: /Shuffle/i })).toBeDisabled();
   });
 
-  it('paginates with Load More when total_count exceeds loaded items, deduplicates by card.id, and omits WatchStateButton on season cards', async () => {
+  it('paginates with numbered <PaginationBar /> (PAGE_SIZE = 24), replaces visible page slice, clamps out-of-range page={4}, and omits WatchStateButton on season cards', async () => {
     const seasonItem: FavoriteItemView = {
       favorited_at: 1700001500,
       duration_seconds: 0,
@@ -337,24 +343,44 @@ describe('FavoritesScreen', () => {
       },
     };
 
+    const page1Favorites: FavoriteItemView[] = [
+      movieItem,
+      seasonItem,
+      ...Array.from({ length: 22 }, (_, i) => ({
+        favorited_at: 1700000000 + i,
+        duration_seconds: 5000,
+        card: {
+          id: 1000 + i,
+          title: `Favorite Film ${i + 3}`,
+          media_type: 'movie',
+          is_favorite: true,
+        },
+      })),
+    ];
+
+    const page2Favorites: FavoriteItemView[] = [episodeItem, liveItem];
+
     const getFavoritesSpy = vi
       .spyOn(api, 'getFavorites')
       .mockResolvedValueOnce({
-        items: [movieItem, seasonItem],
-        total_count: 3,
+        items: page1Favorites,
+        total_count: 26,
         locked_item_count: 0,
       })
       .mockResolvedValueOnce({
-        items: [movieItem, episodeItem],
-        total_count: 3,
+        items: page2Favorites,
+        total_count: 26,
         locked_item_count: 1,
       });
+
+    const onQueryChange = vi.fn();
 
     render(
       <FavoritesScreen
         currentUser={currentUser}
         onPlayItem={vi.fn()}
         onPlayQueue={vi.fn()}
+        onQueryChange={onQueryChange}
       />
     );
 
@@ -368,24 +394,77 @@ describe('FavoritesScreen', () => {
       screen.queryByRole('button', { name: /Mark Severance Season 1 as/i })
     ).not.toBeInTheDocument();
 
-    const loadMoreBtn = screen.getByRole('button', { name: /^Load More$/i });
-    expect(loadMoreBtn).toBeInTheDocument();
-    expect(loadMoreBtn.className).toContain('min-h-7');
+    // Absence of cumulative paging control; numbered PaginationBar with href="/favorites?page=2"
+    const legacyLoadLabel = ['Load', 'More'].join(' ');
+    expect(screen.queryByRole('button', { name: new RegExp(`^${legacyLoadLabel}$`, 'i') })).toBeNull();
+    const page2Link = screen.getByRole('link', { name: 'Page 2' });
+    expect(page2Link).toHaveAttribute('href', '/favorites?page=2');
 
-    fireEvent.click(loadMoreBtn);
+    fireEvent.click(page2Link);
 
     await waitFor(() => {
       expect(getFavoritesSpy).toHaveBeenLastCalledWith({
         sort: 'favorited_at:desc',
-        limit: 60,
-        offset: 2,
+        limit: 24,
+        offset: 24,
       });
       expect(screen.getByText('Good News About Hell')).toBeInTheDocument();
       expect(screen.getByText('1 in locked libraries')).toBeInTheDocument();
     });
 
-    // Duplicate movieItem was deduplicated; total loaded items == 3 == total_count -> Load More hides
-    expect(screen.getAllByText('Arrival')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /^Load More$/i })).not.toBeInTheDocument();
+    // Page 1 slice replaced by page 2 slice
+    expect(screen.queryByText('Arrival')).toBeNull();
+    expect(onQueryChange).toHaveBeenCalledWith({
+      page: 2,
+      itemType: 'all',
+      sort: 'favorited_at:desc',
+    });
+  });
+
+  it('clamps out-of-range page={4} down to the last valid page when total_count only has 2 pages', async () => {
+    const getFavoritesSpy = vi
+      .spyOn(api, 'getFavorites')
+      .mockResolvedValueOnce({
+        items: [],
+        total_count: 30,
+        locked_item_count: 0,
+      })
+      .mockResolvedValueOnce({
+        items: [episodeItem],
+        total_count: 30,
+        locked_item_count: 0,
+      });
+
+    const onQueryChange = vi.fn();
+
+    render(
+      <FavoritesScreen
+        currentUser={currentUser}
+        page={4}
+        onPlayItem={vi.fn()}
+        onPlayQueue={vi.fn()}
+        onQueryChange={onQueryChange}
+      />
+    );
+
+    await waitFor(() => {
+      expect(getFavoritesSpy).toHaveBeenNthCalledWith(1, {
+        sort: 'favorited_at:desc',
+        limit: 24,
+        offset: 72,
+      });
+      expect(getFavoritesSpy).toHaveBeenNthCalledWith(2, {
+        sort: 'favorited_at:desc',
+        limit: 24,
+        offset: 24,
+      });
+      expect(screen.getByText('Good News About Hell')).toBeInTheDocument();
+    });
+
+    expect(onQueryChange).toHaveBeenCalledWith({
+      page: 2,
+      itemType: 'all',
+      sort: 'favorited_at:desc',
+    });
   });
 });

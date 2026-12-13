@@ -2,6 +2,7 @@ import { useState, useEffect, type FC } from 'react';
 import { Play, Info, Clapperboard, Sparkles, ListPlus } from 'lucide-react';
 import type { CardViewModel } from '../../types';
 import { api } from '../../api/client';
+import { SpaLink, buildItemHref, buildWatchHref } from '../../router';
 import { isCardWatched } from '../../utils/watchStateEvents';
 import { FavoriteButton } from '../favorites/FavoriteButton';
 import { AddToPlaylistModal } from '../playlists/AddToPlaylistModal';
@@ -36,6 +37,14 @@ export const SpotlightWidget: FC<SpotlightWidgetProps> = ({
   const isNewRelease =
     !isResume && item.release_year && item.release_year >= 2024;
   const qualityBadge = item.badge || '4K ULTRA HD';
+  const canPlayDirect =
+    item.media_type !== 'show' && item.media_type !== 'season';
+  const playHref =
+    item.id > 0
+      ? canPlayDirect
+        ? buildWatchHref(item.id)
+        : buildItemHref(item.id)
+      : '';
 
   return (
     <section
@@ -111,21 +120,55 @@ export const SpotlightWidget: FC<SpotlightWidgetProps> = ({
 
         {/* Call to Actions */}
         <div className="flex flex-wrap items-center gap-3 pt-3">
-          <button
-            onClick={() => onPlay(item.id)}
-            className="flex items-center gap-2.5 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-semibold text-sm shadow-lg shadow-cta/25 focus-visible:ring-3 focus-visible:ring-highlight hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <Play className="h-4 w-4 fill-white text-white" />
-            Play Now
-          </button>
+          {item.id > 0 ? (
+            <SpaLink
+              href={playHref}
+              onPlainClick={(e) => {
+                e.preventDefault();
+                if (canPlayDirect) {
+                  onPlay(item.id);
+                } else {
+                  onMoreInfo(item.id);
+                }
+              }}
+              className="flex items-center gap-2.5 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-semibold text-sm shadow-lg shadow-cta/25 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Play className="h-4 w-4 fill-white text-white" />
+              Play Now
+            </SpaLink>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onPlay(item.id)}
+              className="flex items-center gap-2.5 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-semibold text-sm shadow-lg shadow-cta/25 focus-visible:ring-3 focus-visible:ring-highlight hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Play className="h-4 w-4 fill-white text-white" />
+              Play Now
+            </button>
+          )}
 
-          <button
-            onClick={() => onMoreInfo(item.id)}
-            className="group flex items-center gap-2 px-5 py-3 rounded-xl bg-panel/80 hover:bg-panel text-text-main border border-border-subtle font-semibold text-sm backdrop-blur-md focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <Info className="h-4 w-4 text-muted group-hover:text-text-main" />
-            More Info
-          </button>
+          {item.id > 0 ? (
+            <SpaLink
+              href={buildItemHref(item.id)}
+              onPlainClick={(e) => {
+                e.preventDefault();
+                onMoreInfo(item.id);
+              }}
+              className="group flex items-center gap-2 px-5 py-3 rounded-xl bg-panel/80 hover:bg-panel text-text-main border border-border-subtle font-semibold text-sm backdrop-blur-md focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Info className="h-4 w-4 text-muted group-hover:text-text-main" />
+              More Info
+            </SpaLink>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onMoreInfo(item.id)}
+              className="group flex items-center gap-2 px-5 py-3 rounded-xl bg-panel/80 hover:bg-panel text-text-main border border-border-subtle font-semibold text-sm backdrop-blur-md focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Info className="h-4 w-4 text-muted group-hover:text-text-main" />
+              More Info
+            </button>
+          )}
 
           <FavoriteButton
             itemId={item.id}

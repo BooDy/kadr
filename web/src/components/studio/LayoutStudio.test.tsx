@@ -182,7 +182,8 @@ describe('LayoutStudio Component', () => {
       expect(screen.getByText('Interstellar Cinema')).toBeDefined();
     });
 
-    const playBtn = screen.getByRole('button', { name: /play now/i });
+    const playBtn = screen.getByRole('link', { name: /play now/i });
+    expect(playBtn.getAttribute('href')).toBe('/watch/101');
     fireEvent.click(playBtn);
 
     expect(onPlayItem).toHaveBeenCalledWith(101);

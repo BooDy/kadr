@@ -18,10 +18,20 @@ import {
 import type {
   CardViewModel,
   FavoriteItemView,
+  FavoritesFilterType,
+  FavoritesSort,
   PlaylistItemView,
   User,
 } from '../../types';
 import { api, describeApiError } from '../../api/client';
+import {
+  SpaLink,
+  buildFavoritesHref,
+  buildItemHref,
+  DEFAULT_FAVORITES_SORT,
+  DEFAULT_FAVORITES_TYPE,
+} from '../../router';
+import { PaginationBar } from '../common/PaginationBar';
 import { FavoriteButton } from './FavoriteButton';
 import { WatchStateButton } from '../browse/WatchStateButton';
 import { ItemDetailsModal } from '../browse/ItemDetailsModal';
@@ -37,20 +47,21 @@ import {
 
 export interface FavoritesScreenProps {
   currentUser?: User | null;
+  page?: number;
+  initialItemType?: FavoritesFilterType;
+  initialSort?: FavoritesSort;
+  onQueryChange?: (next: {
+    page: number;
+    itemType: FavoritesFilterType;
+    sort: FavoritesSort;
+  }) => void;
+  onInspectItem?: (itemId: number) => void;
   onPlayItem: (itemId: number) => void;
   onPlayQueue: (items: PlaylistItemView[], startIndex?: number) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
 }
 
-type FavoriteFilterType =
-  | 'all'
-  | 'movie'
-  | 'show'
-  | 'episode'
-  | 'home_videos'
-  | 'live_channel';
-
-const TYPE_FILTER_PILLS: { value: FavoriteFilterType; label: string }[] = [
+const TYPE_FILTER_PILLS: { value: FavoritesFilterType; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'movie', label: 'Movies' },
   { value: 'show', label: 'TV Shows' },
@@ -59,9 +70,9 @@ const TYPE_FILTER_PILLS: { value: FavoriteFilterType; label: string }[] = [
   { value: 'live_channel', label: 'Live Channels' },
 ];
 
-const PAGE_SIZE = 60;
+const PAGE_SIZE = 24;
 
-const FAVORITES_SORT_OPTIONS: { value: string; label: string }[] = [
+const FAVORITES_SORT_OPTIONS: { value: FavoritesSort; label: string }[] = [
   { value: 'favorited_at:desc', label: 'Recently Favorited' },
   { value: 'favorited_at:asc', label: 'Oldest Favorited' },
   { value: 'title:asc', label: 'Title (A–Z)' },
@@ -109,6 +120,10 @@ const FavoritePosterCard: FC<FavoritePosterCardProps> = ({ card, onSelect }) => 
   const posterUrl =
     card.poster_url || (card.id ? api.getArtworkUrl(card.id, 'poster') : undefined);
 
+  useEffect(() => {
+    setImageFailed(false);
+  }, [posterUrl]);
+
   const watched = isCardWatched(card);
   const hasProgress =
     typeof card.playback_progress === 'number' && card.playback_progress > 0;
@@ -117,94 +132,128 @@ const FavoritePosterCard: FC<FavoritePosterCardProps> = ({ card, onSelect }) => 
     : 0;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className="group relative flex flex-col cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none p-2"
-    >
-      <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
-        {!imageFailed && posterUrl ? (
-          <img
-            src={posterUrl}
-            alt={card.title}
-            onError={() => setImageFailed(true)}
-            className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
-          />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
-            <Film
-              aria-hidden="true"
-              className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors"
-            />
-            <span className="text-xs font-semibold text-text-main line-clamp-3">
-              {card.title}
-            </span>
-          </div>
-        )}
-
-        <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
-          <div className="w-11 h-11 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
-            <Play aria-hidden="true" className="w-5 h-5 fill-white text-white ml-0.5" />
-          </div>
-        </div>
-
-        {card.badge && (
-          <div className="absolute top-2 left-2">
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
-              {card.badge}
-            </span>
-          </div>
-        )}
-
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
-          <FavoriteButton
-            itemId={card.id}
-            title={card.title}
-            mediaType={card.media_type}
-            isFavorite={card.is_favorite ?? true}
-            variant="icon"
-            alwaysVisible
-          />
-          {card.media_type !== 'show' &&
-            card.media_type !== 'season' &&
-            card.media_type !== 'live_channel' && (
-              <WatchStateButton
-                itemId={card.id}
-                title={card.title}
-                mediaType={card.media_type}
-                watched={watched}
-                variant="icon"
+    <div className="group relative flex flex-col cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-within:ring-3 focus-within:ring-highlight p-2">
+      {card.id > 0 ? (
+        <SpaLink
+          href={buildItemHref(card.id)}
+          aria-label={card.title}
+          onPlainClick={(e) => {
+            e.preventDefault();
+            onSelect();
+          }}
+          className="flex flex-col flex-1 min-w-0 focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
+            {!imageFailed && posterUrl ? (
+              <img
+                src={posterUrl}
+                alt={card.title}
+                onError={() => setImageFailed(true)}
+                className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
               />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
+                <Film
+                  aria-hidden="true"
+                  className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors"
+                />
+                <span className="text-xs font-semibold text-text-main line-clamp-3">
+                  {card.title}
+                </span>
+              </div>
             )}
-        </div>
 
-        {hasProgress && !watched && (
-          <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted">
-            <div
-              className="h-full bg-accent"
-              style={{ width: `${progressPercent}%` }}
-            />
+            <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
+              <div className="w-11 h-11 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
+                <Play aria-hidden="true" className="w-5 h-5 fill-white text-white ml-0.5" />
+              </div>
+            </div>
+
+            {card.badge && (
+              <div className="absolute top-2 left-2 pointer-events-none">
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
+                  {card.badge}
+                </span>
+              </div>
+            )}
+
+            {hasProgress && !watched && (
+              <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted pointer-events-none">
+                <div
+                  className="h-full bg-accent"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
-        <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
-          {card.title}
-        </h3>
-        <div className="flex items-center gap-1.5 text-xs text-muted truncate">
-          {card.release_year && <span>{card.release_year}</span>}
-          {card.release_year && card.subtitle && <span>•</span>}
-          {card.subtitle && <span className="truncate">{card.subtitle}</span>}
-        </div>
+          <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
+            <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
+              {card.title}
+            </h3>
+            <div className="flex items-center gap-1.5 text-xs text-muted truncate">
+              {card.release_year && <span>{card.release_year}</span>}
+              {card.release_year && card.subtitle && <span>•</span>}
+              {card.subtitle && <span className="truncate">{card.subtitle}</span>}
+            </div>
+          </div>
+        </SpaLink>
+      ) : (
+        <button
+          type="button"
+          aria-label={card.title}
+          onClick={onSelect}
+          className="flex flex-col flex-1 w-full text-left min-w-0 cursor-pointer focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
+            {!imageFailed && posterUrl ? (
+              <img
+                src={posterUrl}
+                alt={card.title}
+                onError={() => setImageFailed(true)}
+                className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
+                <Film
+                  aria-hidden="true"
+                  className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors"
+                />
+                <span className="text-xs font-semibold text-text-main line-clamp-3">
+                  {card.title}
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
+            <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
+              {card.title}
+            </h3>
+          </div>
+        </button>
+      )}
+
+      {/* Sibling Quick Toggles above stretched link via z-20 */}
+      <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5 pointer-events-auto">
+        <FavoriteButton
+          itemId={card.id}
+          title={card.title}
+          mediaType={card.media_type}
+          isFavorite={card.is_favorite ?? true}
+          variant="icon"
+          alwaysVisible
+        />
+        {card.media_type !== 'show' &&
+          card.media_type !== 'season' &&
+          card.media_type !== 'live_channel' && (
+            <WatchStateButton
+              itemId={card.id}
+              title={card.title}
+              mediaType={card.media_type}
+              watched={watched}
+              variant="icon"
+            />
+          )}
       </div>
     </div>
   );
@@ -214,33 +263,44 @@ interface FavoritesState {
   items: FavoriteItemView[];
   totalCount: number;
   lockedCount: number;
-  hasMorePages: boolean;
 }
 
 export const FavoritesScreen: FC<FavoritesScreenProps> = ({
   currentUser,
+  page: propPage,
+  initialItemType,
+  initialSort,
+  onQueryChange,
+  onInspectItem,
   onPlayItem,
   onPlayQueue,
   onNavigateToFolder,
 }) => {
   const sortSelectId = useId();
-  const [itemType, setItemType] = useState<FavoriteFilterType>('all');
-  const [sort, setSort] = useState<string>('favorited_at:desc');
+  const [itemType, setItemType] = useState<FavoritesFilterType>(
+    initialItemType ?? DEFAULT_FAVORITES_TYPE
+  );
+  const [sort, setSort] = useState<FavoritesSort>(
+    initialSort ?? DEFAULT_FAVORITES_SORT
+  );
+  const [currentPage, setCurrentPage] = useState<number>(() =>
+    Math.max(1, Math.floor(propPage || 1))
+  );
   const [data, setData] = useState<FavoritesState>({
     items: [],
     totalCount: 0,
     lockedCount: 0,
-    hasMorePages: true,
   });
   const [loading, setLoading] = useState<boolean>(true);
-  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
+
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const itemsRef = useRef<FavoriteItemView[]>([]);
   itemsRef.current = data.items;
+  const onQueryChangeRef = useRef(onQueryChange);
+  onQueryChangeRef.current = onQueryChange;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -249,6 +309,25 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (propPage !== undefined) {
+      const normalized = Math.max(1, Math.floor(propPage || 1));
+      setCurrentPage(normalized);
+    }
+  }, [propPage]);
+
+  useEffect(() => {
+    if (initialItemType !== undefined) {
+      setItemType(initialItemType);
+    }
+  }, [initialItemType]);
+
+  useEffect(() => {
+    if (initialSort !== undefined) {
+      setSort(initialSort);
+    }
+  }, [initialSort]);
+
   const loadFavorites = useCallback(async () => {
     if (typeof api.getFavorites !== 'function') {
       setLoading(false);
@@ -256,46 +335,10 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
     }
     const reqId = ++requestIdRef.current;
     setLoading(true);
-    setLoadingMore(false);
     setError(null);
-    setLoadMoreError(null);
-    try {
-      const res = await api.getFavorites({
-        ...(itemType !== 'all' ? { item_type: itemType } : {}),
-        sort,
-        limit: PAGE_SIZE,
-        offset: 0,
-      });
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      const incoming = res.items || [];
-      setData({
-        items: dedupeFavoriteItems(incoming),
-        totalCount: res.total_count ?? 0,
-        lockedCount: res.locked_item_count ?? 0,
-        hasMorePages: incoming.length > 0,
-      });
-    } catch (err) {
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      setError(describeApiError(err));
-    } finally {
-      if (mountedRef.current && reqId === requestIdRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [itemType, sort]);
+    const targetPage = Math.max(1, Math.floor(currentPage || 1));
+    const offset = (targetPage - 1) * PAGE_SIZE;
 
-  const handleLoadMore = useCallback(async () => {
-    if (
-      typeof api.getFavorites !== 'function' ||
-      loading ||
-      loadingMore
-    ) {
-      return;
-    }
-    const activeReqId = requestIdRef.current;
-    const offset = itemsRef.current.length;
-    setLoadingMore(true);
-    setLoadMoreError(null);
     try {
       const res = await api.getFavorites({
         ...(itemType !== 'all' ? { item_type: itemType } : {}),
@@ -303,49 +346,70 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
         limit: PAGE_SIZE,
         offset,
       });
-      if (!mountedRef.current || activeReqId !== requestIdRef.current) return;
-      const incoming = res.items || [];
-      setData((prev) => {
-        const merged = dedupeFavoriteItems([...prev.items, ...incoming]);
-        const grew = incoming.length > 0 && merged.length > prev.items.length;
-        return {
-          items: merged,
-          totalCount: res.total_count ?? prev.totalCount,
-          lockedCount: res.locked_item_count ?? prev.lockedCount,
-          hasMorePages: grew,
-        };
-      });
-    } catch (err) {
-      if (!mountedRef.current || activeReqId !== requestIdRef.current) return;
-      setLoadMoreError(describeApiError(err));
-    } finally {
-      if (mountedRef.current && activeReqId === requestIdRef.current) {
-        setLoadingMore(false);
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
+
+      const totalCount = res.total_count ?? 0;
+      const maxPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+      if (targetPage > maxPages) {
+        setCurrentPage(maxPages);
+        onQueryChangeRef.current?.({
+          page: maxPages,
+          itemType,
+          sort,
+        });
+        return;
       }
+
+      const incoming = res.items || [];
+      setData({
+        items: dedupeFavoriteItems(incoming),
+        totalCount,
+        lockedCount: res.locked_item_count ?? 0,
+      });
+      setLoading(false);
+    } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
+      setError(describeApiError(err));
+      setLoading(false);
     }
-  }, [itemType, sort, loading, loadingMore]);
+  }, [itemType, sort, currentPage]);
 
   useEffect(() => {
-    loadFavorites();
+    void loadFavorites();
   }, [loadFavorites]);
 
   useEffect(() => {
     return onFavoriteChanged(({ itemId, isFavorite }) => {
       if (!isFavorite) {
+        const currentItems = itemsRef.current;
+        const exists = currentItems.some((i) => i.card.id === itemId);
+        if (!exists) return;
+
+        const remainingLength = currentItems.length - 1;
         setData((prev) => {
-          const exists = prev.items.some((i) => i.card.id === itemId);
-          if (!exists) return prev;
+          const nextTotal = Math.max(0, prev.totalCount - 1);
+          const nextItems = prev.items.filter((i) => i.card.id !== itemId);
           return {
             ...prev,
-            items: prev.items.filter((i) => i.card.id !== itemId),
-            totalCount: Math.max(0, prev.totalCount - 1),
+            items: nextItems,
+            totalCount: nextTotal,
           };
         });
+
+        if (remainingLength === 0 && currentPage > 1) {
+          const prevPage = currentPage - 1;
+          setCurrentPage(prevPage);
+          onQueryChangeRef.current?.({
+            page: prevPage,
+            itemType,
+            sort,
+          });
+        }
         return;
       }
 
       if (!itemsRef.current.some((i) => i.card.id === itemId)) {
-        loadFavorites();
+        void loadFavorites();
         return;
       }
 
@@ -358,7 +422,7 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
         ),
       }));
     });
-  }, [loadFavorites]);
+  }, [loadFavorites, currentPage, itemType, sort]);
 
   useEffect(() => {
     return onWatchStateChanged(({ itemIds, watched }) => {
@@ -376,6 +440,47 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
       }));
     });
   }, []);
+
+  const handleFilterChange = (nextType: FavoritesFilterType) => {
+    if (nextType === itemType && currentPage === 1) return;
+    setItemType(nextType);
+    setCurrentPage(1);
+    onQueryChange?.({
+      page: 1,
+      itemType: nextType,
+      sort,
+    });
+  };
+
+  const handleSortChange = (nextSort: FavoritesSort) => {
+    if (nextSort === sort && currentPage === 1) return;
+    setSort(nextSort);
+    setCurrentPage(1);
+    onQueryChange?.({
+      page: 1,
+      itemType,
+      sort: nextSort,
+    });
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const safeNext = Math.max(1, Math.floor(nextPage));
+    if (safeNext === currentPage) return;
+    setCurrentPage(safeNext);
+    onQueryChange?.({
+      page: safeNext,
+      itemType,
+      sort,
+    });
+  };
+
+  const handleCardSelect = (id: number) => {
+    if (onInspectItem) {
+      onInspectItem(id);
+    } else {
+      setSelectedItemId(id);
+    }
+  };
 
   const playableItems = data.items.filter(isPlayableFavorite);
 
@@ -450,7 +555,7 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
                 key={pill.value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setItemType(pill.value)}
+                onClick={() => handleFilterChange(pill.value)}
                 className={`min-w-7 min-h-7 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none ${
                   active
                     ? 'bg-accent text-canvas shadow-xs'
@@ -473,7 +578,7 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
           <select
             id={sortSelectId}
             value={sort}
-            onChange={(e) => setSort(e.target.value)}
+            onChange={(e) => handleSortChange(e.target.value as FavoritesSort)}
             className="min-h-7 bg-panel border border-border-subtle rounded-xl px-3 py-1.5 text-xs font-medium text-text-main transition-colors focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
           >
             {FAVORITES_SORT_OPTIONS.map((opt) => (
@@ -499,7 +604,7 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
           <p className="text-sm text-text-main">{error}</p>
           <button
             type="button"
-            onClick={loadFavorites}
+            onClick={() => void loadFavorites()}
             className="min-w-7 min-h-7 px-4 py-2 rounded-xl bg-cta hover:bg-cta-hover text-text-main text-xs font-semibold cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
           >
             Retry
@@ -523,59 +628,48 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
               <FavoritePosterCard
                 key={item.card.id}
                 card={item.card}
-                onSelect={() => setSelectedItemId(item.card.id)}
+                onSelect={() => handleCardSelect(item.card.id)}
               />
             ))}
           </div>
 
-          {data.hasMorePages && data.items.length < data.totalCount && (
-            <div className="flex flex-col items-center gap-2 pt-4">
-              {loadMoreError && (
-                <p role="alert" className="text-xs text-highlight">
-                  {loadMoreError}
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={handleLoadMore}
-                disabled={loadingMore}
-                className="min-w-7 min-h-7 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-panel hover:bg-panel-hover text-sm font-semibold text-text-main border border-border-subtle transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-              >
-                {loadingMore ? (
-                  <>
-                    <Loader2
-                      aria-hidden="true"
-                      className="w-4 h-4 animate-spin text-cta"
-                    />
-                    <span>Loading...</span>
-                  </>
-                ) : (
-                  'Load More'
-                )}
-              </button>
-            </div>
-          )}
+          <PaginationBar
+            currentPage={currentPage}
+            totalItems={data.totalCount}
+            pageSize={PAGE_SIZE}
+            loading={loading}
+            onPageChange={handlePageChange}
+            getPageHref={(targetPage) =>
+              buildFavoritesHref({
+                page: targetPage,
+                itemType,
+                sort,
+              })
+            }
+          />
         </>
       )}
 
-      <ItemDetailsModal
-        itemId={selectedItemId}
-        isOpen={selectedItemId !== null}
-        currentUser={currentUser}
-        onClose={() => setSelectedItemId(null)}
-        onPlayItem={(id) => {
-          setSelectedItemId(null);
-          onPlayItem(id);
-        }}
-        onNavigateToFolder={
-          onNavigateToFolder
-            ? (libId, folderPath) => {
-                setSelectedItemId(null);
-                onNavigateToFolder(libId, folderPath);
-              }
-            : undefined
-        }
-      />
+      {!onInspectItem && (
+        <ItemDetailsModal
+          itemId={selectedItemId}
+          isOpen={selectedItemId !== null}
+          currentUser={currentUser}
+          onClose={() => setSelectedItemId(null)}
+          onPlayItem={(id) => {
+            setSelectedItemId(null);
+            onPlayItem(id);
+          }}
+          onNavigateToFolder={
+            onNavigateToFolder
+              ? (libId, folderPath) => {
+                  setSelectedItemId(null);
+                  onNavigateToFolder(libId, folderPath);
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };

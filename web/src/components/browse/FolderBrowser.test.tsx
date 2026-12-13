@@ -201,12 +201,19 @@ describe('FolderBrowser Component', () => {
       expect(screen.getByText('Inception')).toBeInTheDocument();
     });
 
-    // Clicking the play CTA button on the poster calls onPlayItem directly
-    const playButtons = screen.getAllByRole('button', { name: /^Play /i });
-    expect(playButtons.length).toBeGreaterThan(0);
-    fireEvent.click(playButtons[0]);
+    // Clicking the play CTA link on the poster calls onPlayItem directly
+    const playLinks = screen.getAllByRole('link', { name: /^Play /i });
+    expect(playLinks.length).toBeGreaterThan(0);
+    expect(playLinks[0]).toHaveAttribute('href', '/watch/101');
+    fireEvent.click(playLinks[0]);
 
     expect(mockOnPlayItem).toHaveBeenCalledWith(101);
+
+    // Indexed media card exposes <a href="/items/101">
+    expect(screen.getByRole('link', { name: 'Inception' })).toHaveAttribute(
+      'href',
+      '/items/101'
+    );
 
     // Clicking the media card opens details modal
     fireEvent.click(screen.getByText('Inception'));
@@ -367,10 +374,14 @@ describe('FolderBrowser Component', () => {
     const titleElements = screen.getAllByText('clip');
     expect(titleElements.length).toBeGreaterThanOrEqual(1);
 
-    // Play action button is preserved and callable
-    const playBtn = screen.getByRole('button', { name: 'Play clip' });
-    expect(playBtn).toBeInTheDocument();
-    fireEvent.click(playBtn);
+    // Indexed card (id: 201) exposes <a href="/items/201"> and Play action <a href="/watch/201">
+    expect(screen.getByRole('link', { name: 'clip' })).toHaveAttribute(
+      'href',
+      '/items/201'
+    );
+    const playLink = screen.getByRole('link', { name: 'Play clip' });
+    expect(playLink).toHaveAttribute('href', '/watch/201');
+    fireEvent.click(playLink);
     expect(mockOnPlayItem).toHaveBeenCalledWith(201);
 
     // Card click interaction still opens item details modal
@@ -628,6 +639,83 @@ describe('FolderBrowser Component', () => {
       'src',
       '/api/v1/libraries/lib-priv/image?path=beach.jpg&token=jwt-folder-1&unlocked=unlock-priv-1'
     );
+  });
+
+  it('paginates large folder media lists at FOLDER_PAGE_SIZE = 48 (48 items on page 1, 7 items on page 2) and falls back to <button> for unindexed items (id <= 0)', async () => {
+    const fiftyFiveItems = Array.from({ length: 55 }, (_, idx) => ({
+      id: idx === 0 ? 0 : 200 + idx,
+      title: `Folder Clip ${idx + 1}`,
+      media_type: 'movie',
+    }));
+
+    vi.spyOn(api, 'getLibraryFolders').mockResolvedValueOnce({
+      library_id: mockLibraryId,
+      library_name: 'Movies Library',
+      current_path: 'Archive',
+      parent_path: '',
+      breadcrumbs: [
+        { name: 'Root', path: '' },
+        { name: 'Archive', path: 'Archive' },
+      ],
+      directories: [],
+      items: fiftyFiveItems,
+    });
+
+    const onFolderStateChange = vi.fn();
+
+    render(
+      <FolderBrowser
+        libraryId={mockLibraryId}
+        initialPath="Archive"
+        onPlayItem={mockOnPlayItem}
+        onFolderStateChange={onFolderStateChange}
+        getPageHref={(folder, p) =>
+          `/libraries/${mockLibraryId}?view=folders&folder=${encodeURIComponent(folder)}${
+            p > 1 ? `&page=${p}` : ''
+          }`
+        }
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Media (55)')).toBeInTheDocument();
+    });
+
+    // Unindexed item (id: 0) uses button fallback instead of /items/0 link
+    expect(screen.queryByRole('link', { name: 'Folder Clip 1' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Play Folder Clip 1' })
+    ).toBeInTheDocument();
+
+    // Indexed item (id: 201) uses <a href="/items/201"> and <a href="/watch/201">
+    expect(screen.getByRole('link', { name: 'Folder Clip 2' })).toHaveAttribute(
+      'href',
+      '/items/201'
+    );
+    expect(
+      screen.getByRole('link', { name: 'Play Folder Clip 2' })
+    ).toHaveAttribute('href', '/watch/201');
+
+    // Page 1 shows items 1..48
+    expect(screen.getByText('Showing 1–48 of 55 items')).toBeInTheDocument();
+    expect(screen.getByText('Folder Clip 48')).toBeInTheDocument();
+    expect(screen.queryByText('Folder Clip 49')).toBeNull();
+
+    // Switch to Page 2 -> shows remaining 7 items (49..55)
+    const page2Link = screen.getByRole('link', { name: 'Page 2' });
+    expect(page2Link).toHaveAttribute(
+      'href',
+      '/libraries/lib-movies-1?view=folders&folder=Archive&page=2'
+    );
+    fireEvent.click(page2Link);
+
+    await waitFor(() => {
+      expect(screen.getByText('Showing 49–55 of 55 items')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Folder Clip 48')).toBeNull();
+    expect(screen.getByText('Folder Clip 49')).toBeInTheDocument();
+    expect(screen.getByText('Folder Clip 55')).toBeInTheDocument();
+    expect(onFolderStateChange).toHaveBeenCalledWith('Archive', 2);
   });
 });
 

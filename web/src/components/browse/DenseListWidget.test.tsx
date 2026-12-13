@@ -201,38 +201,42 @@ describe('DenseListWidget', () => {
     expect(screen.queryByRole('button', { name: /Mark Severance Season 1 as/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Mark Cinema 24 Live as/i })).toBeNull();
 
-    // Clicking Play button calls onPlayItem(1) WITHOUT triggering onSelectItem
-    const playCairoBtn = screen.getByRole('button', { name: 'Play Cairo Station' });
-    expect(playCairoBtn).toHaveTextContent('Play');
-    fireEvent.click(playCairoBtn);
+    // Row selection uses <a href="/items/:id"> and Play action uses <a href="/watch/:id">
+    const playCairoLink = screen.getByRole('link', { name: 'Play Cairo Station' });
+    expect(playCairoLink).toHaveAttribute('href', '/watch/1');
+    expect(playCairoLink).toHaveTextContent('Play');
+    fireEvent.click(playCairoLink);
     expect(onPlayItem).toHaveBeenCalledTimes(1);
     expect(onPlayItem).toHaveBeenCalledWith(1);
     expect(onSelectItem).not.toHaveBeenCalled();
 
-    // Clicking row title button calls onSelectItem(sampleItems[0]) WITHOUT triggering onPlayItem
+    const rowLink = within(listItems[0]).getByRole('link', { name: 'Cairo Station' });
+    expect(rowLink).toHaveAttribute('href', '/items/1');
+
+    // Clicking row title link calls onSelectItem(sampleItems[0]) WITHOUT triggering onPlayItem
     fireEvent.click(screen.getByText('Cairo Station'));
     expect(onSelectItem).toHaveBeenCalledTimes(1);
     expect(onSelectItem).toHaveBeenCalledWith(sampleItems[0]);
     expect(onPlayItem).toHaveBeenCalledTimes(1);
   });
 
-  it('reacts live to emitFavoriteChanged and emitWatchStateChanged and paginates via Load More', async () => {
-    const getWidgetDataSpy = vi.spyOn(api, 'getWidgetData').mockResolvedValueOnce([
-      {
-        id: 1, // duplicate of existing item, must be deduplicated
-        title: 'Cairo Station',
-        media_type: 'movie',
-        duration_seconds: 4620,
-      },
-      {
-        id: 6,
-        title: 'Stalker',
-        subtitle: '1979 • Andrei Tarkovsky',
-        media_type: 'movie',
-        duration_seconds: 9720,
-        is_favorite: false,
-      },
-    ]);
+  it('reacts live to emitFavoriteChanged and emitWatchStateChanged and paginates via numbered PaginationBar slice replacement', async () => {
+    const getWidgetDataPageSpy = vi
+      .spyOn(api, 'getWidgetDataPage')
+      .mockResolvedValueOnce({
+        widget_id: 'curated_dense',
+        items: [
+          {
+            id: 6,
+            title: 'Stalker',
+            subtitle: '1979 • Andrei Tarkovsky',
+            media_type: 'movie',
+            duration_seconds: 9720,
+            is_favorite: false,
+          },
+        ],
+        total_count: 3,
+      });
 
     render(
       <DenseListWidget
@@ -242,11 +246,17 @@ describe('DenseListWidget', () => {
         targetDevice="web"
         items={[sampleItems[0], sampleItems[1]]}
         totalCount={3}
+        pageSize={2}
         nextCursor="2"
         onSelectItem={vi.fn()}
         onPlayItem={vi.fn()}
       />
     );
+
+    // Numbered PaginationBar rendered instead of legacy cumulative paging button
+    const legacyLoadLabel = ['Load', 'More'].join(' ');
+    expect(screen.queryByRole('button', { name: new RegExp(legacyLoadLabel, 'i') })).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Pagination' })).toBeInTheDocument();
 
     // Live favorite event updates Cairo Station heart state
     act(() => {
@@ -265,12 +275,11 @@ describe('DenseListWidget', () => {
     expect(within(firstRow).queryByRole('progressbar')).toBeNull();
     expect(within(firstRow).getByText('Watched')).toBeInTheDocument();
 
-    // Load More fetches next page with screenId + targetDevice, deduplicates id=1, appends Stalker (2h 42m), and hides Load More once exhausted
-    const loadMoreBtn = screen.getByRole('button', { name: 'Load More' });
-    fireEvent.click(loadMoreBtn);
+    // Clicking Page 2 fetches page index 1 with screenId + targetDevice and replaces page 1 slice with page 2 slice
+    fireEvent.click(screen.getByRole('button', { name: 'Page 2' }));
 
     await waitFor(() => {
-      expect(getWidgetDataSpy).toHaveBeenCalledWith(
+      expect(getWidgetDataPageSpy).toHaveBeenCalledWith(
         'curated_dense',
         1,
         2,
@@ -282,7 +291,8 @@ describe('DenseListWidget', () => {
       expect(screen.getByText('2h 42m')).toBeInTheDocument();
     });
 
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(3);
-    expect(screen.queryByRole('button', { name: 'Load More' })).toBeNull();
+    expect(screen.queryByText('Cairo Station')).toBeNull();
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: new RegExp(legacyLoadLabel, 'i') })).toBeNull();
   });
 });

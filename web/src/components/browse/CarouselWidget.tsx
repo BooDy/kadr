@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, type FC } from 'react';
 import { ChevronLeft, ChevronRight, Film, Play } from 'lucide-react';
 import type { CardViewModel, TargetDevice } from '../../types';
 import { api } from '../../api/client';
+import { SpaLink, buildItemHref } from '../../router';
 import { WatchStateButton } from './WatchStateButton';
 import { FavoriteButton } from '../favorites/FavoriteButton';
 import {
@@ -47,93 +48,124 @@ const MediaCard: FC<MediaCardProps> = ({ item, onClick }) => {
     : 0;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onClick();
-        }
-      }}
-      className="group relative flex-shrink-0 w-36 sm:w-44 md:w-48 cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus:outline-none p-2 flex flex-col"
-    >
-      {/* Poster Container */}
-      <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
-        {!imageFailed && posterUrl ? (
-          <img
-            src={posterUrl}
-            alt={item.title}
-            onError={() => setImageFailed(true)}
-            className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
-          />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
-            <Film className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors" />
-            <span className="text-xs font-semibold text-text-main line-clamp-3">
+    <div className="group relative flex-shrink-0 w-36 sm:w-44 md:w-48 cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-within:ring-3 focus-within:ring-highlight p-2 flex flex-col">
+      {item.id > 0 ? (
+        <SpaLink
+          href={buildItemHref(item.id)}
+          aria-label={item.title}
+          onPlainClick={(e) => {
+            e.preventDefault();
+            onClick();
+          }}
+          className="flex flex-col flex-1 min-w-0 focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          {/* Poster Container */}
+          <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
+            {!imageFailed && posterUrl ? (
+              <img
+                src={posterUrl}
+                alt={item.title}
+                onError={() => setImageFailed(true)}
+                className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
+                <Film className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors" />
+                <span className="text-xs font-semibold text-text-main line-clamp-3">
+                  {item.title}
+                </span>
+              </div>
+            )}
+
+            {/* Hover Action Overlay: Lightens card & reveals #D43F15 Accent Red Play icon */}
+            <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
+              <div className="w-11 h-11 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
+                <Play className="w-5 h-5 fill-white text-white ml-0.5" />
+              </div>
+            </div>
+
+            {/* Badge Overlay */}
+            {item.badge && (
+              <div className="absolute top-2 left-2 pointer-events-none">
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
+                  {item.badge}
+                </span>
+              </div>
+            )}
+
+            {/* Resume Progress Bar */}
+            {hasProgress && !watched && (
+              <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted pointer-events-none">
+                <div
+                  className="h-full bg-accent"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Card Metadata */}
+          <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
+            <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
               {item.title}
-            </span>
+            </h3>
+            <div className="flex items-center gap-1.5 text-xs text-muted truncate">
+              {item.release_year && <span>{item.release_year}</span>}
+              {item.release_year && item.subtitle && <span>•</span>}
+              {item.subtitle && <span className="truncate">{item.subtitle}</span>}
+            </div>
           </div>
-        )}
-
-        {/* Hover Action Overlay: Lightens card & reveals #D43F15 Accent Red Play icon */}
-        <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
-          <div className="w-11 h-11 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
-            <Play className="w-5 h-5 fill-white text-white ml-0.5" />
+        </SpaLink>
+      ) : (
+        <button
+          type="button"
+          aria-label={item.title}
+          onClick={onClick}
+          className="flex flex-col flex-1 w-full text-left min-w-0 cursor-pointer focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
+            {!imageFailed && posterUrl ? (
+              <img
+                src={posterUrl}
+                alt={item.title}
+                onError={() => setImageFailed(true)}
+                className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
+                <Film className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors" />
+                <span className="text-xs font-semibold text-text-main line-clamp-3">
+                  {item.title}
+                </span>
+              </div>
+            )}
           </div>
-        </div>
-
-        {/* Badge Overlay */}
-        {item.badge && (
-          <div className="absolute top-2 left-2">
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
-              {item.badge}
-            </span>
+          <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
+            <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
+              {item.title}
+            </h3>
           </div>
-        )}
+        </button>
+      )}
 
-        {/* Favorite & Watch State Toggles */}
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
-          <FavoriteButton
+      {/* Favorite & Watch State Toggles (sibling of <a>, elevated via z-20) */}
+      <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5 pointer-events-auto">
+        <FavoriteButton
+          itemId={item.id}
+          title={item.title}
+          mediaType={item.media_type}
+          isFavorite={Boolean(item.is_favorite)}
+          variant="icon"
+        />
+        {item.media_type !== 'show' && item.media_type !== 'live_channel' && (
+          <WatchStateButton
             itemId={item.id}
             title={item.title}
             mediaType={item.media_type}
-            isFavorite={Boolean(item.is_favorite)}
+            watched={watched}
             variant="icon"
           />
-          {item.media_type !== 'show' && item.media_type !== 'live_channel' && (
-            <WatchStateButton
-              itemId={item.id}
-              title={item.title}
-              mediaType={item.media_type}
-              watched={watched}
-              variant="icon"
-            />
-          )}
-        </div>
-
-        {/* Resume Progress Bar */}
-        {hasProgress && !watched && (
-          <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted">
-            <div
-              className="h-full bg-accent"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
         )}
-      </div>
-
-      {/* Card Metadata */}
-      <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
-        <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
-          {item.title}
-        </h3>
-        <div className="flex items-center gap-1.5 text-xs text-muted truncate">
-          {item.release_year && <span>{item.release_year}</span>}
-          {item.release_year && item.subtitle && <span>•</span>}
-          {item.subtitle && <span className="truncate">{item.subtitle}</span>}
-        </div>
       </div>
     </div>
   );

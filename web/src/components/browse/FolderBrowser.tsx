@@ -16,14 +16,22 @@ import {
   collectCardsNeedingEnrich,
   subscribeToMetadataUpdates,
 } from '../../api/client';
+import { SpaLink, buildItemHref, buildWatchHref } from '../../router';
+import { PaginationBar } from '../common/PaginationBar';
 import { ItemDetailsModal } from './ItemDetailsModal';
 import { ImageViewerModal } from '../player/ImageViewerModal';
 import { AddToPlaylistModal } from '../playlists/AddToPlaylistModal';
+
+export const FOLDER_PAGE_SIZE = 48;
 
 export interface FolderBrowserProps {
   libraryId: string;
   onPlayItem: (itemId: number) => void;
   initialPath?: string;
+  page?: number; // 1-based
+  onFolderStateChange?: (folderPath: string, page: number) => void;
+  getPageHref?: (folderPath: string, page: number) => string;
+  onInspectItem?: (itemId: number) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
 }
 
@@ -52,39 +60,107 @@ const MediaCard: FC<MediaCardProps> = ({ item, onSelect, onPlay }) => {
     ? Math.min(100, Math.max(0, Math.round((item.playback_progress || 0) * 100)))
     : 0;
 
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={() => onSelect(item.id)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelect(item.id);
-        }
-      }}
-      className="group relative flex flex-col cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none p-2"
-    >
-      {/* Poster Container */}
-      <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
-        {!imageFailed && posterUrl ? (
-          <img
-            src={posterUrl}
-            alt={item.title}
-            onError={() => setImageFailed(true)}
-            className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
-          />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
-            <Film className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors" />
-            <span className="text-xs font-semibold text-text-main line-clamp-3">
-              {item.title}
-            </span>
-          </div>
-        )}
+  const isIndexed = item.id > 0;
 
-        {/* Hover Action Overlay: Play CTA Button */}
-        <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center justify-center transition-opacity duration-200">
+  const posterVisual = (
+    <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden bg-canvas">
+      {!imageFailed && posterUrl ? (
+        <img
+          src={posterUrl}
+          alt={item.title}
+          onError={() => setImageFailed(true)}
+          className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
+        />
+      ) : (
+        <div className="w-full h-full bg-gradient-to-br from-canvas via-panel to-canvas flex flex-col items-center justify-center p-4 text-center">
+          <Film className="w-10 h-10 text-muted mb-2 group-hover:text-accent transition-colors" />
+          <span className="text-xs font-semibold text-text-main line-clamp-3">
+            {item.title}
+          </span>
+        </div>
+      )}
+
+      {/* Badge Overlay */}
+      {item.badge && (
+        <div className="absolute top-2 left-2 pointer-events-none">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
+            {item.badge}
+          </span>
+        </div>
+      )}
+
+      {/* Resume Progress Bar */}
+      {hasProgress && (
+        <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted pointer-events-none">
+          <div
+            className="h-full bg-accent"
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  const footerMetadata = (
+    <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
+      <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
+        {item.title}
+      </h3>
+      <div className="flex items-center gap-1.5 text-xs text-muted truncate">
+        {item.release_year && <span>{item.release_year}</span>}
+        {item.release_year && (item.rating || item.subtitle) && <span>•</span>}
+        {item.rating ? (
+          <span className="text-highlight">★ {item.rating.toFixed(1)}</span>
+        ) : item.subtitle ? (
+          <span className="truncate">{item.subtitle}</span>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="group relative flex flex-col cursor-pointer rounded-xl overflow-hidden border border-border-subtle bg-panel hover:bg-panel-hover transition-all duration-200 focus-within:ring-3 focus-within:ring-highlight p-2">
+      {isIndexed ? (
+        <SpaLink
+          href={buildItemHref(item.id)}
+          aria-label={item.title}
+          onPlainClick={(e) => {
+            e.preventDefault();
+            onSelect(item.id);
+          }}
+          className="flex flex-col flex-1 min-w-0 focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          {posterVisual}
+          {footerMetadata}
+        </SpaLink>
+      ) : (
+        <button
+          type="button"
+          aria-label={item.title}
+          onClick={() => onSelect(item.id)}
+          className="flex flex-col flex-1 w-full text-left min-w-0 cursor-pointer focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+        >
+          {posterVisual}
+          {footerMetadata}
+        </button>
+      )}
+
+      {/* Sibling Hover Play CTA Overlay above stretched link via z-20 (never nested inside <a>) */}
+      <div className="absolute inset-x-2 top-2 aspect-[2/3] rounded-lg bg-canvas/40 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
+        {isIndexed ? (
+          <SpaLink
+            href={buildWatchHref(item.id)}
+            aria-label={`Play ${item.title}`}
+            onPlainClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onPlay(item.id);
+            }}
+            className="relative z-20 pointer-events-auto w-11 h-11 rounded-full bg-cta hover:bg-cta-hover text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 group-focus-within:scale-100 transition-transform duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none cursor-pointer"
+          >
+            <Play className="w-5 h-5 fill-white text-white ml-0.5" />
+          </SpaLink>
+        ) : (
           <button
             type="button"
             aria-label={`Play ${item.title}`}
@@ -92,45 +168,11 @@ const MediaCard: FC<MediaCardProps> = ({ item, onSelect, onPlay }) => {
               e.stopPropagation();
               onPlay(item.id);
             }}
-            className="w-11 h-11 rounded-full bg-cta hover:bg-cta-hover text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 group-focus-within:scale-100 transition-transform duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none cursor-pointer"
+            className="relative z-20 pointer-events-auto w-11 h-11 rounded-full bg-cta hover:bg-cta-hover text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 group-focus-within:scale-100 transition-transform duration-200 focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none cursor-pointer"
           >
             <Play className="w-5 h-5 fill-white text-white ml-0.5" />
           </button>
-        </div>
-        {/* Badge Overlay */}
-        {item.badge && (
-          <div className="absolute top-2 left-2 pointer-events-none">
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase bg-highlight/20 text-highlight border border-highlight/40 shadow-xs">
-              {item.badge}
-            </span>
-          </div>
         )}
-
-        {/* Resume Progress Bar */}
-        {hasProgress && (
-          <div className="absolute bottom-0 inset-x-0 h-1.5 bg-muted pointer-events-none">
-            <div
-              className="h-full bg-accent"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Card Metadata */}
-      <div className="mt-2.5 px-0.5 space-y-0.5 min-w-0">
-        <h3 className="text-sm font-medium text-text-main truncate group-hover:text-white transition-colors">
-          {item.title}
-        </h3>
-        <div className="flex items-center gap-1.5 text-xs text-muted truncate">
-          {item.release_year && <span>{item.release_year}</span>}
-          {item.release_year && (item.rating || item.subtitle) && <span>•</span>}
-          {item.rating ? (
-            <span className="text-highlight">★ {item.rating.toFixed(1)}</span>
-          ) : item.subtitle ? (
-            <span className="truncate">{item.subtitle}</span>
-          ) : null}
-        </div>
       </div>
     </div>
   );
@@ -140,9 +182,16 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   libraryId,
   onPlayItem,
   initialPath,
+  page: propPage,
+  onFolderStateChange,
+  getPageHref,
+  onInspectItem,
   onNavigateToFolder,
 }) => {
   const [currentPath, setCurrentPath] = useState<string>(initialPath ?? '');
+  const [currentPage, setCurrentPage] = useState<number>(() =>
+    Math.max(1, Math.floor(propPage || 1))
+  );
   const [data, setData] = useState<LibraryFolderResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -154,6 +203,8 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   const isNavigatingRef = useRef<boolean>(false);
   const navSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
+  const onFolderStateChangeRef = useRef(onFolderStateChange);
+  onFolderStateChangeRef.current = onFolderStateChange;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -166,20 +217,35 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
     currentPathRef.current = currentPath;
   }, [currentPath]);
 
-  const navigateTo = useCallback(
-    async (path: string) => {
+  useEffect(() => {
+    if (propPage !== undefined) {
+      setCurrentPage(Math.max(1, Math.floor(propPage || 1)));
+    }
+  }, [propPage]);
+
+  const fetchFolder = useCallback(
+    async (path: string, opts?: { notifyState?: boolean; targetPage?: number }) => {
       const seq = ++navSeqRef.current;
       isNavigatingRef.current = true;
       setLoading(true);
       setError(null);
       setCurrentPath(path);
       currentPathRef.current = path;
+      const nextPage = opts?.targetPage ?? 1;
+      setCurrentPage(nextPage);
+      if (opts?.notifyState) {
+        onFolderStateChangeRef.current?.(path, nextPage);
+      }
+
       try {
         const res = await api.getLibraryFolders(libraryId, path);
         if (mountedRef.current && seq === navSeqRef.current) {
           setData(res);
           setCurrentPath(res.current_path);
           currentPathRef.current = res.current_path;
+          if (opts?.notifyState && res.current_path !== path) {
+            onFolderStateChangeRef.current?.(res.current_path, nextPage);
+          }
         }
       } catch (err) {
         if (mountedRef.current && seq === navSeqRef.current) {
@@ -197,11 +263,35 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
     [libraryId]
   );
 
+  const navigateTo = useCallback(
+    (path: string) => {
+      void fetchFolder(path, { notifyState: true, targetPage: 1 });
+    },
+    [fetchFolder]
+  );
+
+  const initialPageRef = useRef<number>(Math.max(1, Math.floor(propPage || 1)));
+  initialPageRef.current = Math.max(1, Math.floor(propPage || 1));
+
   useEffect(() => {
     const target = initialPath ?? '';
     setCurrentPath(target);
-    navigateTo(target);
-  }, [libraryId, initialPath, navigateTo]);
+    void fetchFolder(target, {
+      notifyState: false,
+      targetPage: initialPageRef.current,
+    });
+  }, [libraryId, initialPath, fetchFolder]);
+
+  // Clamp out-of-range page when folder items load
+  useEffect(() => {
+    if (!data) return;
+    const totalItems = data.items.length;
+    const maxPages = Math.max(1, Math.ceil(totalItems / FOLDER_PAGE_SIZE));
+    if (currentPage > maxPages) {
+      setCurrentPage(maxPages);
+      onFolderStateChangeRef.current?.(currentPathRef.current, maxPages);
+    }
+  }, [data, currentPage]);
 
   useEffect(() => {
     if (!data?.items || data.items.length === 0) return;
@@ -235,6 +325,21 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
     }
   };
 
+  const handlePageChange = (nextPage: number) => {
+    const safePage = Math.max(1, Math.floor(nextPage));
+    if (safePage === currentPage) return;
+    setCurrentPage(safePage);
+    onFolderStateChange?.(currentPath, safePage);
+  };
+
+  const handleSelectCard = (id: number) => {
+    if (id > 0 && onInspectItem) {
+      onInspectItem(id);
+    } else {
+      setSelectedItemId(id);
+    }
+  };
+
   const hasParent = data?.parent_path !== null && data?.parent_path !== undefined;
   const normalizedImages = data?.images?.map((img) => ({
     ...img,
@@ -243,6 +348,13 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
         ? api.appendMediaAuthParams(img.url)
         : img.url,
   }));
+
+  const totalMediaItems = data?.items.length ?? 0;
+  const totalMediaPages = Math.max(1, Math.ceil(totalMediaItems / FOLDER_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalMediaPages);
+  const pageStartIdx = (safePage - 1) * FOLDER_PAGE_SIZE;
+  const pagedMediaItems =
+    data?.items.slice(pageStartIdx, pageStartIdx + FOLDER_PAGE_SIZE) ?? [];
 
   return (
     <div className="flex flex-col w-full h-full p-4 sm:p-6 lg:p-8 space-y-6">
@@ -384,15 +496,28 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
                 Media ({data.items.length})
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                {data.items.map((item) => (
+                {pagedMediaItems.map((item, idx) => (
                   <MediaCard
-                    key={item.id}
+                    key={item.id > 0 ? item.id : `synthetic-${pageStartIdx + idx}-${item.title}`}
                     item={item}
-                    onSelect={(id) => setSelectedItemId(id)}
+                    onSelect={handleSelectCard}
                     onPlay={onPlayItem}
                   />
                 ))}
               </div>
+
+              <PaginationBar
+                currentPage={safePage}
+                totalItems={totalMediaItems}
+                pageSize={FOLDER_PAGE_SIZE}
+                loading={loading}
+                onPageChange={handlePageChange}
+                getPageHref={
+                  getPageHref
+                    ? (targetPage) => getPageHref(currentPath, targetPage)
+                    : undefined
+                }
+              />
             </section>
           )}
 

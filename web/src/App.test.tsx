@@ -341,7 +341,7 @@ describe('App Shell', () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText('Sample Film')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /play now/i }));
+    fireEvent.click(screen.getByRole('link', { name: /play now/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument();
@@ -568,7 +568,7 @@ describe('App Shell', () => {
     });
 
     // Click "More Info" on Spotlight hero to open details modal
-    fireEvent.click(screen.getByRole('button', { name: /more info/i }));
+    fireEvent.click(screen.getByRole('link', { name: /more info/i }));
 
     // Browse Folder button should appear
     await waitFor(() => {
@@ -645,7 +645,7 @@ describe('App Shell', () => {
       expect(screen.getByText('Secret Doc')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /more info/i }));
+    fireEvent.click(screen.getByRole('link', { name: /more info/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /browse folder/i })).toBeInTheDocument();
@@ -811,7 +811,7 @@ describe('App Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sci-Fi Vault/i }));
 
     await waitFor(() => expect(screen.getByText('Dune: Part Two')).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: /Play Now/i }));
+    fireEvent.click(screen.getByRole('link', { name: /Play Now/i }));
 
     await waitFor(() => expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Back to Browse/i }));
@@ -1015,7 +1015,7 @@ describe('App Shell', () => {
     });
 
     // Launch playback from personal LayoutStudio and verify Back to Studio return label
-    fireEvent.click(screen.getByRole('button', { name: /Play Now/i }));
+    fireEvent.click(screen.getByRole('link', { name: /Play Now/i }));
     await waitFor(() => {
       expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Back to Studio/i })).toBeInTheDocument();

@@ -141,16 +141,28 @@ describe('BrowseScreen & Declarative Widgets', () => {
 
     expect(screen.getByText('4K ULTRA HD')).toBeDefined();
     expect(screen.getByText(/A young blade runner unearths/i)).toBeDefined();
-    expect(screen.getByRole('button', { name: /play now/i })).toBeDefined();
-    expect(screen.getByRole('button', { name: /more info/i })).toBeDefined();
+    expect(screen.getByRole('link', { name: /play now/i })).toHaveAttribute(
+      'href',
+      '/watch/101'
+    );
+    expect(screen.getByRole('link', { name: /more info/i })).toHaveAttribute(
+      'href',
+      '/items/101'
+    );
 
     // Carousel section
     expect(screen.getByText('Continue Watching')).toBeDefined();
-    expect(screen.getByText('Dune: Part Two')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'Dune: Part Two' })).toHaveAttribute(
+      'href',
+      '/items/102'
+    );
 
     // Grid section
     expect(screen.getByText('Popular Movies')).toBeDefined();
-    expect(screen.getByText('Interstellar')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'Interstellar' })).toHaveAttribute(
+      'href',
+      '/items/103'
+    );
   });
 
   it('triggers onPlayItem when clicking "Play Now" on spotlight', async () => {
@@ -159,10 +171,10 @@ describe('BrowseScreen & Declarative Widgets', () => {
     render(<BrowseScreen screenId="home" onPlayItem={onPlayItem} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /play now/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /play now/i })).toBeDefined();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /play now/i }));
+    fireEvent.click(screen.getByRole('link', { name: /play now/i }));
     expect(onPlayItem).toHaveBeenCalledWith(101);
   });
 
@@ -174,10 +186,10 @@ describe('BrowseScreen & Declarative Widgets', () => {
     render(<BrowseScreen screenId="home" onPlayItem={onPlayItem} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /more info/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /more info/i })).toBeDefined();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /more info/i }));
+    fireEvent.click(screen.getByRole('link', { name: /more info/i }));
 
     // Modal details
     await waitFor(() => {
@@ -250,9 +262,9 @@ describe('BrowseScreen & Declarative Widgets', () => {
     render(<BrowseScreen screenId="home" onPlayItem={onPlayItem} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /more info/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /more info/i })).toBeDefined();
     });
-    fireEvent.click(screen.getByRole('button', { name: /more info/i }));
+    fireEvent.click(screen.getByRole('link', { name: /more info/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /subtitles/i })).toBeDefined();
@@ -1059,8 +1071,86 @@ describe('BrowseScreen & Declarative Widgets', () => {
       })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Play Arrival' }));
+    const playArrivalLink = screen.getByRole('link', { name: 'Play Arrival' });
+    expect(playArrivalLink).toHaveAttribute('href', '/watch/301');
+    fireEvent.click(playArrivalLink);
     expect(onPlayItem).toHaveBeenCalledWith(301);
+  });
+
+  it('wires library catalog primary grid to URL page/getPageHref and delegates card selection to onInspectItem when provided', async () => {
+    const pagedLibraryLayout: ScreenLayout = {
+      id: 'movies',
+      title: 'Movies Library',
+      widgets: [
+        {
+          type: 'grid',
+          id: 'movies_grid',
+          title: 'All Movies',
+          columns: 4,
+          binding: { macro_type: 'library_items', limit: 2 },
+          items: [
+            { id: 201, title: 'Inception', media_type: 'movie' },
+            { id: 202, title: 'Interstellar', media_type: 'movie' },
+          ],
+          total_count: 5,
+          next_cursor: '2',
+        },
+      ],
+    };
+
+    vi.spyOn(api, 'getScreen').mockResolvedValueOnce(pagedLibraryLayout);
+    const getPageSpy = vi
+      .spyOn(api, 'getWidgetDataPage')
+      .mockResolvedValueOnce({
+        widget_id: 'movies_grid',
+        items: [
+          { id: 203, title: 'Tenet', media_type: 'movie' },
+          { id: 204, title: 'Dunkirk', media_type: 'movie' },
+        ],
+        total_count: 5,
+        next_cursor: '4',
+      });
+    const detailsSpy = vi.spyOn(api, 'getItemDetails');
+
+    const onInspectItem = vi.fn();
+    const onPageChange = vi.fn();
+
+    render(
+      <BrowseScreen
+        screenId="movies"
+        onPageChange={onPageChange}
+        onInspectItem={onInspectItem}
+        onPlayItem={onPlayItem}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Inception')).toBeInTheDocument();
+    });
+
+    // Default library getPageHref builds /libraries/movies?page=2
+    const page2Link = screen.getByRole('link', { name: 'Page 2' });
+    expect(page2Link).toHaveAttribute('href', '/libraries/movies?page=2');
+
+    // Selecting a card delegates to onInspectItem instead of internal ItemDetailsModal
+    fireEvent.click(screen.getByRole('link', { name: 'Inception' }));
+    expect(onInspectItem).toHaveBeenCalledWith(201);
+    expect(detailsSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(page2Link);
+    await waitFor(() => {
+      expect(getPageSpy).toHaveBeenCalledWith(
+        'movies_grid',
+        1,
+        2,
+        undefined,
+        'movies',
+        'web'
+      );
+      expect(onPageChange).toHaveBeenCalledWith(2);
+      expect(screen.getByText('Tenet')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Inception')).toBeNull();
   });
 
   it('queues autoEnrichBatch for placeholder/posterless cards and silently refreshes shelves on SSE library:updated and kadr:metadata-updated without skeleton flicker, resetting failed card images on new ?v= poster URLs', async () => {
