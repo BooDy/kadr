@@ -2,6 +2,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod events;
+pub mod healthcheck;
 pub mod identity;
 pub mod layout;
 pub mod maintenance;

@@ -1,6 +1,7 @@
 use kadr_core::models::MediaType;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerSettings {
@@ -224,12 +225,147 @@ impl Default for TranscodingSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvOverrides {
+    pub config_path: Option<PathBuf>,
+    pub host: Option<String>,
+    pub port: Option<String>,
+    pub data_dir: Option<PathBuf>,
+    pub db_path: Option<PathBuf>,
+    pub hwaccel: Option<String>,
+    pub transcode_temp_dir: Option<PathBuf>,
+}
+
+impl EnvOverrides {
+    pub fn from_process_env() -> Self {
+        fn non_empty_var(key: &str) -> Option<String> {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        }
+
+        Self {
+            config_path: non_empty_var("KADR_CONFIG").map(PathBuf::from),
+            host: non_empty_var("KADR_HOST"),
+            port: non_empty_var("KADR_PORT"),
+            data_dir: non_empty_var("KADR_DATA_DIR").map(PathBuf::from),
+            db_path: non_empty_var("KADR_DB_PATH").map(PathBuf::from),
+            hwaccel: non_empty_var("KADR_HWACCEL"),
+            transcode_temp_dir: non_empty_var("KADR_TRANSCODE_TEMP_DIR").map(PathBuf::from),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedConfig {
+    pub config: AppConfig,
+    pub has_explicit_toml_db_path: bool,
+}
+
 impl AppConfig {
-    pub fn load_from_file<P: AsRef<std::path::Path>>(
+    pub fn load_from_str_tracking(content: &str) -> Result<LoadedConfig, toml::de::Error> {
+        let raw: toml::Value = toml::from_str(content)?;
+        let has_explicit_toml_db_path = raw
+            .get("storage")
+            .and_then(|s| s.get("database_path"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        let config: AppConfig = toml::from_str(content)?;
+        Ok(LoadedConfig {
+            config,
+            has_explicit_toml_db_path,
+        })
+    }
+
+    pub fn load_from_file_tracking<P: AsRef<Path>>(
         path: P,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
         let content = std::fs::read_to_string(path)?;
-        let config: AppConfig = toml::from_str(&content)?;
-        Ok(config)
+        let loaded = Self::load_from_str_tracking(&content)?;
+        Ok(loaded)
+    }
+
+    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self::load_from_file_tracking(path)?.config)
+    }
+
+    pub fn apply_env_overrides(&mut self, env: &EnvOverrides, has_explicit_toml_db_path: bool) {
+        if let Some(ref port_str) = env.port {
+            match port_str.parse::<u16>() {
+                Ok(port) if port > 0 => self.server.port = port,
+                _ => warn!(
+                    value = %port_str,
+                    "Ignoring invalid KADR_PORT value (expected 1..=65535)"
+                ),
+            }
+        }
+        if let Some(ref host) = env.host {
+            self.server.host = host.clone();
+        }
+        if let Some(ref data_dir) = env.data_dir {
+            self.server.data_dir = data_dir.clone();
+        }
+        if let Some(ref db_path) = env.db_path {
+            self.storage.database_path = db_path.clone();
+        } else if !has_explicit_toml_db_path {
+            self.storage.database_path = self.server.data_dir.join("kadr.db");
+        }
+        if let Some(ref hwaccel) = env.hwaccel {
+            let normalized = hwaccel.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "none" | "vaapi" | "nvenc" => self.transcoding.hwaccel = normalized,
+                _ => warn!(
+                    value = %hwaccel,
+                    "Ignoring unrecognized KADR_HWACCEL value (expected 'none', 'vaapi', or 'nvenc')"
+                ),
+            }
+        }
+        if let Some(ref temp_dir) = env.transcode_temp_dir {
+            self.transcoding.temp_dir = temp_dir.clone();
+        }
+    }
+
+    pub fn resolve_startup_config(
+        cli_config: Option<&Path>,
+        env: &EnvOverrides,
+        local_toml: &Path,
+        sys_toml: &Path,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut loaded = match cli_config {
+            Some(path) => {
+                if !path.exists() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("Config file not found: {}", path.display()),
+                    )
+                    .into());
+                }
+                Self::load_from_file_tracking(path)?
+            }
+            None => {
+                if let Some(ref path) = env.config_path.as_ref().filter(|p| p.exists()) {
+                    info!(path = ?path, "Loading configuration from KADR_CONFIG environment variable");
+                    Self::load_from_file_tracking(path)?
+                } else if local_toml.exists() {
+                    info!(path = ?local_toml, "Loading configuration from local kadr.toml");
+                    Self::load_from_file_tracking(local_toml)?
+                } else if sys_toml.exists() {
+                    info!(path = ?sys_toml, "Loading configuration from /etc/kadr/kadr.toml");
+                    Self::load_from_file_tracking(sys_toml)?
+                } else {
+                    info!("Config file not found (checked KADR_CONFIG, ./kadr.toml, /etc/kadr/kadr.toml), using defaults");
+                    LoadedConfig {
+                        config: AppConfig::default(),
+                        has_explicit_toml_db_path: false,
+                    }
+                }
+            }
+        };
+
+        loaded
+            .config
+            .apply_env_overrides(env, loaded.has_explicit_toml_db_path);
+        Ok(loaded.config)
     }
 }

@@ -30,10 +30,14 @@ const METADATA_BACKFILL_STARTUP_DELAY: Duration = Duration::from_secs(60);
 const METADATA_BACKFILL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Parser, Debug)]
-#[command(name = "kadr", about = "Kadr Media Server")]
+#[command(name = "kadr", about = "Kadr Media Server", version)]
 struct Args {
     #[arg(short, long)]
     config: Option<PathBuf>,
+
+    /// Probe the local Kadr server (/api/v1/discovery) and exit 0 if healthy or 1 if unhealthy
+    #[arg(long)]
+    healthcheck: bool,
 }
 
 async fn shutdown_signal() {
@@ -67,6 +71,28 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    if args.healthcheck {
+        let config = match AppConfig::resolve_startup_config(
+            args.config.as_deref(),
+            &kadr_server::config::EnvOverrides::from_process_env(),
+            std::path::Path::new("kadr.toml"),
+            std::path::Path::new("/etc/kadr/kadr.toml"),
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                eprintln!("kadr healthcheck config error: {err}");
+                std::process::exit(1);
+            }
+        };
+
+        if let Err(err) = kadr_server::healthcheck::run_healthcheck(&config).await {
+            eprintln!("kadr healthcheck failed: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -76,53 +102,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let args = Args::parse();
     info!(config = ?args.config, "Starting Kadr media server");
 
-    let config = match &args.config {
-        Some(path) => {
-            if !path.exists() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Config file not found: {}", path.display()),
-                )
-                .into());
-            }
-            AppConfig::load_from_file(path)?
-        }
-        None => {
-            let env_config = std::env::var("KADR_CONFIG").ok().map(PathBuf::from);
-            let local_toml = std::path::Path::new("kadr.toml");
-            let sys_toml = std::path::Path::new("/etc/kadr/kadr.toml");
-
-            if let Some(ref path) = env_config.filter(|p| p.exists()) {
-                info!(path = ?path, "Loading configuration from KADR_CONFIG environment variable");
-                AppConfig::load_from_file(path)?
-            } else if local_toml.exists() {
-                info!(path = ?local_toml, "Loading configuration from local kadr.toml");
-                AppConfig::load_from_file(local_toml)?
-            } else if sys_toml.exists() {
-                info!(path = ?sys_toml, "Loading configuration from /etc/kadr/kadr.toml");
-                AppConfig::load_from_file(sys_toml)?
-            } else {
-                info!("Config file not found (checked KADR_CONFIG, ./kadr.toml, /etc/kadr/kadr.toml), using defaults");
-                AppConfig::default()
-            }
-        }
-    };
-
-    let mut config = config;
-    if let Ok(port_str) = std::env::var("KADR_PORT") {
-        if let Ok(port) = port_str.parse::<u16>() {
-            config.server.port = port;
-        }
-    }
-    if let Ok(host) = std::env::var("KADR_HOST") {
-        config.server.host = host;
-    }
-    if let Ok(data_dir) = std::env::var("KADR_DATA_DIR") {
-        config.server.data_dir = PathBuf::from(data_dir);
-    }
+    let mut config = AppConfig::resolve_startup_config(
+        args.config.as_deref(),
+        &kadr_server::config::EnvOverrides::from_process_env(),
+        std::path::Path::new("kadr.toml"),
+        std::path::Path::new("/etc/kadr/kadr.toml"),
+    )?;
 
     if let Some(parent) = config.storage.database_path.parent() {
         if !parent.as_os_str().is_empty() {
