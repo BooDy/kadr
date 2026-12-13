@@ -8,7 +8,21 @@ export interface AppLocation {
 
 const SERVER_LOCATION: AppLocation = { pathname: '/', search: '' };
 
-let inTabPushDepth = 0;
+function readHistoryIdxFromState(state: unknown): number {
+  if (
+    state &&
+    typeof state === 'object' &&
+    '__kadrIdx' in state &&
+    typeof (state as { __kadrIdx: unknown }).__kadrIdx === 'number' &&
+    Number.isFinite((state as { __kadrIdx: number }).__kadrIdx)
+  ) {
+    return Math.max(0, Math.floor((state as { __kadrIdx: number }).__kadrIdx));
+  }
+  return 0;
+}
+
+let currentHistoryIdx =
+  typeof window !== 'undefined' ? readHistoryIdxFromState(window.history.state) : 0;
 let popstateBound = false;
 let cachedKey = '';
 let cachedLocation: AppLocation = SERVER_LOCATION;
@@ -35,7 +49,14 @@ function notifyListeners(): void {
   }
 }
 
-function handlePopState(): void {
+function handlePopState(event: PopStateEvent): void {
+  const nextState =
+    event && event.state !== undefined
+      ? event.state
+      : typeof window !== 'undefined'
+      ? window.history.state
+      : null;
+  currentHistoryIdx = readHistoryIdxFromState(nextState);
   notifyListeners();
 }
 
@@ -88,6 +109,16 @@ function normalizeTargetHref(href: string): {
   return { pathname, search, full: `${pathname}${search}${hash}` };
 }
 
+function buildStateWithIdx(idx: number): { __kadrIdx: number } {
+  const existing =
+    typeof window !== 'undefined' &&
+    window.history.state &&
+    typeof window.history.state === 'object'
+      ? (window.history.state as Record<string, unknown>)
+      : null;
+  return existing ? { ...existing, __kadrIdx: idx } : { __kadrIdx: idx };
+}
+
 export function navigateToHref(
   href: string,
   opts?: { replace?: boolean }
@@ -103,17 +134,29 @@ export function navigateToHref(
 
   if (isSameUrl) {
     if (opts?.replace) {
-      window.history.replaceState(window.history.state, '', target.full);
+      window.history.replaceState(
+        buildStateWithIdx(currentHistoryIdx),
+        '',
+        target.full
+      );
       notifyListeners();
     }
     return;
   }
 
   if (opts?.replace) {
-    window.history.replaceState(null, '', target.full);
+    window.history.replaceState(
+      buildStateWithIdx(currentHistoryIdx),
+      '',
+      target.full
+    );
   } else {
-    window.history.pushState(null, '', target.full);
-    inTabPushDepth += 1;
+    currentHistoryIdx += 1;
+    window.history.pushState(
+      { __kadrIdx: currentHistoryIdx },
+      '',
+      target.full
+    );
   }
 
   notifyListeners();
@@ -127,14 +170,14 @@ export function navigateToRoute(
 }
 
 export function canNavigateBackInTab(): boolean {
-  return inTabPushDepth > 0;
+  return currentHistoryIdx > 0;
 }
 
 export function goBackInTab(): boolean {
-  if (typeof window === 'undefined' || inTabPushDepth <= 0) {
+  if (typeof window === 'undefined' || currentHistoryIdx <= 0) {
     return false;
   }
-  inTabPushDepth = Math.max(0, inTabPushDepth - 1);
+  currentHistoryIdx = Math.max(0, currentHistoryIdx - 1);
   window.history.back();
   return true;
 }
@@ -146,7 +189,11 @@ export function goBackOrFallback(fallbackRoute: AppRoute): void {
 }
 
 export function resetHistoryTrackingForTests(): void {
-  inTabPushDepth = 0;
+  currentHistoryIdx = 0;
+  if (typeof window !== 'undefined') {
+    const currentUrl = `${window.location.pathname || '/'}${window.location.search || ''}${window.location.hash || ''}`;
+    window.history.replaceState({ __kadrIdx: 0 }, '', currentUrl);
+  }
   cachedKey = '';
   cachedLocation =
     typeof window !== 'undefined'

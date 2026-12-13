@@ -9,6 +9,7 @@ export interface SpaLinkProps
   extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> {
   href: string;
   replace?: boolean;
+  onPlainClick?: (event: ReactMouseEvent<HTMLAnchorElement>) => void;
 }
 
 export function isPlainLeftClick(
@@ -30,7 +31,7 @@ export function isPlainLeftClick(
 
 export const SpaLink = forwardRef<HTMLAnchorElement, SpaLinkProps>(
   function SpaLink(
-    { href, replace = false, onClick, target, download, ...rest },
+    { href, replace = false, onClick, onPlainClick, target, download, ...rest },
     ref
   ) {
     const handleClick = (e: ReactMouseEvent<HTMLAnchorElement>) => {
@@ -39,6 +40,10 @@ export const SpaLink = forwardRef<HTMLAnchorElement, SpaLinkProps>(
         return;
       }
       if (!isPlainLeftClick(e, target, download)) {
+        return;
+      }
+      onPlainClick?.(e);
+      if (e.defaultPrevented) {
         return;
       }
       e.preventDefault();

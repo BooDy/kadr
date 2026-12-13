@@ -1,6 +1,6 @@
 import type { FC, ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { SpaLink } from '../../router/SpaLink';
+import { SpaLink, isPlainLeftClick } from '../../router/SpaLink';
 
 export interface PaginationBarProps {
   currentPage: number; // 1-based
@@ -103,8 +103,8 @@ export const PaginationBar: FC<PaginationBarProps> = ({
           href={getPageHref(targetPage)}
           aria-label={ariaLabel}
           aria-current={active ? 'page' : undefined}
-          onClick={() => {
-            if (targetPage !== safeCurrentPage) {
+          onPlainClick={(e) => {
+            if (!e.defaultPrevented && isPlainLeftClick(e) && targetPage !== safeCurrentPage) {
               onPageChange(targetPage);
             }
           }}

@@ -333,4 +333,38 @@ describe('history store & <SpaLink />', () => {
     expect(window.location.pathname).toBe('/');
     expect(canNavigateBackInTab()).toBe(false);
   });
+
+  it('syncs canNavigateBackInTab() via __kadrIdx across native browser Back/Forward popstate events', () => {
+    expect(canNavigateBackInTab()).toBe(false);
+
+    act(() => {
+      navigateToHref('/items/42');
+    });
+    expect(window.location.pathname).toBe('/items/42');
+    expect(window.history.state).toMatchObject({ __kadrIdx: 1 });
+    expect(canNavigateBackInTab()).toBe(true);
+
+    act(() => {
+      navigateToHref('/watch/42', { replace: true });
+    });
+    expect(window.location.pathname).toBe('/watch/42');
+    expect(window.history.state).toMatchObject({ __kadrIdx: 1 });
+    expect(canNavigateBackInTab()).toBe(true);
+
+    // Simulate native browser Back button returning to initial entry (__kadrIdx: 0 / null)
+    act(() => {
+      window.history.replaceState({ __kadrIdx: 0 }, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { __kadrIdx: 0 } }));
+    });
+    expect(window.location.pathname).toBe('/');
+    expect(canNavigateBackInTab()).toBe(false);
+
+    // Simulate native browser Forward button advancing back to __kadrIdx: 1
+    act(() => {
+      window.history.replaceState({ __kadrIdx: 1 }, '', '/watch/42');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { __kadrIdx: 1 } }));
+    });
+    expect(window.location.pathname).toBe('/watch/42');
+    expect(canNavigateBackInTab()).toBe(true);
+  });
 });

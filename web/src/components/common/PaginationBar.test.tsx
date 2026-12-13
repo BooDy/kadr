@@ -159,4 +159,54 @@ describe('<PaginationBar />', () => {
     expect(onPageChange).toHaveBeenCalledWith(3);
     expect(window.location.pathname + window.location.search).toBe('/favorites?page=3');
   });
+
+  it('does NOT call onPageChange or preventDefault on modifier clicks (ctrlKey) or middle-click (button: 1) when getPageHref is supplied', () => {
+    window.history.replaceState(null, '', '/favorites?page=2');
+    resetHistoryTrackingForTests();
+
+    const onPageChange = vi.fn();
+    render(
+      <PaginationBar
+        currentPage={2}
+        totalItems={120}
+        pageSize={24}
+        onPageChange={onPageChange}
+        getPageHref={(p) => (p <= 1 ? '/favorites' : `/favorites?page=${p}`)}
+      />
+    );
+
+    const page3Link = screen.getByRole('link', { name: /Page 3|^3$/i });
+    const observedAtWindow: boolean[] = [];
+    const preventJsdomNav = (e: MouseEvent) => {
+      observedAtWindow.push(e.defaultPrevented);
+      e.preventDefault();
+    };
+    window.addEventListener('click', preventJsdomNav);
+
+    try {
+      const nonPlainInits: MouseEventInit[] = [
+        { button: 0, ctrlKey: true },
+        { button: 0, metaKey: true },
+        { button: 0, shiftKey: true },
+        { button: 1 },
+      ];
+
+      for (const init of nonPlainInits) {
+        observedAtWindow.length = 0;
+        const ev = new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        fireEvent(page3Link, ev);
+        expect(observedAtWindow).toEqual([false]);
+        expect(onPageChange).not.toHaveBeenCalled();
+        expect(window.location.pathname + window.location.search).toBe(
+          '/favorites?page=2'
+        );
+      }
+    } finally {
+      window.removeEventListener('click', preventJsdomNav);
+    }
+  });
 });
