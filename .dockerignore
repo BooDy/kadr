@@ -1,0 +1,33 @@
+# Build outputs & dependencies
+target/
+dist/
+release-assets/
+web/node_modules/
+web/dist/
+
+# VCS, worktrees & scratch
+.git/
+.github/
+.worktrees/
+.superpowers/
+
+# Local runtime state & databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Docs & non-docker assets
+docs/
+assets/
+examples/
+kadr_project/
+CHANGELOG.md
+README.md
+kadr_media_server_prd.md
+theme.md
+
+# Allow prebuilt CI artifacts for --target release-runtime
+!docker-dist/
+!docker-dist/**

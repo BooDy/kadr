@@ -1,0 +1,29 @@
+services:
+  kadr:
+    image: ghcr.io/boody/kadr:latest
+    # Uncomment to build locally from source instead of pulling from GHCR:
+    # build: .
+    container_name: kadr
+    restart: unless-stopped
+    ports:
+      - "${KADR_PORT:-8492}:8492"
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      TZ: "${TZ:-UTC}"
+      KADR_PORT: "8492"
+      KADR_DATA_DIR: "/data"
+      # Optional first-run headless administrator bootstrap (4-digit PIN; ignored once any user exists):
+      # KADR_ADMIN_USER: "admin"
+      # KADR_ADMIN_PIN: "4829"
+      # Optional online subtitle provider API keys (can also be configured in Web UI -> Admin -> Subtitles):
+      # KADR_OPENSUBTITLES_API_KEY: ""
+      # KADR_SUBDL_API_KEY: ""
+      # Optional hardware transcoding ("none" | "vaapi" | "nvenc"):
+      # KADR_HWACCEL: "vaapi"
+    volumes:
+      - ./data:/data
+      - ${KADR_MEDIA_PATH:-./media}:/media:ro
+    # Uncomment to pass Intel / AMD GPU through for VA-API hardware transcoding:
+    # devices:
+    #   - /dev/dri:/dev/dri
