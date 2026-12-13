@@ -264,6 +264,57 @@ describe('ApiClient', () => {
       expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/widgets/trending/data?offset=0&limit=10');
     });
 
+    it('calls getWidgetDataPage with offset/limit/sort/screen_id/target_device and returns full WidgetDataResponse while getWidgetData still returns CardViewModel[]', async () => {
+      const fullPayload = {
+        widget_id: 'grid-1',
+        items: [
+          { id: 49, title: 'Blade Runner 2049', media_type: 'movie' },
+          { id: 50, title: 'Dune', media_type: 'movie' },
+        ],
+        next_cursor: '72',
+        total_count: 120,
+      };
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => fullPayload,
+      });
+
+      const pageRes = await client.getWidgetDataPage(
+        'grid-1',
+        2,
+        24,
+        'title:asc',
+        'movies',
+        'web'
+      );
+      expect(mockFetch.mock.calls[0][0]).toBe(
+        '/api/v1/widgets/grid-1/data?offset=48&limit=24&sort=title%3Aasc&screen_id=movies&target_device=web'
+      );
+      expect(pageRes).toEqual(fullPayload);
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => fullPayload,
+      });
+
+      const itemsOnly = await client.getWidgetData(
+        'grid-1',
+        2,
+        24,
+        'title:asc',
+        'movies',
+        'web'
+      );
+      expect(mockFetch.mock.calls[1][0]).toBe(
+        '/api/v1/widgets/grid-1/data?offset=48&limit=24&sort=title%3Aasc&screen_id=movies&target_device=web'
+      );
+      expect(itemsOnly).toEqual(fullPayload.items);
+    });
+
     it('calls getItemDetails and returns details payload', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,

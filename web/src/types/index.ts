@@ -868,6 +868,27 @@ export type PlaylistAddTarget =
   | { kind: 'folder'; libraryId: string; path: string; recursive: boolean; title: string };
 
 // Favorites / Watchlist Types
+export type FavoritesFilterType =
+  | 'all'
+  | 'movie'
+  | 'show'
+  | 'episode'
+  | 'home_videos'
+  | 'live_channel'
+  | 'music'
+  | 'audiobook'
+  | 'anime';
+
+export type FavoritesSort =
+  | 'favorited_at:desc'
+  | 'favorited_at:asc'
+  | 'title:asc'
+  | 'title:desc'
+  | 'rating:desc'
+  | 'release_year:desc'
+  | 'added_at:desc'
+  | 'duration_seconds:asc';
+
 export interface FavoriteItemView {
   favorited_at: number;
   duration_seconds: number;

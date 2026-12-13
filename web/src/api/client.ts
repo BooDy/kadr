@@ -582,14 +582,14 @@ export class ApiClient {
     );
   }
 
-  public async getWidgetData(
+  public async getWidgetDataPage(
     widgetId: string,
     page: number = 0,
     limit: number = 20,
     sort?: string,
     screenId?: string,
     targetDevice?: TargetDevice
-  ): Promise<CardViewModel[]> {
+  ): Promise<WidgetDataResponse> {
     const offset = page * limit;
     let url = `/api/v1/widgets/${encodeURIComponent(widgetId)}/data?offset=${offset}&limit=${limit}`;
     if (sort) {
@@ -602,7 +602,29 @@ export class ApiClient {
       url += `&target_device=${encodeURIComponent(targetDevice)}`;
     }
     const res = await this.request<WidgetDataResponse>(url);
-    return res.items || [];
+    return {
+      ...res,
+      items: res.items || [],
+    };
+  }
+
+  public async getWidgetData(
+    widgetId: string,
+    page: number = 0,
+    limit: number = 20,
+    sort?: string,
+    screenId?: string,
+    targetDevice?: TargetDevice
+  ): Promise<CardViewModel[]> {
+    const res = await this.getWidgetDataPage(
+      widgetId,
+      page,
+      limit,
+      sort,
+      screenId,
+      targetDevice
+    );
+    return res.items;
   }
 
   public async getCatalogFacets(libraryId?: string): Promise<CatalogFacets> {
