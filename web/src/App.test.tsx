@@ -3,10 +3,14 @@ import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from './App';
 import { api, ApiError } from './api/client';
+import { resetHistoryTrackingForTests } from './router';
 
 describe('App Shell', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/');
+    resetHistoryTrackingForTests();
     vi.restoreAllMocks();
   });
 
@@ -36,19 +40,19 @@ describe('App Shell', () => {
 
     render(<App />);
     expect(screen.getByText('KADR')).toBeDefined();
-    expect(screen.getByRole('button', { name: /home/i })).toBeDefined();
+    expect(screen.getByRole('link', { name: /^home$/i })).toHaveAttribute('href', '/');
 
-    // Verify active libraries are rendered in navigation
+    // Verify active libraries are rendered in navigation as deep-link anchors
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /4K Cinema/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Anime Hub/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /4K Cinema/i })).toHaveAttribute('href', '/libraries/lib-1');
+      expect(screen.getByRole('link', { name: /Anime Hub/i })).toHaveAttribute('href', '/libraries/lib-2');
     });
 
     // Verify legacy hardcoded tabs are absent from navigation while Personal Studio is available
-    expect(screen.queryByRole('button', { name: /^movies$/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^shows$/i })).toBeNull();
-    expect(screen.getByRole('button', { name: /^studio$/i })).toBeDefined();
-    expect(screen.queryByRole('button', { name: /^telemetry$/i })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^movies$/i })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^shows$/i })).toBeNull();
+    expect(screen.getByRole('link', { name: /^studio$/i })).toHaveAttribute('href', '/studio');
+    expect(screen.queryByRole('link', { name: /^telemetry$/i })).toBeNull();
   });
 
   it('shows ProfileSelect when no user is logged in', async () => {
@@ -263,26 +267,29 @@ describe('App Shell', () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText('Continue Watching')).toBeDefined());
 
-    // Dynamic library button is present and navigates to the library screen
-    await waitFor(() => expect(screen.getByRole('button', { name: /Action Movies/i })).toBeDefined());
-    fireEvent.click(screen.getByRole('button', { name: /Action Movies/i }));
+    // Dynamic library link is present and navigates to the library screen
+    await waitFor(() => expect(screen.getByRole('link', { name: /Action Movies/i })).toBeDefined());
+    fireEvent.click(screen.getByRole('link', { name: /Action Movies/i }));
     await waitFor(() => expect(screen.getByText('All Action Movies')).toBeDefined());
+    expect(window.location.pathname).toBe('/libraries/lib-movies');
 
-    // Admin button is present for admin users and navigates to Admin view
-    const adminBtn = screen.getByRole('button', { name: /^admin$/i });
-    expect(adminBtn).toBeDefined();
+    // Admin link is present for admin users and navigates to Admin view
+    const adminBtn = screen.getByRole('link', { name: /^admin$/i });
+    expect(adminBtn).toHaveAttribute('href', '/admin');
     fireEvent.click(adminBtn);
     await waitFor(() => expect(screen.getByText(/Administration & Settings/i)).toBeDefined());
+    expect(window.location.pathname).toBe('/admin');
 
     // Navigate back to Home
-    fireEvent.click(screen.getByRole('button', { name: /home/i }));
+    fireEvent.click(screen.getByRole('link', { name: /^home$/i }));
     await waitFor(() => expect(screen.getByText('Continue Watching')).toBeDefined());
+    expect(window.location.pathname).toBe('/');
 
-    // Confirm Movies, Shows, and Telemetry buttons do not exist in top nav while Studio is present
-    expect(screen.queryByRole('button', { name: /^movies$/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^shows$/i })).toBeNull();
-    expect(screen.getByRole('button', { name: /^studio$/i })).toBeDefined();
-    expect(screen.queryByRole('button', { name: /^telemetry$/i })).toBeNull();
+    // Confirm Movies, Shows, and Telemetry links do not exist in top nav while Studio is present
+    expect(screen.queryByRole('link', { name: /^movies$/i })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^shows$/i })).toBeNull();
+    expect(screen.getByRole('link', { name: /^studio$/i })).toBeDefined();
+    expect(screen.queryByRole('link', { name: /^telemetry$/i })).toBeNull();
   });
 
   it('renders dynamic media type icons for libraries and conditionally displays Admin tab', async () => {
@@ -304,17 +311,17 @@ describe('App Shell', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Cinema/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Series/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Anime Zone/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Tunes/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Home Clips/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Stories/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Documents/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Cinema/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Series/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Anime Zone/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Tunes/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Home Clips/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Stories/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Documents/i })).toBeDefined();
     });
 
-    // For standard user, Admin button should not exist
-    expect(screen.queryByRole('button', { name: /^admin$/i })).toBeNull();
+    // For standard user, Admin link should not exist
+    expect(screen.queryByRole('link', { name: /^admin$/i })).toBeNull();
   });
 
   it('navigates to player placeholder when onPlayItem is triggered', async () => {
@@ -428,10 +435,10 @@ describe('App Shell', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Private Vault/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Private Vault/i })).toBeDefined();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Private Vault/i }));
+    fireEvent.click(screen.getByRole('link', { name: /Private Vault/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Unlock Private Vault/i)).toBeDefined();
@@ -482,10 +489,10 @@ describe('App Shell', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Private Vault/i })).toBeDefined();
+      expect(screen.getByRole('link', { name: /Private Vault/i })).toBeDefined();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Private Vault/i }));
+    fireEvent.click(screen.getByRole('link', { name: /Private Vault/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Unlock Private Vault/i)).toBeDefined();
@@ -749,8 +756,8 @@ describe('App Shell', () => {
 
     render(<App />);
 
-    const playlistsTab = screen.getByRole('button', { name: /^Playlists$/i });
-    expect(playlistsTab).toBeInTheDocument();
+    const playlistsTab = screen.getByRole('link', { name: /^Playlists$/i });
+    expect(playlistsTab).toHaveAttribute('href', '/playlists');
     fireEvent.click(playlistsTab);
 
     await waitFor(() => expect(screen.getByText('Road Trip Queue')).toBeInTheDocument());
@@ -769,7 +776,7 @@ describe('App Shell', () => {
     // Restores exact PlaylistDetailView instead of resetting to Home
     await waitFor(() => {
       expect(screen.getByText('First Movie')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /All Playlists/i })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /All Playlists/i })).toHaveAttribute('href', '/playlists');
     });
   });
 
@@ -807,8 +814,8 @@ describe('App Shell', () => {
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /Sci-Fi Vault/i })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: /Sci-Fi Vault/i }));
+    await waitFor(() => expect(screen.getByRole('link', { name: /Sci-Fi Vault/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('link', { name: /Sci-Fi Vault/i }));
 
     await waitFor(() => expect(screen.getByText('Dune: Part Two')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('link', { name: /Play Now/i }));
@@ -951,8 +958,8 @@ describe('App Shell', () => {
 
     render(<App />);
 
-    const favoritesTab = screen.getByRole('button', { name: /^Favorites$/i });
-    expect(favoritesTab).toBeInTheDocument();
+    const favoritesTab = screen.getByRole('link', { name: /^Favorites$/i });
+    expect(favoritesTab).toHaveAttribute('href', '/favorites');
     fireEvent.click(favoritesTab);
 
     await waitFor(() => {
@@ -1001,9 +1008,9 @@ describe('App Shell', () => {
 
     render(<App />);
 
-    // Standard user does NOT see Admin tab, but DOES see Studio button
-    expect(screen.queryByRole('button', { name: /^Admin$/i })).toBeNull();
-    const studioBtn = screen.getByRole('button', { name: /^Studio$/i });
+    // Standard user does NOT see Admin tab, but DOES see Studio link
+    expect(screen.queryByRole('link', { name: /^Admin$/i })).toBeNull();
+    const studioBtn = screen.getByRole('link', { name: /^Studio$/i });
     expect(studioBtn).not.toHaveAttribute('aria-current', 'page');
 
     fireEvent.click(studioBtn);
@@ -1146,7 +1153,7 @@ describe('App Shell', () => {
     });
 
     // Navigate to Admin view -> User Profiles tab
-    fireEvent.click(screen.getByRole('button', { name: /^Admin$/i }));
+    fireEvent.click(screen.getByRole('link', { name: /^Admin$/i }));
     await waitFor(() => {
       expect(screen.getByText(/Administration & Settings/i)).toBeInTheDocument();
     });
@@ -1166,9 +1173,416 @@ describe('App Shell', () => {
     // App redirects to 'home' view, hides Admin tab, and renders Home content (not blank <main>)
     await waitFor(() => {
       expect(screen.queryByText(/Administration & Settings/i)).toBeNull();
-      expect(screen.queryByRole('button', { name: /^Admin$/i })).toBeNull();
-      expect(screen.getByRole('button', { name: /^Home$/i })).toHaveAttribute('aria-current', 'page');
+      expect(screen.queryByRole('link', { name: /^Admin$/i })).toBeNull();
+      expect(screen.getByRole('link', { name: /^Home$/i })).toHaveAttribute('aria-current', 'page');
       expect(screen.getByText('Home Spotlight Row')).toBeInTheDocument();
+    });
+  });
+
+  it('boots directly into CinemaPlayer when opened in a fresh tab at /watch/42 and navigates cleanly to / on Back', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/watch/42');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({
+      id: 'home',
+      title: 'Home',
+      widgets: [
+        {
+          type: 'carousel',
+          id: 'home-row',
+          title: 'Home Shelf',
+          binding: { macro_type: 'recently_added', limit: 10 },
+          items: [{ id: 42, title: 'Arrival', media_type: 'movie' }],
+        },
+      ],
+    });
+    const sessionSpy = vi.spyOn(api, 'createPlaybackSession').mockResolvedValue({
+      session_id: 'sess-42',
+      media_item_id: 42,
+      duration_seconds: 6960,
+      resume_position_seconds: 0,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 42,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+    vi.spyOn(api, 'getItemDetails').mockResolvedValue({
+      card: { id: 42, title: 'Arrival', media_type: 'movie' },
+      genres: ['Sci-Fi'],
+      stream_url: '/api/v1/stream/42',
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(sessionSpy).toHaveBeenCalledWith(42);
+      expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument();
+      expect(screen.getByText('Arrival')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Back to Browse/i }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/');
+      expect(screen.queryByText(/Cinema Player/i)).not.toBeInTheDocument();
+      expect(screen.getByText('Home Shelf')).toBeInTheDocument();
+    });
+  });
+
+  it('boots directly into ItemDetailsModal when opened in a fresh tab at /items/42 and transitions to /watch/42 on Play', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/items/42');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({ id: 'home', title: 'Home', widgets: [] });
+    vi.spyOn(api, 'getItemDetails').mockResolvedValue({
+      card: { id: 42, title: 'Arrival', media_type: 'movie' },
+      overview: 'A linguist works with the military to communicate with alien lifeforms.',
+      genres: ['Sci-Fi'],
+      stream_url: '/api/v1/stream/42',
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+    const sessionSpy = vi.spyOn(api, 'createPlaybackSession').mockResolvedValue({
+      session_id: 'sess-42',
+      media_item_id: 42,
+      duration_seconds: 6960,
+      resume_position_seconds: 0,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 42,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('dialog', { name: 'Arrival' })
+      ).toBeInTheDocument();
+    });
+
+    const playLink = screen.getByRole('link', { name: /^Play$/i });
+    expect(playLink).toHaveAttribute('href', '/watch/42');
+    fireEvent.click(playLink);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/watch/42');
+      expect(sessionSpy).toHaveBeenCalledWith(42);
+      expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument();
+    });
+  });
+
+  it('preserves /watch/42 deep link across initial unauthenticated ProfileSelect sign-in, while resetting to / on explicit Switch Profile', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/watch/42');
+    resetHistoryTrackingForTests();
+
+    vi.spyOn(api, 'getProfiles').mockResolvedValue([
+      { id: 'u-1', username: 'Alex', role: 'standard', has_pin: false },
+      { id: 'u-2', username: 'Sam', role: 'standard', has_pin: false },
+    ]);
+    vi.spyOn(api, 'loginWithPin').mockImplementation(async (_pin, userId = 'u-1') => {
+      const user = {
+        id: userId,
+        username: userId === 'u-1' ? 'Alex' : 'Sam',
+        role: 'standard' as const,
+        has_pin: false,
+      };
+      api.setToken(`jwt-${userId}`);
+      api.setUser(user);
+      return { token: `jwt-${userId}`, user };
+    });
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({
+      id: 'home',
+      title: 'Home',
+      widgets: [
+        {
+          type: 'carousel',
+          id: 'home-row',
+          title: 'Sam Home Shelf',
+          binding: { macro_type: 'recently_added', limit: 10 },
+          items: [{ id: 1, title: 'Dune', media_type: 'movie' }],
+        },
+      ],
+    });
+    const sessionSpy = vi.spyOn(api, 'createPlaybackSession').mockResolvedValue({
+      session_id: 'sess-42',
+      media_item_id: 42,
+      duration_seconds: 6960,
+      resume_position_seconds: 0,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 42,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+    vi.spyOn(api, 'getItemDetails').mockResolvedValue({
+      card: { id: 42, title: 'Arrival', media_type: 'movie' },
+      genres: ['Sci-Fi'],
+      stream_url: '/api/v1/stream/42',
+    });
+
+    render(<App />);
+
+    // Unauthenticated boot renders ProfileSelect without wiping /watch/42
+    expect(window.location.pathname).toBe('/watch/42');
+    await waitFor(() => {
+      expect(screen.getByText('Alex')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Alex'));
+
+    // After initial sign-in, user lands directly on /watch/42 CinemaPlayer!
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/watch/42');
+      expect(sessionSpy).toHaveBeenCalledWith(42);
+      expect(screen.getByText(/Cinema Player/i)).toBeInTheDocument();
+    });
+
+    // Now while already signed in, switching profiles resets URL to /
+    fireEvent.click(screen.getByTitle('Switch Profile'));
+    await waitFor(() => {
+      expect(screen.getByText('Sam')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Sam'));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/');
+      expect(screen.queryByText(/Cinema Player/i)).not.toBeInTheDocument();
+      expect(screen.getByText('Sam Home Shelf')).toBeInTheDocument();
+    });
+  });
+
+  it('recovers from 403 LIBRARY_LOCKED on a fresh-tab /watch/77 or /items/77 deep link by prompting PinKeypad and resuming automatically after unlock', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/watch/77');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([
+      {
+        id: 'priv-1',
+        name: 'Secret Archive',
+        path: '/media/secret',
+        media_type: 'movie',
+        is_private: true,
+        created_at: 1700000000,
+      },
+    ] as any);
+    vi.spyOn(api, 'unlockLibrary').mockResolvedValue({
+      library_id: 'priv-1',
+      token: 'priv-unlock-tok',
+      expires_at: 1800000000,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 77,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+
+    const lockedErr = new ApiError(
+      403,
+      'LIBRARY_LOCKED',
+      { code: 'LIBRARY_LOCKED', library_id: 'priv-1' },
+      'LIBRARY_LOCKED'
+    );
+
+    const sessionSpy = vi
+      .spyOn(api, 'createPlaybackSession')
+      .mockImplementation(async (id) => {
+        if (!api.isLibraryUnlocked('priv-1')) {
+          throw lockedErr;
+        }
+        return {
+          session_id: `sess-${id}`,
+          media_item_id: id,
+          duration_seconds: 5400,
+          resume_position_seconds: 0,
+        };
+      });
+
+    const detailsSpy = vi
+      .spyOn(api, 'getItemDetails')
+      .mockImplementation(async (id) => {
+        if (!api.isLibraryUnlocked('priv-1')) {
+          throw lockedErr;
+        }
+        return {
+          card: { id, title: 'Classified Reels', media_type: 'movie' },
+          genres: ['Documentary'],
+          library_id: 'priv-1',
+          stream_url: `/api/v1/stream/${id}`,
+        };
+      });
+
+    render(<App />);
+
+    // Initial 403 LIBRARY_LOCKED opens PinKeypad for "Secret Archive" while keeping /watch/77
+    await waitFor(() => {
+      expect(screen.getByText(/Unlock Secret Archive/i)).toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe('/watch/77');
+
+    // Submit 4-digit PIN (9, 8, 7, 6)
+    fireEvent.click(screen.getByRole('button', { name: '9' }));
+    fireEvent.click(screen.getByRole('button', { name: '8' }));
+    fireEvent.click(screen.getByRole('button', { name: '7' }));
+    fireEvent.click(screen.getByRole('button', { name: '6' }));
+
+    await waitFor(() => {
+      expect(api.unlockLibrary).toHaveBeenCalledWith('priv-1', '9876');
+      expect(window.location.pathname).toBe('/watch/77');
+      expect(screen.queryByText(/Unlock Secret Archive/i)).toBeNull();
+      expect(screen.getByText('Classified Reels')).toBeInTheDocument();
+      expect(sessionSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(detailsSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it('syncs Favorites URL and ?page=2 query parameter on numbered page navigation and hydrates /watch/42?playlist=pl-1 queue in a fresh tab', async () => {
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({ id: 'home', title: 'Home', widgets: [] });
+
+    const page1Items = Array.from({ length: 24 }, (_, idx) => ({
+      favorited_at: 1700000000 + idx,
+      duration_seconds: 5000,
+      card: {
+        id: 100 + idx,
+        title: `Fav Movie ${idx + 1}`,
+        media_type: 'movie',
+        is_favorite: true,
+      },
+    }));
+    const page2Items = [
+      {
+        favorited_at: 1700000999,
+        duration_seconds: 5000,
+        card: {
+          id: 250,
+          title: 'Fav Movie 25',
+          media_type: 'movie',
+          is_favorite: true,
+        },
+      },
+    ];
+
+    vi.spyOn(api, 'getFavorites').mockImplementation(async (params) => ({
+      items: (params?.offset ?? 0) >= 24 ? page2Items : page1Items,
+      total_count: 25,
+      locked_item_count: 0,
+    }));
+
+    const { unmount } = render(<App />);
+
+    fireEvent.click(screen.getByRole('link', { name: /^Favorites$/i }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/favorites');
+      expect(screen.getByText('Fav Movie 1')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('link', { name: 'Page 2' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/favorites');
+      expect(window.location.search).toBe('?page=2');
+      expect(screen.getByText('Fav Movie 25')).toBeInTheDocument();
+    });
+
+    unmount();
+
+    // Fresh tab at /watch/502?playlist=pl-1 hydrates playlist queue automatically
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/watch/502?playlist=pl-1');
+    resetHistoryTrackingForTests();
+
+    vi.spyOn(api, 'getPlaylist').mockResolvedValue({
+      summary: {
+        id: 'pl-1',
+        name: 'Double Feature',
+        owner_user_id: 'u-1',
+        owner_username: 'viewer',
+        is_public: false,
+        is_editable: true,
+        visible_item_count: 2,
+        locked_item_count: 0,
+        total_duration_seconds: 7200,
+        cover_poster_urls: [],
+        created_at: 100,
+        updated_at: 200,
+      },
+      items: [
+        {
+          position: 0,
+          added_at: 101,
+          duration_seconds: 3600,
+          card: { id: 501, title: 'Feature One', media_type: 'movie' },
+        },
+        {
+          position: 1,
+          added_at: 102,
+          duration_seconds: 3600,
+          card: { id: 502, title: 'Feature Two', media_type: 'movie' },
+        },
+      ],
+    });
+    vi.spyOn(api, 'createPlaybackSession').mockResolvedValue({
+      session_id: 'sess-502',
+      media_item_id: 502,
+      duration_seconds: 3600,
+      resume_position_seconds: 0,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 502,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+    vi.spyOn(api, 'getItemDetails').mockResolvedValue({
+      card: { id: 502, title: 'Feature Two', media_type: 'movie' },
+      genres: [],
+      stream_url: '/api/v1/stream/502',
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.getPlaylist).toHaveBeenCalledWith('pl-1');
+      expect(screen.getByText('2 / 2')).toBeInTheDocument();
+      expect(screen.getByText('Feature Two')).toBeInTheDocument();
     });
   });
 });

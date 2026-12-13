@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { CinemaPlayer } from './CinemaPlayer';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import type { PlaybackState, PlaybackSessionResponse, SubtitleTrack, SubtitleSearchResult, ItemDetailsPayload } from '../../types';
 
 describe('CinemaPlayer Component', () => {
@@ -1179,6 +1179,30 @@ describe('CinemaPlayer Component', () => {
       expect(screen.getByText('Blade.Runner.2049.Arabic.SDH')).toBeInTheDocument();
       expect(screen.getByText('SubDL')).toBeInTheDocument();
       expect(screen.getByText('SDH')).toBeInTheDocument();
+    });
+  });
+
+  it('calls onLibraryLocked with library_id when createPlaybackSession or getItemDetails rejects with 403 LIBRARY_LOCKED', async () => {
+    const lockedError = new ApiError(
+      403,
+      'LIBRARY_LOCKED',
+      { code: 'LIBRARY_LOCKED', library_id: 'priv-cinema' },
+      'LIBRARY_LOCKED'
+    );
+    vi.spyOn(api, 'createPlaybackSession').mockRejectedValueOnce(lockedError);
+    vi.spyOn(api, 'getItemDetails').mockRejectedValueOnce(lockedError);
+
+    const onLibraryLocked = vi.fn();
+    render(
+      <CinemaPlayer
+        itemId={88}
+        onClose={mockOnClose}
+        onLibraryLocked={onLibraryLocked}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onLibraryLocked).toHaveBeenCalledWith('priv-cinema');
     });
   });
 });

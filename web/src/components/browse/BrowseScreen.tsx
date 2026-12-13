@@ -4,6 +4,7 @@ import type { ScreenLayout, CardViewModel, WidgetNode, TargetDevice } from '../.
 import {
   api,
   collectCardsNeedingEnrich,
+  extractLockedLibraryId,
   subscribeToMetadataUpdates,
 } from '../../api/client';
 import { buildLibraryHref } from '../../router';
@@ -30,6 +31,7 @@ export interface BrowseScreenProps {
   onFolderStateChange?: (folderPath: string, page: number) => void;
   getFolderPageHref?: (folderPath: string, page: number) => string;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
+  onLibraryLocked?: (libraryId: string) => void;
 }
 
 // Wrapper to handle unhydrated spotlight hero widget
@@ -104,6 +106,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
   onFolderStateChange,
   getFolderPageHref,
   onNavigateToFolder,
+  onLibraryLocked,
 }) => {
   const [layout, setLayout] = useState<ScreenLayout | null>(null);
   const [loading, setLoading] = useState(true);
@@ -152,6 +155,8 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
   const refreshSeqRef = useRef(0);
   const isFetchingRef = useRef(false);
   const mountedRef = useRef(true);
+  const onLibraryLockedRef = useRef(onLibraryLocked);
+  onLibraryLockedRef.current = onLibraryLocked;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -175,6 +180,10 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
       }
     } catch (err: unknown) {
       if (mountedRef.current && seq === refreshSeqRef.current) {
+        const lockedLibId = extractLockedLibraryId(err);
+        if (lockedLibId) {
+          onLibraryLockedRef.current?.(lockedLibId);
+        }
         const msg = err instanceof Error ? err.message : 'Unknown error';
         setError(`Failed to load screen layout: ${msg}`);
       }
@@ -362,6 +371,7 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
           onInspectItem={onInspectItem}
           onPlayItem={onPlayItem}
           onNavigateToFolder={handleFolderNavigate}
+          onLibraryLocked={onLibraryLocked}
         />
       ) : (
         <>

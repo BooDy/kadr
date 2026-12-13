@@ -25,7 +25,8 @@ import type {
   SubtitleTrack,
   User,
 } from '../../types';
-import { api } from '../../api/client';
+import { api, extractLockedLibraryId } from '../../api/client';
+import { SpaLink, buildWatchHref } from '../../router';
 import { AddToPlaylistModal } from '../playlists/AddToPlaylistModal';
 import { MetadataEditorModal } from './MetadataEditorModal';
 import { IdentifyTmdbModal } from './IdentifyTmdbModal';
@@ -86,11 +87,14 @@ export interface ItemDetailsModalProps {
   itemId: number | null;
   isOpen?: boolean;
   onClose: () => void;
+  closeOnPlay?: boolean;
   onPlay?: (itemId: number) => void;
   onPlayItem?: (itemId: number) => void;
   initialDetails?: ItemDetailsPayload;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
   currentUser?: User | null;
+  onLibraryLocked?: (libraryId: string) => void;
+  onResolvedLibraryId?: (libraryId: string) => void;
 }
 
 interface EpisodeCardProps {
@@ -136,57 +140,67 @@ const EpisodeCard: FC<EpisodeCardProps> = ({
   return (
     <div className="group relative flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3 rounded-2xl bg-canvas/40 border border-border-subtle hover:bg-canvas/70 transition-all duration-200">
       {/* Thumbnail Container */}
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={`Play episode ${episode.title}`}
-        onClick={handlePlay}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+      {episode.id > 0 ? (
+        <SpaLink
+          href={buildWatchHref(episode.id)}
+          aria-label={`Play episode ${episode.title}`}
+          onPlainClick={(e) => {
             e.preventDefault();
             handlePlay();
-          }
-        }}
-        className="relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-canvas border border-border-subtle flex-shrink-0 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-      >
-        {!thumbFailed && thumbUrl ? (
-          <img
-            src={thumbUrl}
-            alt={episode.title}
-            onError={() => setThumbFailed(true)}
-            className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
-          />
-        ) : (
+          }}
+          className="relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-canvas border border-border-subtle flex-shrink-0 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none block"
+        >
+          {!thumbFailed && thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt={episode.title}
+              onError={() => setThumbFailed(true)}
+              className="w-full h-full object-cover filter brightness-95 group-hover:brightness-105 transition-all duration-200"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-tr from-canvas via-panel to-canvas">
+              <Film className="w-8 h-8 text-muted mb-1 group-hover:text-accent transition-colors" />
+              <span className="text-[11px] text-muted font-medium line-clamp-1">{episode.title}</span>
+            </div>
+          )}
+
+          {/* Play hover overlay */}
+          <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
+            <div className="w-10 h-10 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
+              <Play className="w-4 h-4 fill-white text-white ml-0.5" />
+            </div>
+          </div>
+
+          {/* Duration Badge on Thumbnail */}
+          {durationText && (
+            <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-canvas/80 text-text-main border border-border-subtle">
+              {durationText}
+            </div>
+          )}
+
+          {/* Progress bar */}
+          {hasProgress && !watched && (
+            <div className="absolute bottom-0 inset-x-0 h-1 bg-muted">
+              <div
+                className="h-full bg-accent"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+          )}
+        </SpaLink>
+      ) : (
+        <button
+          type="button"
+          aria-label={`Play episode ${episode.title}`}
+          onClick={handlePlay}
+          className="relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-canvas border border-border-subtle flex-shrink-0 cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none text-left"
+        >
           <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-tr from-canvas via-panel to-canvas">
             <Film className="w-8 h-8 text-muted mb-1 group-hover:text-accent transition-colors" />
             <span className="text-[11px] text-muted font-medium line-clamp-1">{episode.title}</span>
           </div>
-        )}
-
-        {/* Play hover overlay */}
-        <div className="absolute inset-0 bg-canvas/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-200 pointer-events-none">
-          <div className="w-10 h-10 rounded-full bg-cta text-white flex items-center justify-center shadow-lg shadow-cta/30 transform scale-90 group-hover:scale-100 transition-transform duration-200">
-            <Play className="w-4 h-4 fill-white text-white ml-0.5" />
-          </div>
-        </div>
-
-        {/* Duration Badge on Thumbnail */}
-        {durationText && (
-          <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-canvas/80 text-text-main border border-border-subtle">
-            {durationText}
-          </div>
-        )}
-
-        {/* Progress bar */}
-        {hasProgress && !watched && (
-          <div className="absolute bottom-0 inset-x-0 h-1 bg-muted">
-            <div
-              className="h-full bg-accent"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        )}
-      </div>
+        </button>
+      )}
 
       {/* Episode Details */}
       <div className="flex-1 min-w-0 space-y-1.5 w-full">
@@ -242,15 +256,30 @@ const EpisodeCard: FC<EpisodeCardProps> = ({
         >
           <ListPlus className="w-4 h-4 text-accent" />
         </button>
-        <button
-          type="button"
-          aria-label={`Play ${episode.title}`}
-          onClick={handlePlay}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cta hover:bg-cta-hover text-white text-xs font-bold shadow-md shadow-cta/20 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-        >
-          <Play className="w-3.5 h-3.5 fill-white text-white" />
-          <span>Play</span>
-        </button>
+        {episode.id > 0 ? (
+          <SpaLink
+            href={buildWatchHref(episode.id)}
+            aria-label={`Play ${episode.title}`}
+            onPlainClick={(e) => {
+              e.preventDefault();
+              handlePlay();
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cta hover:bg-cta-hover text-white text-xs font-bold shadow-md shadow-cta/20 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+          >
+            <Play className="w-3.5 h-3.5 fill-white text-white" />
+            <span>Play</span>
+          </SpaLink>
+        ) : (
+          <button
+            type="button"
+            aria-label={`Play ${episode.title}`}
+            onClick={handlePlay}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cta hover:bg-cta-hover text-white text-xs font-bold shadow-md shadow-cta/20 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+          >
+            <Play className="w-3.5 h-3.5 fill-white text-white" />
+            <span>Play</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -260,11 +289,14 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
   itemId,
   isOpen = true,
   onClose,
+  closeOnPlay = true,
   onPlay,
   onPlayItem,
   initialDetails,
   onNavigateToFolder,
   currentUser,
+  onLibraryLocked,
+  onResolvedLibraryId,
 }) => {
   const [details, setDetails] = useState<ItemDetailsPayload | null>(initialDetails ?? null);
   const [subtitles, setSubtitles] = useState<SubtitleTrack[]>([]);
@@ -299,6 +331,10 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
 
   const effectiveUser = currentUser !== undefined ? currentUser : api.getUser();
   const isAdmin = effectiveUser?.role === 'admin';
+  const onLibraryLockedRef = useRef(onLibraryLocked);
+  onLibraryLockedRef.current = onLibraryLocked;
+  const onResolvedLibraryIdRef = useRef(onResolvedLibraryId);
+  onResolvedLibraryIdRef.current = onResolvedLibraryId;
 
   useEffect(() => {
     return () => {
@@ -362,6 +398,9 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     if (initialDetails) {
       setDetails(initialDetails);
       setLoading(false);
+      if (initialDetails.library_id) {
+        onResolvedLibraryIdRef.current?.(initialDetails.library_id);
+      }
       maybeFetchAudioTracks(initialDetails);
       return () => {
         isMounted = false;
@@ -370,18 +409,28 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
 
     setLoading(true);
 
-    Promise.all([api.getItemDetails(itemId), api.getSubtitles(itemId)])
+    Promise.all([
+      api.getItemDetails(itemId),
+      api.getSubtitles(itemId).catch(() => [] as SubtitleTrack[]),
+    ])
       .then(([itemDetails, tracks]) => {
         if (isMounted) {
           setDetails(itemDetails);
           setSubtitles(tracks || []);
           setLoading(false);
+          if (itemDetails?.library_id) {
+            onResolvedLibraryIdRef.current?.(itemDetails.library_id);
+          }
           maybeFetchAudioTracks(itemDetails);
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (isMounted) {
           setLoading(false);
+          const lockedLibId = extractLockedLibraryId(err);
+          if (lockedLibId) {
+            onLibraryLockedRef.current?.(lockedLibId);
+          }
         }
       });
 
@@ -692,10 +741,37 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
     } else if (onPlay) {
       onPlay(targetId);
     }
-    onClose();
+    if (closeOnPlay) {
+      onClose();
+    }
   };
 
   const card = details?.card;
+  const playTargetId: number | null = (() => {
+    if (itemId === null) return null;
+    if (card?.media_type === 'show' || card?.media_type === 'season') {
+      if (details?.episodes && details.episodes.length > 0) {
+        const sortedEpisodes = [...details.episodes].sort((a, b) => {
+          const sa = a.season ?? 1;
+          const sb = b.season ?? 1;
+          if (sa !== sb) return sa - sb;
+          return (a.episode ?? 0) - (b.episode ?? 0);
+        });
+        const inProgressEp = sortedEpisodes.find(
+          (ep) =>
+            typeof ep.playback_progress === 'number' &&
+            ep.playback_progress > 0 &&
+            !isCardWatched(ep)
+        );
+        if (inProgressEp && inProgressEp.id > 0) return inProgressEp.id;
+        const firstUnwatchedEp = sortedEpisodes.find((ep) => !isCardWatched(ep));
+        if (firstUnwatchedEp && firstUnwatchedEp.id > 0) return firstUnwatchedEp.id;
+        return sortedEpisodes[0].id > 0 ? sortedEpisodes[0].id : null;
+      }
+      return null;
+    }
+    return itemId > 0 ? itemId : null;
+  })();
   const duration =
     details?.duration_seconds || details?.technical?.duration_seconds;
   const baseBackdropUrl =
@@ -906,7 +982,9 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onClose();
+                        if (closeOnPlay) {
+                          onClose();
+                        }
                         onNavigateToFolder(details.library_id!, details.folder_path ?? '');
                       }}
                       className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-panel hover:bg-panel-hover text-text-main border border-border-subtle transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
@@ -995,13 +1073,28 @@ export const ItemDetailsModal: FC<ItemDetailsModalProps> = ({
                       </span>
                     </button>
                   )}
-                  <button
-                    onClick={() => handlePlayItem(itemId)}
-                    className="flex items-center gap-2 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-bold text-sm shadow-lg shadow-cta/25 hover:scale-105 active:scale-95 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-                  >
-                    <Play className="w-4 h-4 fill-white text-white" />
-                    Play
-                  </button>
+                  {playTargetId !== null ? (
+                    <SpaLink
+                      href={buildWatchHref(playTargetId)}
+                      onPlainClick={(e) => {
+                        e.preventDefault();
+                        handlePlayItem(playTargetId);
+                      }}
+                      className="flex items-center gap-2 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-bold text-sm shadow-lg shadow-cta/25 hover:scale-105 active:scale-95 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                    >
+                      <Play className="w-4 h-4 fill-white text-white" />
+                      Play
+                    </SpaLink>
+                  ) : card?.media_type !== 'show' && card?.media_type !== 'season' ? (
+                    <button
+                      type="button"
+                      onClick={() => handlePlayItem(itemId)}
+                      className="flex items-center gap-2 px-6 py-3 rounded-xl bg-cta hover:bg-cta-hover text-white font-bold text-sm shadow-lg shadow-cta/25 hover:scale-105 active:scale-95 transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                    >
+                      <Play className="w-4 h-4 fill-white text-white" />
+                      Play
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </div>

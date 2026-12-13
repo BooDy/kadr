@@ -103,6 +103,26 @@ export class ApiError extends Error {
   }
 }
 
+export function extractLockedLibraryId(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 403) {
+    return null;
+  }
+  const detailsObj =
+    err.details && typeof err.details === 'object'
+      ? (err.details as Record<string, unknown>)
+      : null;
+  const code =
+    err.code ??
+    (typeof detailsObj?.code === 'string' ? detailsObj.code : undefined) ??
+    (typeof detailsObj?.error === 'string' ? detailsObj.error : undefined);
+  if (code !== 'LIBRARY_LOCKED' && err.message !== 'LIBRARY_LOCKED') {
+    return null;
+  }
+  const libraryId =
+    typeof detailsObj?.library_id === 'string' ? detailsObj.library_id.trim() : '';
+  return libraryId ? libraryId : null;
+}
+
 export const TOKEN_STORAGE_KEY = 'kadr_token';
 export const USER_STORAGE_KEY = 'kadr_user';
 export const UNLOCKED_LIBRARIES_STORAGE_KEY = 'kadr_unlocked_libraries';

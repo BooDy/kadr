@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, type FC } from 'react';
-import { api } from '../../api/client';
+import { api, extractLockedLibraryId } from '../../api/client';
 import type {
   AudioStreamInfo,
   SubtitleTrack,
@@ -25,6 +25,7 @@ export interface CinemaPlayerProps {
   queue?: PlaylistItemView[];
   currentIndex?: number;
   onSelectQueueIndex?: (index: number) => void;
+  onLibraryLocked?: (libraryId: string) => void;
 }
 
 export const CinemaPlayer: FC<CinemaPlayerProps> = ({
@@ -34,6 +35,7 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   queue,
   currentIndex,
   onSelectQueueIndex,
+  onLibraryLocked,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -87,6 +89,25 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
   const reportedIssueItemIdRef = useRef<number>(itemId);
   const itemDetailsRef = useRef<ItemDetailsPayload | null>(null);
   itemDetailsRef.current = itemDetails;
+  const onLibraryLockedRef = useRef(onLibraryLocked);
+  onLibraryLockedRef.current = onLibraryLocked;
+  const isLockedItemRef = useRef(false);
+  const notifiedLockedLibRef = useRef<string | null>(null);
+
+  const notifyLockedLibrary = useCallback((lockedLibId: string) => {
+    isLockedItemRef.current = true;
+    if (videoRef.current && !videoRef.current.paused) {
+      try {
+        videoRef.current.pause();
+      } catch {
+        // Ignore pause errors in headless environments
+      }
+    }
+    if (notifiedLockedLibRef.current !== lockedLibId) {
+      notifiedLockedLibRef.current = lockedLibId;
+      onLibraryLockedRef.current?.(lockedLibId);
+    }
+  }, []);
 
   const defaultAudioTrackIndex =
     audioTracks.find((t) => t.is_default)?.audio_index ?? 0;
@@ -95,6 +116,9 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
 
   const handlePlaybackIssue = useCallback(
     (issue: WebPlaybackIssue) => {
+      if (isLockedItemRef.current) {
+        return;
+      }
       if (reportedIssueItemIdRef.current !== itemId) {
         reportedIssueItemIdRef.current = itemId;
         reportedIssueKeysRef.current.clear();
@@ -244,6 +268,8 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
 
   // Reset per-item playback refs and state whenever itemId changes
   useEffect(() => {
+    isLockedItemRef.current = false;
+    notifiedLockedLibRef.current = null;
     reportedIssueItemIdRef.current = itemId;
     reportedIssueKeysRef.current.clear();
     isMetadataLoadedRef.current = false;
@@ -296,7 +322,13 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
           }
         }, 10000);
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (isDisposed) return;
+        const lockedLibId = extractLockedLibraryId(err);
+        if (lockedLibId) {
+          notifyLockedLibrary(lockedLibId);
+        }
+      });
 
     return () => {
       isDisposed = true;
@@ -310,7 +342,7 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
         api.closePlaybackSession(sessionId).catch(() => {});
       }
     };
-  }, [itemId]);
+  }, [itemId, notifyLockedLibrary]);
 
   // Fetch initial resume playback state (only resume in_progress items; completed items start at 0s)
   useEffect(() => {
@@ -399,12 +431,18 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
           setAudioTracks(techTracks);
         }
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (isCancelled) return;
+        const lockedLibId = extractLockedLibraryId(err);
+        if (lockedLibId) {
+          notifyLockedLibrary(lockedLibId);
+        }
+      });
 
     return () => {
       isCancelled = true;
     };
-  }, [itemId]);
+  }, [itemId, notifyLockedLibrary]);
 
   // Sync subtitle tracks mode and cue offsets with activeSubtitleId / timeOffset / subtitleOffsetSeconds
   useEffect(() => {
@@ -704,12 +742,13 @@ export const CinemaPlayer: FC<CinemaPlayerProps> = ({
         onPlay={handlePlay}
         onPause={handlePause}
         onEnded={handleVideoEnded}
-        onError={() =>
+        onError={() => {
+          if (isLockedItemRef.current) return;
           handleVideoError(
             getEffectiveCurrentTime() ||
               (!hasSeekedResumeRef.current ? resumePositionRef.current ?? 0 : 0)
-          )
-        }
+          );
+        }}
         onWaiting={() => setIsLoading(true)}
         onPlaying={() => setIsLoading(false)}
         onCanPlay={() => setIsLoading(false)}

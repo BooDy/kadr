@@ -187,4 +187,40 @@ describe('PlaylistsScreen & PlaylistDetailView', () => {
       expect(deleteSpy).toHaveBeenCalledWith('pl-mine');
     });
   });
+
+  it('renders deep-link <a href> anchors on playlist cards, track Play controls (/watch/:id?playlist=:playlistId), and track titles/details (/items/:id)', async () => {
+    vi.spyOn(api, 'getPlaylists').mockResolvedValue({ playlists: [mySummary] });
+    vi.spyOn(api, 'getPlaylist').mockResolvedValue(detailPayload);
+    const onPlayQueue = vi.fn();
+    const onInspectItem = vi.fn();
+
+    render(
+      <PlaylistsScreen
+        currentUser={currentUser}
+        onPlayItem={vi.fn()}
+        onPlayQueue={onPlayQueue}
+        onInspectItem={onInspectItem}
+      />
+    );
+
+    const playlistCardLink = await screen.findByRole('link', { name: /Sci-Fi Marathon/i });
+    expect(playlistCardLink).toHaveAttribute('href', '/playlists/pl-mine');
+    expect(playlistCardLink.querySelector('button')).toBeNull();
+
+    fireEvent.click(playlistCardLink);
+
+    const trackItemLink = await screen.findByRole('link', { name: /Details for Arrival/i });
+    expect(trackItemLink).toHaveAttribute('href', '/items/10');
+    expect(trackItemLink.querySelector('button')).toBeNull();
+
+    const trackPlayLink = screen.getByRole('link', { name: /Play Arrival/i });
+    expect(trackPlayLink).toHaveAttribute('href', '/watch/10?playlist=pl-mine');
+    expect(trackPlayLink.querySelector('button')).toBeNull();
+
+    fireEvent.click(trackPlayLink);
+    expect(onPlayQueue).toHaveBeenCalledWith(detailPayload.items, 0);
+
+    fireEvent.click(trackItemLink);
+    expect(onInspectItem).toHaveBeenCalledWith(10);
+  });
 });

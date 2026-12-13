@@ -2,7 +2,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { ItemDetailsModal } from './ItemDetailsModal';
 import { describe, it, expect, vi } from 'vitest';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import type { ItemDetailsPayload } from '../../types';
 
 describe('ItemDetailsModal Seasons & Episodes', () => {
@@ -80,12 +80,13 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
       />
     );
 
-    const playBtn = screen.getByRole('button', { name: /Play Reunited/i });
+    const playBtn = screen.getByRole('link', { name: /Play Reunited/i });
+    expect(playBtn).toHaveAttribute('href', '/watch/101');
     fireEvent.click(playBtn);
     expect(onPlayItem).toHaveBeenCalledWith(101);
   });
 
-  it('clicking or pressing Enter on the episode thumbnail triggers onPlayItem with episode id', async () => {
+  it('clicking the episode thumbnail link triggers onPlayItem with episode id and exposes /watch/:id href', async () => {
     const onPlayItem = vi.fn();
     render(
       <ItemDetailsModal
@@ -96,15 +97,12 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
       />
     );
 
-    const thumbBtn = screen.getByRole('button', { name: /Play episode Reunited/i });
+    const thumbLink = screen.getByRole('link', { name: /Play episode Reunited/i });
+    expect(thumbLink).toHaveAttribute('href', '/watch/101');
+    expect(thumbLink.querySelector('button')).toBeNull();
 
-    // Click thumbnail container
-    fireEvent.click(thumbBtn);
-    expect(onPlayItem).toHaveBeenCalledWith(101);
-
-    // Press Enter on thumbnail container
-    onPlayItem.mockClear();
-    fireEvent.keyDown(thumbBtn, { key: 'Enter', code: 'Enter' });
+    // Click thumbnail link
+    fireEvent.click(thumbLink);
     expect(onPlayItem).toHaveBeenCalledWith(101);
   });
 
@@ -143,7 +141,8 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
       />
     );
 
-    const playBtn = screen.getByRole('button', { name: /Play The Lamp/i });
+    const playBtn = screen.getByRole('link', { name: /Play The Lamp/i });
+    expect(playBtn).toHaveAttribute('href', '/watch/102');
     fireEvent.click(playBtn);
     expect(onPlay).toHaveBeenCalledWith(102);
   });
@@ -892,6 +891,70 @@ describe('ItemDetailsModal Seasons & Episodes', () => {
     } finally {
       window.removeEventListener('kadr:metadata-updated', onMetaUpdated);
     }
+  });
+
+  it('renders primary Play CTA as <a href="/watch/:playTargetId"> (resolving first unwatched episode on TV shows) and invokes onLibraryLocked on 403 LIBRARY_LOCKED', async () => {
+    const onPlayItem = vi.fn();
+    const onLibraryLocked = vi.fn();
+
+    const showWithWatchedFirstEp: ItemDetailsPayload = {
+      ...mockShowDetails,
+      episodes: [
+        {
+          id: 101,
+          title: 'Reunited',
+          media_type: 'episode',
+          season: 4,
+          episode: 1,
+          playback_progress: 1,
+        },
+        {
+          id: 102,
+          title: 'The Lamp',
+          media_type: 'episode',
+          season: 4,
+          episode: 2,
+          playback_progress: 0.3,
+        },
+      ],
+    };
+
+    const { unmount } = render(
+      <ItemDetailsModal
+        itemId={10}
+        initialDetails={showWithWatchedFirstEp}
+        onClose={vi.fn()}
+        onPlayItem={onPlayItem}
+      />
+    );
+
+    const primaryPlayLink = screen.getByRole('link', { name: /^Play$/i });
+    expect(primaryPlayLink).toHaveAttribute('href', '/watch/102');
+    fireEvent.click(primaryPlayLink);
+    expect(onPlayItem).toHaveBeenCalledWith(102);
+    unmount();
+
+    vi.spyOn(api, 'getItemDetails').mockRejectedValueOnce(
+      new ApiError(
+        403,
+        'LIBRARY_LOCKED',
+        { code: 'LIBRARY_LOCKED', library_id: 'priv-vault' },
+        'LIBRARY_LOCKED'
+      )
+    );
+    vi.spyOn(api, 'getSubtitles').mockResolvedValueOnce([]);
+
+    render(
+      <ItemDetailsModal
+        itemId={555}
+        onClose={vi.fn()}
+        onLibraryLocked={onLibraryLocked}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onLibraryLocked).toHaveBeenCalledWith('priv-vault');
+    });
   });
 });
 

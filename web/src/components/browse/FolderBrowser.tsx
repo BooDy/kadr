@@ -14,6 +14,7 @@ import type { CardViewModel, LibraryFolderResponse } from '../../types';
 import {
   api,
   collectCardsNeedingEnrich,
+  extractLockedLibraryId,
   subscribeToMetadataUpdates,
 } from '../../api/client';
 import { SpaLink, buildItemHref, buildWatchHref } from '../../router';
@@ -33,6 +34,7 @@ export interface FolderBrowserProps {
   getPageHref?: (folderPath: string, page: number) => string;
   onInspectItem?: (itemId: number) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
+  onLibraryLocked?: (libraryId: string) => void;
 }
 
 interface MediaCardProps {
@@ -187,6 +189,7 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   getPageHref,
   onInspectItem,
   onNavigateToFolder,
+  onLibraryLocked,
 }) => {
   const [currentPath, setCurrentPath] = useState<string>(initialPath ?? '');
   const [currentPage, setCurrentPage] = useState<number>(() =>
@@ -205,6 +208,8 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
   const mountedRef = useRef<boolean>(true);
   const onFolderStateChangeRef = useRef(onFolderStateChange);
   onFolderStateChangeRef.current = onFolderStateChange;
+  const onLibraryLockedRef = useRef(onLibraryLocked);
+  onLibraryLockedRef.current = onLibraryLocked;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -249,6 +254,10 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
         }
       } catch (err) {
         if (mountedRef.current && seq === navSeqRef.current) {
+          const lockedLibId = extractLockedLibraryId(err);
+          if (lockedLibId) {
+            onLibraryLockedRef.current?.(lockedLibId);
+          }
           setError(err instanceof Error ? err.message : 'Failed to load folder contents');
         }
       } finally {

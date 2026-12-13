@@ -529,15 +529,19 @@ When querying screens, item details, folder contents, or media streams belonging
 
 #### Locked Library Access Denied
 
-If an item or folder in a private library is accessed without a valid unlock token:
+If an item or folder in a private library is accessed by a permitted user without a valid unlock token:
 - **Status Code**: `403 Forbidden`
 - **Response Body**:
   ```json
   {
-    "error": "LIBRARY_LOCKED"
+    "error": "LIBRARY_LOCKED",
+    "code": "LIBRARY_LOCKED",
+    "library_id": "lib-vault-456"
   }
   ```
-Client applications should trap `LIBRARY_LOCKED` errors, prompt the user for the library PIN, execute the unlock request, and retry the pending action.
+*(Note: `library_id` is included **only** on `403 LIBRARY_LOCKED` after RBAC authorization passes, and is **never** included on `403 LIBRARY_FORBIDDEN`, preserving strict zero-leak RBAC isolation.)*
+
+Client applications (such as a fresh browser tab opened directly at `/items/{id}` or `/watch/{id}`) can read `library_id` from `LIBRARY_LOCKED`, look up the matching library name from `GET /api/v1/libraries`, prompt the user for the 4-digit library PIN (`POST /api/v1/libraries/{library_id}/unlock`), store the unlock token, and immediately resume the pending request.
 
 ---
 
@@ -819,12 +823,12 @@ interface CardViewModel {
 
 ### 4.7 Widget Item Pagination
 
-When a user scrolls to the end of a carousel or catalog grid (including `playlist_items` rails), use the widget data endpoint:
+When paginating through a catalog grid, dense list, or carousel (including `playlist_items` and `favorites` rails), use the widget data endpoint. Both hydrated `ScreenLayout` widgets (`grid`, `dense_list`, `carousel`) and `GET /api/v1/widgets/{widget_id}/data` populate exact `total_count` across **all** list/shelf `QueryMacro` variants (`library_items`, `custom_query`, `recently_added`, `top_rated`, `genre_shelf`, `continue_watching`, `favorites`, and `playlist_items`), enabling exact numbered page bars (`offset = (page - 1) * limit`) in addition to cursor/scroll paging:
 
 - **Method & Route**: `GET /api/v1/widgets/{widget_id}/data`
 - **Query Parameters**:
-  - `offset`: Starting 0-based index (e.g. `20`)
-  - `limit`: Number of items per batch (default: `20`)
+  - `offset`: Starting 0-based index (e.g. `20`, or `(page - 1) * limit` for 1-based numbered pages)
+  - `limit`: Number of items per page/batch (default: `20`)
   - `screen_id`: Optional screen scope (e.g. `home`, `movies`, or library UUID)
   - `target_device`: Optional device tier (`all`, `tv`, `web`, `mobile`; falls back to `X-Kadr-Device`, resolving the caller's scoped layout before global layouts)
   - `sort`: Optional sort parameter
@@ -842,7 +846,7 @@ When a user scrolls to the end of a carousel or catalog grid (including `playlis
 ```
 
 > [!TIP]
-> If `next_cursor` is `null` or omitted, the widget has reached the end of the collection.
+> `total_count` reflects the exact accessible item count after applying per-user library RBAC, private-library unlock filtering, and any `WidgetFilterConfig` (`rule_tree`) predicates. If `next_cursor` is `null` or omitted, the widget has reached the final page of the collection.
 
 ### 4.8 Declarative Filter AST (`rule_tree`) & Custom Query Shelves (`custom_query`)
 
@@ -3474,8 +3478,8 @@ try {
 | `401 Unauthorized` | `{"error": "Missing authorization token"}` / `{"error": "Invalid or expired token"}` / `{"error": "Session token has been superseded"}` / `{"error": "Session has been revoked"}` / `{"code": "INVALID_PIN"}` | Missing, expired, superseded (`token_version` bumped after PIN/role change), or revoked (deleted user) JWT — including invalid/expired/revoked credentials supplied on `Option<AuthUser>` `<img src>` / `<track src>` / SSE routes — or incorrect login PIN. | Clear stale session and return to Profile Select (except on `INVALID_CURRENT_PIN` during self-service PIN edits, where the active session remains valid). |
 | `401 Unauthorized` | `{"error": "Current PIN is incorrect", "code": "INVALID_CURRENT_PIN"}` | Incorrect `current_pin` supplied to `PATCH /api/v1/users/me`. | Keep user signed in and display an inline error on the Current PIN input. |
 | `403 Forbidden` | `{"error": "Forbidden"}` | Non-owner, non-admin caller attempting to update, add/remove/reorder items, or delete another user's public playlist; or `Standard` user attempting to read/save/reset `scope_user_id=global` or another user's scoped screen layout. | Hide edit/reorder/delete controls whenever `summary.is_editable == false`, and lock non-admin Layout Studio sessions to `scope_user_id=me`. |
-| `403 Forbidden` | `{"error": "LIBRARY_FORBIDDEN", "code": "LIBRARY_FORBIDDEN"}` | Authenticated `standard` profile with `library_access_mode: "selected"` accessed a library, folder, screen, item, stream, HLS playlist/segment, storyboard/frame, subtitle, artwork, favorite, playback state, or unlock route outside `allowed_library_ids` (evaluated **before** `LIBRARY_LOCKED`). | Show an access-restricted message (do **not** prompt for a library PIN) and refresh `/api/v1/libraries` / `/api/v1/screens`. |
-| `403 Forbidden` | `{"error": "LIBRARY_LOCKED", "code": "LIBRARY_LOCKED"}` | Request accesses a permitted private (`is_private: true`) library across `/stream/{id}`, `/hls/*`, `/storyboard*`, `/frame`, `/subtitles/{id}/stream.vtt`, `/artwork/*`, `/items/{id}`, `/items/{id}/audio-tracks`, `/playback/states*`, `/favorites/{id}`, `/libraries/{id}/folders\|image\|thumbnail`, or playlist mutations without a valid unlock token. | Present 4-digit Library PIN dialog, call `POST /api/v1/libraries/{id}/unlock`, attach `X-Kadr-Unlocked` / `X-Library-Unlock-Token` (or `?unlocked=`), and retry. |
+| `403 Forbidden` | `{"error": "LIBRARY_FORBIDDEN", "code": "LIBRARY_FORBIDDEN"}` | Authenticated `standard` profile with `library_access_mode: "selected"` accessed a library, folder, screen, item, stream, HLS playlist/segment, storyboard/frame, subtitle, artwork, favorite, playback state, or unlock route outside `allowed_library_ids` (evaluated **before** `LIBRARY_LOCKED`; never includes `library_id`). | Show an access-restricted message (do **not** prompt for a library PIN) and refresh `/api/v1/libraries` / `/api/v1/screens`. |
+| `403 Forbidden` | `{"error": "LIBRARY_LOCKED", "code": "LIBRARY_LOCKED", "library_id": "<id>"}` | Request accesses a permitted private (`is_private: true`) library across `/stream/{id}`, `/hls/*`, `/storyboard*`, `/frame`, `/subtitles/{id}/stream.vtt`, `/artwork/*`, `/items/{id}`, `/items/{id}/details`, `/items/{id}/audio-tracks`, `/playback/sessions`, `/playback/states*`, `/favorites/{id}`, `/libraries/{id}/folders\|image\|thumbnail`, or playlist mutations without a valid unlock token (`library_id` identifies which private library to unlock; never emitted on `LIBRARY_FORBIDDEN`). | Present 4-digit Library PIN dialog for `library_id`, call `POST /api/v1/libraries/{library_id}/unlock`, attach `X-Kadr-Unlocked` / `X-Library-Unlock-Token` (or `?unlocked=`), and retry. |
 | `404 Not Found` | `{"error": "Playlist not found"}` | Playlist UUID does not exist, or playlist is private (`is_public == false`) and owned by another user. | Remove stale playlist reference and navigate back to Playlists overview. |
 | `404 Not Found` | `{"error": "Media item not found"}` / `{"error": "Item not found in playlist"}` / `{"error": "Media file missing from disk"}` | Referenced `media_item_id`, `library_id`, folder, subtitle, HLS session, or underlying media file does not exist. | Display a friendly error state; refresh playlist or catalog view. |
 | `404 Not Found` | `{"error": "Media item has no video stream"}` / `{"error": "Storyboard sheet index out of range"}` / `{"error": "Storyboard sheet not found"}` / `{"error": "Frame not found"}` | Storyboard or `/frame` requested for a plugin item, `LiveChannel`, audio/container item, `duration_seconds <= 0`, `.novideo` file, or out-of-range sheet index. | Disable visual scrub thumbnails for the active session and show timestamp pill only. |

@@ -18,14 +18,25 @@ import {
 } from 'lucide-react';
 import type { PlaylistDetail, PlaylistItemView } from '../../types';
 import { api, describeApiError } from '../../api/client';
+import {
+  SpaLink,
+  buildItemHref,
+  buildPlaylistHref,
+  buildWatchHref,
+} from '../../router';
 import { PlaylistFormModal, type PlaylistFormValues } from './PlaylistFormModal';
 import { ItemDetailsModal } from '../browse/ItemDetailsModal';
 
 export interface PlaylistDetailViewProps {
   playlistId: string;
   onBack: () => void;
+  onInspectItem?: (itemId: number) => void;
   onPlayItem: (itemId: number) => void;
-  onPlayQueue: (items: PlaylistItemView[], startIndex?: number) => void;
+  onPlayQueue: (
+    items: PlaylistItemView[],
+    startIndex?: number,
+    playlistId?: string | null
+  ) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
   onDeleted: () => void;
 }
@@ -101,6 +112,7 @@ export const PlaylistCoverMosaic: FC<{
 export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
   playlistId,
   onBack,
+  onInspectItem,
   onPlayItem,
   onPlayQueue,
   onNavigateToFolder,
@@ -140,7 +152,27 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
       const j = Math.floor(Math.random() * (i + 1));
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
-    onPlayQueue(shuffled, 0);
+    if (onPlayQueue.length >= 3) {
+      onPlayQueue(shuffled, 0, playlistId);
+    } else {
+      onPlayQueue(shuffled, 0);
+    }
+  };
+
+  const triggerPlayQueue = (queueItems: PlaylistItemView[], startIndex: number) => {
+    if (onPlayQueue.length >= 3) {
+      onPlayQueue(queueItems, startIndex, playlistId);
+    } else {
+      onPlayQueue(queueItems, startIndex);
+    }
+  };
+
+  const handleInspectTrack = (itemId: number) => {
+    if (onInspectItem) {
+      onInspectItem(itemId);
+    } else {
+      setInspectItemId(itemId);
+    }
   };
 
   const applyReorder = async (fromIndex: number, toIndex: number) => {
@@ -231,14 +263,17 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
   if (error || !detail) {
     return (
       <div className="max-w-4xl mx-auto p-6 sm:p-8 space-y-4">
-        <button
-          type="button"
-          onClick={onBack}
+        <SpaLink
+          href={buildPlaylistHref()}
+          onPlainClick={(e) => {
+            e.preventDefault();
+            onBack();
+          }}
           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-panel hover:bg-panel-hover border border-border-subtle text-sm font-medium text-text-main transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
         >
           <ArrowLeft className="w-4 h-4 text-accent" />
           <span>All Playlists</span>
-        </button>
+        </SpaLink>
 
         <div className="p-8 rounded-xl bg-panel border border-border-subtle flex flex-col items-center text-center space-y-3">
           <AlertCircle className="w-10 h-10 text-highlight" />
@@ -253,16 +288,19 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-      {/* Back Button */}
+      {/* Back Link */}
       <div>
-        <button
-          type="button"
-          onClick={onBack}
+        <SpaLink
+          href={buildPlaylistHref()}
+          onPlainClick={(e) => {
+            e.preventDefault();
+            onBack();
+          }}
           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-panel hover:bg-panel-hover border border-border-subtle text-sm font-medium text-text-main transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
         >
           <ArrowLeft className="w-4 h-4 text-accent" />
           <span>All Playlists</span>
-        </button>
+        </SpaLink>
       </div>
 
       {/* Playlist Header Panel */}
@@ -315,7 +353,7 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
             <button
               type="button"
               disabled={items.length === 0}
-              onClick={() => onPlayQueue(items, 0)}
+              onClick={() => triggerPlayQueue(items, 0)}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-cta hover:bg-cta-hover text-text-main text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
             >
               <Play className="w-4 h-4 fill-current" />
@@ -448,10 +486,13 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
                   {index + 1}
                 </span>
 
-                {/* Main Track Play Trigger */}
-                <button
-                  type="button"
-                  onClick={() => onPlayQueue(items, index)}
+                {/* Main Track Info / Item Deep-Link */}
+                <SpaLink
+                  href={buildItemHref(item.card.id)}
+                  onPlainClick={(e) => {
+                    e.preventDefault();
+                    handleInspectTrack(item.card.id);
+                  }}
                   className="flex-1 min-w-0 flex items-center gap-3.5 text-left rounded-lg cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
                 >
                   <div className="relative w-12 h-16 sm:w-14 sm:h-20 rounded-lg overflow-hidden bg-canvas border border-border-subtle shrink-0 flex items-center justify-center">
@@ -487,7 +528,7 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
                       </div>
                     )}
                   </div>
-                </button>
+                </SpaLink>
 
                 <span className="font-mono text-xs text-muted shrink-0 hidden sm:inline">
                   {formatTrackDuration(item.duration_seconds)}
@@ -495,14 +536,30 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
 
                 {/* Row Actions */}
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
+                  <SpaLink
+                    href={buildWatchHref(item.card.id, playlistId)}
+                    aria-label={`Play ${item.card.title}`}
+                    onPlainClick={(e) => {
+                      e.preventDefault();
+                      triggerPlayQueue(items, index);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cta hover:bg-cta-hover text-white text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span className="hidden sm:inline">Play</span>
+                  </SpaLink>
+
+                  <SpaLink
+                    href={buildItemHref(item.card.id)}
                     aria-label={`Details for ${item.card.title}`}
-                    onClick={() => setInspectItemId(item.card.id)}
+                    onPlainClick={(e) => {
+                      e.preventDefault();
+                      handleInspectTrack(item.card.id);
+                    }}
                     className="p-2 rounded-lg bg-canvas/60 hover:bg-canvas text-muted hover:text-text-main border border-border-subtle transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
                   >
                     <Info className="w-4 h-4" />
-                  </button>
+                  </SpaLink>
 
                   {summary.is_editable && (
                     <>
@@ -553,13 +610,15 @@ export const PlaylistDetailView: FC<PlaylistDetailViewProps> = ({
         onSubmit={handleUpdateMetadata}
       />
 
-      <ItemDetailsModal
-        itemId={inspectItemId}
-        isOpen={inspectItemId !== null}
-        onClose={() => setInspectItemId(null)}
-        onPlayItem={onPlayItem}
-        onNavigateToFolder={onNavigateToFolder}
-      />
+      {!onInspectItem && (
+        <ItemDetailsModal
+          itemId={inspectItemId}
+          isOpen={inspectItemId !== null}
+          onClose={() => setInspectItemId(null)}
+          onPlayItem={onPlayItem}
+          onNavigateToFolder={onNavigateToFolder}
+        />
+      )}
     </div>
   );
 };

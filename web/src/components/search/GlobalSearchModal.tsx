@@ -20,6 +20,7 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import { api, describeApiError } from '../../api/client';
+import { SpaLink, buildItemHref } from '../../router';
 import type { SearchResultItem } from '../../types';
 
 export type SearchFilterType = 'all' | 'movie' | 'show' | 'episode' | 'home_videos';
@@ -127,7 +128,7 @@ export const GlobalSearchModal: FC<GlobalSearchModalProps> = ({
   const [hasSearched, setHasSearched] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const rowRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const latestRequestId = useRef(0);
 
   useEffect(() => {
@@ -229,7 +230,11 @@ export const GlobalSearchModal: FC<GlobalSearchModalProps> = ({
       if (e.key === 'Enter') {
         const target = e.target as HTMLElement | null;
         // Allow filter buttons or close button to handle Enter naturally if focused
-        if (target && target.tagName === 'BUTTON' && target !== rowRefs.current[selectedIndex]) {
+        if (
+          target &&
+          target.tagName === 'BUTTON' &&
+          (target as unknown) !== rowRefs.current[selectedIndex]
+        ) {
           return;
         }
         if (items.length > 0 && items[selectedIndex]) {
@@ -367,16 +372,19 @@ export const GlobalSearchModal: FC<GlobalSearchModalProps> = ({
                   : 0;
 
                 return (
-                  <button
+                  <SpaLink
                     key={item.id}
                     ref={(el) => {
                       rowRefs.current[idx] = el;
                     }}
-                    type="button"
+                    href={buildItemHref(item.id)}
                     role="option"
                     aria-selected={isSelected}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => onSelectItem(item)}
+                    onPlainClick={(e) => {
+                      e.preventDefault();
+                      onSelectItem(item);
+                    }}
                     className={`w-full text-left flex items-center gap-3.5 p-2.5 rounded-xl border transition-all cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none ${
                       isSelected
                         ? 'bg-panel-hover border-highlight ring-2 ring-highlight/60'
@@ -459,7 +467,7 @@ export const GlobalSearchModal: FC<GlobalSearchModalProps> = ({
                         </div>
                       )}
                     </div>
-                  </button>
+                  </SpaLink>
                 );
               })}
             </div>

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, type FC } from 'react';
 import { Plus, Globe, Lock, ListVideo, Loader2, AlertCircle } from 'lucide-react';
 import type { PlaylistItemView, PlaylistSummary, User } from '../../types';
 import { api, describeApiError } from '../../api/client';
+import { SpaLink, buildPlaylistHref } from '../../router';
 import {
   PlaylistCoverMosaic,
   PlaylistDetailView,
@@ -13,8 +14,9 @@ export interface PlaylistsScreenProps {
   currentUser: User;
   activePlaylistId?: string | null;
   onSelectPlaylist?: (playlistId: string | null) => void;
+  onInspectItem?: (itemId: number) => void;
   onPlayItem: (itemId: number) => void;
-  onPlayQueue: (items: PlaylistItemView[], startIndex?: number) => void;
+  onPlayQueue: (items: PlaylistItemView[], startIndex?: number, playlistId?: string | null) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
 }
 
@@ -24,51 +26,57 @@ const PlaylistCard: FC<{
   onSelect: (id: string) => void;
 }> = ({ playlist, showOwner = false, onSelect }) => {
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(playlist.id)}
-      className="group flex flex-col text-left rounded-xl bg-panel hover:bg-panel-hover border border-border-subtle p-3 transition-colors cursor-pointer focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none"
-    >
-      <div className="relative w-full">
-        <PlaylistCoverMosaic
-          urls={playlist.cover_poster_urls}
-          title={playlist.name}
-          className="w-full aspect-square"
-        />
+    <div className="group relative flex flex-col text-left rounded-xl bg-panel hover:bg-panel-hover border border-border-subtle p-3 transition-colors focus-within:ring-3 focus-within:ring-highlight">
+      <SpaLink
+        href={buildPlaylistHref(playlist.id)}
+        aria-label={playlist.name}
+        onPlainClick={(e) => {
+          e.preventDefault();
+          onSelect(playlist.id);
+        }}
+        className="flex flex-col flex-1 min-w-0 cursor-pointer focus:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+      >
+        <div className="relative w-full">
+          <PlaylistCoverMosaic
+            urls={playlist.cover_poster_urls}
+            title={playlist.name}
+            className="w-full aspect-square"
+          />
 
-        <div className="absolute top-2 right-2 flex items-center gap-1.5">
-          {playlist.locked_item_count > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-canvas/90 border border-highlight/40 text-[11px] font-mono text-highlight">
-              <Lock className="w-3 h-3" />
-              <span>+{playlist.locked_item_count} locked</span>
-            </span>
-          )}
-          <span className="inline-flex items-center p-1.5 rounded-lg bg-canvas/90 border border-border-subtle text-text-main">
-            {playlist.is_public ? (
-              <Globe className="w-3.5 h-3.5 text-accent" />
-            ) : (
-              <Lock className="w-3.5 h-3.5 text-muted" />
+          <div className="absolute top-2 right-2 flex items-center gap-1.5">
+            {playlist.locked_item_count > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-canvas/90 border border-highlight/40 text-[11px] font-mono text-highlight">
+                <Lock className="w-3 h-3" />
+                <span>+{playlist.locked_item_count} locked</span>
+              </span>
             )}
-          </span>
+            <span className="inline-flex items-center p-1.5 rounded-lg bg-canvas/90 border border-border-subtle text-text-main">
+              {playlist.is_public ? (
+                <Globe className="w-3.5 h-3.5 text-accent" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-muted" />
+              )}
+            </span>
+          </div>
         </div>
-      </div>
 
-      <div className="mt-3 space-y-1 min-w-0 w-full">
-        <h3 className="text-sm sm:text-base font-semibold text-text-main group-hover:text-accent transition-colors truncate">
-          {playlist.name}
-        </h3>
+        <div className="mt-3 space-y-1 min-w-0 w-full">
+          <h3 className="text-sm sm:text-base font-semibold text-text-main group-hover:text-accent transition-colors truncate">
+            {playlist.name}
+          </h3>
 
-        {showOwner && (
-          <p className="text-xs text-muted truncate">by @{playlist.owner_username}</p>
-        )}
+          {showOwner && (
+            <p className="text-xs text-muted truncate">by @{playlist.owner_username}</p>
+          )}
 
-        <p className="font-mono text-xs text-muted truncate">
-          {playlist.visible_item_count}{' '}
-          {playlist.visible_item_count === 1 ? 'item' : 'items'} •{' '}
-          {formatPlaylistRuntime(playlist.total_duration_seconds)}
-        </p>
-      </div>
-    </button>
+          <p className="font-mono text-xs text-muted truncate">
+            {playlist.visible_item_count}{' '}
+            {playlist.visible_item_count === 1 ? 'item' : 'items'} •{' '}
+            {formatPlaylistRuntime(playlist.total_duration_seconds)}
+          </p>
+        </div>
+      </SpaLink>
+    </div>
   );
 };
 
@@ -76,6 +84,7 @@ export const PlaylistsScreen: FC<PlaylistsScreenProps> = ({
   currentUser,
   activePlaylistId,
   onSelectPlaylist,
+  onInspectItem,
   onPlayItem,
   onPlayQueue,
   onNavigateToFolder,
@@ -130,6 +139,7 @@ export const PlaylistsScreen: FC<PlaylistsScreenProps> = ({
       <PlaylistDetailView
         playlistId={selectedId}
         onBack={() => selectPlaylist(null)}
+        onInspectItem={onInspectItem}
         onPlayItem={onPlayItem}
         onPlayQueue={onPlayQueue}
         onNavigateToFolder={onNavigateToFolder}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type FC } from 'react';
+import { useState, useEffect, useCallback, useRef, type FC } from 'react';
 import {
   Film,
   Heart,
@@ -18,7 +18,19 @@ import {
   Unlock,
   Search,
 } from 'lucide-react';
-import { api } from './api/client';
+import { api, extractLockedLibraryId } from './api/client';
+import {
+  SpaLink,
+  type AppRoute,
+  buildFavoritesHref,
+  buildLibraryHref,
+  buildPlaylistHref,
+  canNavigateBackInTab,
+  formatAppRoute,
+  goBackOrFallback,
+  navigateToRoute,
+  useAppRoute,
+} from './router';
 import type { Library, MediaType, PlaylistItemView, User } from './types';
 import { ProfileSelect } from './components/auth/ProfileSelect';
 import { SetupWizard } from './components/auth/SetupWizard';
@@ -41,6 +53,12 @@ export type NavView =
   | 'studio'
   | 'player'
   | 'admin';
+
+type BrowseRoute = Exclude<AppRoute, { kind: 'item' } | { kind: 'watch' }>;
+
+function isBrowseRoute(route: AppRoute): route is BrowseRoute {
+  return route.kind !== 'item' && route.kind !== 'watch';
+}
 
 const getLibraryIcon = (mediaType: MediaType | string) => {
   switch (mediaType) {
@@ -68,54 +86,202 @@ const getLibraryIcon = (mediaType: MediaType | string) => {
 };
 
 export const App: FC = () => {
-  const [currentView, setCurrentView] = useState<NavView>('home');
-  const [previousView, setPreviousView] = useState<Exclude<NavView, 'player'>>('home');
-  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<User | null>(() => api.getUser());
+  const route = useAppRoute();
+  const [backgroundRoute, setBackgroundRoute] = useState<BrowseRoute>(() =>
+    isBrowseRoute(route) ? route : { kind: 'home' }
+  );
+  const [hasVisitedBrowseInTab, setHasVisitedBrowseInTab] = useState<boolean>(
+    () => isBrowseRoute(route)
+  );
+  const [resolvedModalLibraryId, setResolvedModalLibraryId] = useState<
+    string | null
+  >(null);
+
+  const [currentUser, setCurrentUser] = useState<User | null>(() =>
+    api.getUser()
+  );
   const [isSetupRequired, setIsSetupRequired] = useState(false);
-  const [initialServerName, setInitialServerName] = useState('Kadr Media Server');
+  const [initialServerName, setInitialServerName] = useState(
+    'Kadr Media Server'
+  );
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
-  const [activePlayingItemId, setActivePlayingItemId] = useState<number | null>(null);
-  const [playerQueue, setPlayerQueue] = useState<PlaylistItemView[] | null>(null);
+
+  const [playerQueue, setPlayerQueue] = useState<PlaylistItemView[] | null>(
+    null
+  );
   const [playerQueueIndex, setPlayerQueueIndex] = useState<number>(0);
+  const [activeQueuePlaylistId, setActiveQueuePlaylistId] = useState<
+    string | null
+  >(null);
 
   // Library and unlock state
   const [libraries, setLibraries] = useState<Library[]>([]);
-  const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<string[]>(() => api.getUnlockedLibraryIds());
+  const librariesRef = useRef<Library[]>([]);
+  librariesRef.current = libraries;
+  const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<string[]>(() =>
+    api.getUnlockedLibraryIds()
+  );
+  const [unlockRevision, setUnlockRevision] = useState<number>(0);
   const [libraryToUnlock, setLibraryToUnlock] = useState<Library | null>(null);
-  const [activeLibrary, setActiveLibrary] = useState<Library | null>(null);
-  const [pendingFolderNav, setPendingFolderNav] = useState<{ libraryId: string; folderPath: string } | null>(null);
-  const [activeFolderNav, setActiveFolderNav] = useState<{ libraryId: string; folderPath: string } | null>(null);
+  const [pendingUnlockRoute, setPendingUnlockRoute] =
+    useState<AppRoute | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [searchSelectedItemId, setSearchSelectedItemId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (isBrowseRoute(route)) {
+      setBackgroundRoute(route);
+      setHasVisitedBrowseInTab(true);
+    }
+  }, [route]);
+
+  useEffect(() => {
+    if (route.kind !== 'item') {
+      setResolvedModalLibraryId(null);
+    }
+  }, [route]);
+
+  // Keep non-admin users out of /admin
+  useEffect(() => {
+    if (currentUser && currentUser.role !== 'admin' && route.kind === 'admin') {
+      navigateToRoute({ kind: 'home' }, { replace: true });
+      setBackgroundRoute({ kind: 'home' });
+    }
+  }, [currentUser, route.kind]);
 
   const refreshLibraries = useCallback(() => {
-    api.getLibraries().then(setLibraries).catch(() => []);
+    api
+      .getLibraries()
+      .then((libs) => {
+        setLibraries(libs);
+        setLibraryToUnlock((prev) => {
+          if (!prev) return null;
+          const match = libs.find((l) => l.id === prev.id);
+          return match ? match : prev;
+        });
+      })
+      .catch(() => []);
     setUnlockedLibraryIds(api.getUnlockedLibraryIds());
   }, []);
+
+  const promptLibraryUnlock = useCallback(
+    (libraryId: string, nextRouteOnUnlock?: AppRoute | null) => {
+      if (nextRouteOnUnlock !== undefined) {
+        setPendingUnlockRoute(nextRouteOnUnlock);
+      }
+      const existing = librariesRef.current.find((l) => l.id === libraryId);
+      if (existing) {
+        setLibraryToUnlock(existing);
+        return;
+      }
+
+      const fallbackLib: Library = {
+        id: libraryId,
+        name: 'Private Library',
+        path: '',
+        media_type: 'movie',
+        is_private: true,
+        created_at: 0,
+      };
+      setLibraryToUnlock(fallbackLib);
+
+      if (typeof api.getLibraries === 'function') {
+        Promise.resolve(api.getLibraries())
+          .then((libs) => {
+            if (!Array.isArray(libs)) return;
+            setLibraries(libs);
+            const found = libs.find((l) => l.id === libraryId);
+            if (found) {
+              setLibraryToUnlock((prev) =>
+                prev && prev.id === libraryId ? found : prev
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    []
+  );
+
+  const handleLibraryLocked = useCallback(
+    (libraryId: string) => {
+      if (!libraryId) return;
+      promptLibraryUnlock(libraryId, null);
+    },
+    [promptLibraryUnlock]
+  );
+
+  // Hydrate playlist queue when opening /watch/:itemId?playlist=:playlistId directly in a fresh tab
+  const watchItemId = route.kind === 'watch' ? route.itemId : null;
+  const watchPlaylistId = route.kind === 'watch' ? route.playlistId : null;
+  const hasMatchingInMemoryQueue =
+    watchPlaylistId !== null &&
+    playerQueue !== null &&
+    activeQueuePlaylistId === watchPlaylistId;
+
+  useEffect(() => {
+    if (
+      !currentUser ||
+      isSetupRequired ||
+      watchItemId === null ||
+      !watchPlaylistId ||
+      hasMatchingInMemoryQueue ||
+      typeof api.getPlaylist !== 'function'
+    ) {
+      return;
+    }
+
+    let isCancelled = false;
+    Promise.resolve(api.getPlaylist(watchPlaylistId))
+      .then((detail) => {
+        if (isCancelled || !detail?.items || detail.items.length === 0) return;
+        const matchedIdx = detail.items.findIndex(
+          (it) => it.card.id === watchItemId
+        );
+        setPlayerQueue(detail.items);
+        setPlayerQueueIndex(matchedIdx >= 0 ? matchedIdx : 0);
+        setActiveQueuePlaylistId(watchPlaylistId);
+      })
+      .catch((err: unknown) => {
+        if (isCancelled) return;
+        const lockedLibId = extractLockedLibraryId(err);
+        if (lockedLibId) {
+          handleLibraryLocked(lockedLibId);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    currentUser,
+    isSetupRequired,
+    watchItemId,
+    watchPlaylistId,
+    hasMatchingInMemoryQueue,
+    unlockRevision,
+    handleLibraryLocked,
+  ]);
 
   const enterSetupMode = useCallback(() => {
     api.clearToken();
     api.clearUnlockedTokens();
     setUnlockedLibraryIds([]);
+    setUnlockRevision(0);
     setLibraries([]);
-    setActiveLibrary(null);
     setLibraryToUnlock(null);
-    setPendingFolderNav(null);
-    setActiveFolderNav(null);
-    setActivePlaylistId(null);
-    setActivePlayingItemId(null);
+    setPendingUnlockRoute(null);
     setPlayerQueue(null);
     setPlayerQueueIndex(0);
-    setPreviousView('home');
-    setCurrentView('home');
+    setActiveQueuePlaylistId(null);
+    setBackgroundRoute({ kind: 'home' });
+    setHasVisitedBrowseInTab(true);
     setIsSearchOpen(false);
-    setSearchSelectedItemId(null);
     setIsAuthModalOpen(false);
     setIsProfileSettingsOpen(false);
     setCurrentUser(null);
     setIsSetupRequired(true);
+    navigateToRoute({ kind: 'home' }, { replace: true });
   }, []);
 
   useEffect(() => {
@@ -129,7 +295,9 @@ export const App: FC = () => {
   useEffect(() => {
     let isMounted = true;
     const maybe =
-      typeof api.getDiscoveryInfo === 'function' ? api.getDiscoveryInfo() : undefined;
+      typeof api.getDiscoveryInfo === 'function'
+        ? api.getDiscoveryInfo()
+        : undefined;
     if (maybe && typeof maybe.then === 'function') {
       maybe
         .then((res) => {
@@ -176,7 +344,9 @@ export const App: FC = () => {
             el.isContentEditable ||
             el.getAttribute?.('contenteditable') === 'true' ||
             el.getAttribute?.('contenteditable') === '' ||
-            Boolean(el.closest?.('[contenteditable="true"], [contenteditable=""]'))
+            Boolean(
+              el.closest?.('[contenteditable="true"], [contenteditable=""]')
+            )
           ) {
             return true;
           }
@@ -192,7 +362,8 @@ export const App: FC = () => {
           isAuthModalOpen ||
           isProfileSettingsOpen ||
           libraryToUnlock !== null ||
-          searchSelectedItemId !== null
+          route.kind === 'item' ||
+          route.kind === 'watch'
         ) {
           return;
         }
@@ -211,24 +382,25 @@ export const App: FC = () => {
     isAuthModalOpen,
     isProfileSettingsOpen,
     libraryToUnlock,
-    searchSelectedItemId,
+    route.kind,
   ]);
 
   const handleAuthSuccess = (token: string, user: User) => {
+    const wasSwitchingActiveProfile = currentUser !== null || isAuthModalOpen;
     api.clearUnlockedTokens();
     setUnlockedLibraryIds([]);
-    setActiveLibrary(null);
+    setUnlockRevision(0);
     setLibraryToUnlock(null);
-    setPendingFolderNav(null);
-    setActiveFolderNav(null);
-    setActivePlaylistId(null);
-    setActivePlayingItemId(null);
+    setPendingUnlockRoute(null);
     setPlayerQueue(null);
     setPlayerQueueIndex(0);
+    setActiveQueuePlaylistId(null);
     setIsSearchOpen(false);
-    setSearchSelectedItemId(null);
-    setPreviousView('home');
-    setCurrentView('home');
+    if (wasSwitchingActiveProfile) {
+      setBackgroundRoute({ kind: 'home' });
+      setHasVisitedBrowseInTab(true);
+      navigateToRoute({ kind: 'home' }, { replace: true });
+    }
     api.setToken(token);
     api.setUser(user);
     setCurrentUser(user);
@@ -240,8 +412,12 @@ export const App: FC = () => {
   const handleCurrentUserUpdated = useCallback((updated: User) => {
     setCurrentUser(updated);
     if (updated.role !== 'admin') {
-      setCurrentView((prev) => (prev === 'admin' ? 'home' : prev));
-      setPreviousView((prev) => (prev === 'admin' ? 'home' : prev));
+      setBackgroundRoute((prev) =>
+        prev.kind === 'admin' ? { kind: 'home' } : prev
+      );
+      if (window.location.pathname.startsWith('/admin')) {
+        navigateToRoute({ kind: 'home' }, { replace: true });
+      }
     }
   }, []);
 
@@ -249,87 +425,123 @@ export const App: FC = () => {
     api.logout();
     setCurrentUser(null);
     setUnlockedLibraryIds([]);
-    setActiveLibrary(null);
+    setUnlockRevision(0);
     setLibraryToUnlock(null);
-    setPendingFolderNav(null);
-    setActiveFolderNav(null);
-    setActivePlaylistId(null);
-    setActivePlayingItemId(null);
+    setPendingUnlockRoute(null);
     setPlayerQueue(null);
     setPlayerQueueIndex(0);
+    setActiveQueuePlaylistId(null);
     setIsSearchOpen(false);
-    setSearchSelectedItemId(null);
-    setPreviousView('home');
-    setCurrentView('home');
+    setBackgroundRoute({ kind: 'home' });
+    setHasVisitedBrowseInTab(true);
     setIsAuthModalOpen(false);
     setIsProfileSettingsOpen(false);
+    navigateToRoute({ kind: 'home' }, { replace: true });
   };
+
+  const isLibraryUnlockedNow = useCallback(
+    (libraryId: string): boolean =>
+      unlockedLibraryIds.includes(libraryId) || api.isLibraryUnlocked(libraryId),
+    [unlockedLibraryIds]
+  );
 
   const handleSelectLibrary = (lib: Library) => {
-    if (lib.is_private && !api.isLibraryUnlocked(lib.id) && !unlockedLibraryIds.includes(lib.id)) {
-      setLibraryToUnlock(lib);
+    const targetRoute: AppRoute = {
+      kind: 'library',
+      libraryId: lib.id,
+      page: 1,
+      viewMode: 'catalog',
+      folderPath: '',
+    };
+    if (lib.is_private && !isLibraryUnlockedNow(lib.id)) {
+      promptLibraryUnlock(lib.id, targetRoute);
       return;
     }
-    setActiveFolderNav(null);
-    setActiveLibrary(lib);
-    setCurrentView(`library-${lib.id}`);
-  };
-
-  const handleNavigate = (view: NavView) => {
-    setActiveFolderNav(null);
-    setActiveLibrary(null);
-    setCurrentView(view);
+    navigateToRoute(targetRoute);
   };
 
   const handleNavigateToFolder = (libraryId: string, folderPath: string) => {
     const lib = libraries.find((l) => l.id === libraryId);
-    if (!lib) return;
+    const targetRoute: AppRoute = {
+      kind: 'library',
+      libraryId,
+      page: 1,
+      viewMode: 'folders',
+      folderPath,
+    };
 
-    const isLocked = lib.is_private && !api.isLibraryUnlocked(lib.id) && !unlockedLibraryIds.includes(lib.id);
-    if (isLocked) {
-      setPendingFolderNav({ libraryId, folderPath });
-      setLibraryToUnlock(lib);
+    if (lib && lib.is_private && !isLibraryUnlockedNow(lib.id)) {
+      promptLibraryUnlock(lib.id, targetRoute);
       return;
     }
 
-    setActiveFolderNav({ libraryId, folderPath });
-    setActiveLibrary(lib);
-    setCurrentView(`library-${lib.id}`);
+    navigateToRoute(targetRoute);
   };
 
-  const handleUnlockSuccess = (unlockedLib: Library) => {
-    if (pendingFolderNav && pendingFolderNav.libraryId === unlockedLib.id) {
-      setActiveFolderNav(pendingFolderNav);
-      setPendingFolderNav(null);
-    } else {
-      setActiveFolderNav(null);
-    }
-    setActiveLibrary(unlockedLib);
-    setCurrentView(`library-${unlockedLib.id}`);
+  const handleUnlockSuccess = () => {
+    const target = pendingUnlockRoute;
+    setPendingUnlockRoute(null);
     setLibraryToUnlock(null);
+    setUnlockRevision((r) => r + 1);
+    if (target) {
+      navigateToRoute(target);
+    }
   };
 
-  const handlePlayItem = (itemId: number) => {
-    if (currentView !== 'player') {
-      setPreviousView(currentView);
-    }
-    setPlayerQueue(null);
-    setPlayerQueueIndex(0);
-    setActivePlayingItemId(itemId);
-    setCurrentView('player');
-  };
+  const handleInspectItem = useCallback((itemId: number) => {
+    if (itemId <= 0) return;
+    navigateToRoute({ kind: 'item', itemId });
+  }, []);
 
-  const handlePlayQueue = (items: PlaylistItemView[], startIndex = 0) => {
-    if (items.length === 0) return;
-    const clamped = Math.max(0, Math.min(startIndex, items.length - 1));
-    if (currentView !== 'player') {
-      setPreviousView(currentView);
-    }
-    setPlayerQueue(items);
-    setPlayerQueueIndex(clamped);
-    setActivePlayingItemId(items[clamped].card.id);
-    setCurrentView('player');
-  };
+  const handlePlayItem = useCallback(
+    (itemId: number) => {
+      if (itemId <= 0) return;
+      setPlayerQueue(null);
+      setPlayerQueueIndex(0);
+      setActiveQueuePlaylistId(null);
+      navigateToRoute(
+        { kind: 'watch', itemId, playlistId: null },
+        { replace: route.kind === 'item' }
+      );
+    },
+    [route.kind]
+  );
+
+  const handlePlayQueue = useCallback(
+    (
+      items: PlaylistItemView[],
+      startIndex = 0,
+      playlistId: string | null = null
+    ) => {
+      if (items.length === 0) return;
+      const clamped = Math.max(0, Math.min(startIndex, items.length - 1));
+      const effectivePlaylistId =
+        playlistId ??
+        (route.kind === 'playlists' ? route.playlistId : null) ??
+        (backgroundRoute.kind === 'playlists'
+          ? backgroundRoute.playlistId
+          : null);
+      setPlayerQueue(items);
+      setPlayerQueueIndex(clamped);
+      setActiveQueuePlaylistId(effectivePlaylistId);
+      navigateToRoute({
+        kind: 'watch',
+        itemId: items[clamped].card.id,
+        playlistId: effectivePlaylistId,
+      });
+    },
+    [route, backgroundRoute]
+  );
+
+  const activeNavRoute: BrowseRoute = isBrowseRoute(route)
+    ? route
+    : backgroundRoute;
+
+  const shouldRenderBackgroundBrowse =
+    route.kind !== 'watch' &&
+    (route.kind !== 'item' || hasVisitedBrowseInTab);
+
+  const unlockedKey = `${unlockedLibraryIds.join(',')}-${unlockRevision}`;
 
   const navItemClass = (isActive: boolean) =>
     `flex items-center gap-2 px-3 py-2 rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none ${
@@ -345,8 +557,8 @@ export const App: FC = () => {
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           {/* Logo & Brand */}
           <div className="flex items-center gap-8">
-            <button
-              onClick={() => handleNavigate('home')}
+            <SpaLink
+              href="/"
               className="flex items-center gap-2.5 text-left group focus-visible:ring-3 focus-visible:ring-highlight focus-visible:outline-none rounded-xl"
             >
               <img
@@ -357,66 +569,81 @@ export const App: FC = () => {
               <span className="text-xl font-bold tracking-tight text-text-main group-hover:text-accent transition-colors">
                 KADR
               </span>
-            </button>
+            </SpaLink>
 
             {/* Navigation Links */}
-            <nav aria-label="Primary" className="hidden md:flex items-center gap-1 text-sm font-medium">
-              <button
-                type="button"
-                aria-current={currentView === 'home' ? 'page' : undefined}
-                onClick={() => handleNavigate('home')}
-                className={navItemClass(currentView === 'home')}
+            <nav
+              aria-label="Primary"
+              className="hidden md:flex items-center gap-1 text-sm font-medium"
+            >
+              <SpaLink
+                href="/"
+                aria-current={
+                  activeNavRoute.kind === 'home' ? 'page' : undefined
+                }
+                className={navItemClass(activeNavRoute.kind === 'home')}
               >
                 <Home aria-hidden="true" className="h-4 w-4" />
                 Home
-              </button>
+              </SpaLink>
 
               {currentUser && !isSetupRequired && (
                 <>
-                  <button
-                    type="button"
-                    aria-current={currentView === 'playlists' ? 'page' : undefined}
-                    onClick={() => {
-                      setActivePlaylistId(null);
-                      handleNavigate('playlists');
-                    }}
-                    className={navItemClass(currentView === 'playlists')}
+                  <SpaLink
+                    href={buildPlaylistHref()}
+                    aria-current={
+                      activeNavRoute.kind === 'playlists' ? 'page' : undefined
+                    }
+                    className={navItemClass(
+                      activeNavRoute.kind === 'playlists'
+                    )}
                   >
                     <ListVideo aria-hidden="true" className="h-4 w-4" />
                     Playlists
-                  </button>
+                  </SpaLink>
 
-                  <button
-                    type="button"
-                    aria-current={currentView === 'favorites' ? 'page' : undefined}
-                    onClick={() => handleNavigate('favorites')}
-                    className={navItemClass(currentView === 'favorites')}
+                  <SpaLink
+                    href={buildFavoritesHref()}
+                    aria-current={
+                      activeNavRoute.kind === 'favorites' ? 'page' : undefined
+                    }
+                    className={navItemClass(
+                      activeNavRoute.kind === 'favorites'
+                    )}
                   >
                     <Heart aria-hidden="true" className="h-4 w-4" />
                     Favorites
-                  </button>
+                  </SpaLink>
 
-                  <button
-                    type="button"
-                    aria-current={currentView === 'studio' ? 'page' : undefined}
-                    onClick={() => handleNavigate('studio')}
-                    className={navItemClass(currentView === 'studio')}
+                  <SpaLink
+                    href={formatAppRoute({ kind: 'studio' })}
+                    aria-current={
+                      activeNavRoute.kind === 'studio' ? 'page' : undefined
+                    }
+                    className={navItemClass(activeNavRoute.kind === 'studio')}
                   >
                     <Layers aria-hidden="true" className="h-4 w-4" />
                     Studio
-                  </button>
+                  </SpaLink>
                 </>
               )}
 
               {/* Dynamic Library Navigation Tabs */}
               {!isSetupRequired &&
                 libraries.map((lib) => {
-                  const isUnlocked = unlockedLibraryIds.includes(lib.id) || api.isLibraryUnlocked(lib.id);
-                  const isCurrent = currentView === `library-${lib.id}`;
+                  const isUnlocked = isLibraryUnlockedNow(lib.id);
+                  const isCurrent =
+                    activeNavRoute.kind === 'library' &&
+                    activeNavRoute.libraryId === lib.id;
                   return (
-                    <button
+                    <SpaLink
                       key={lib.id}
-                      onClick={() => handleSelectLibrary(lib)}
+                      href={buildLibraryHref(lib.id)}
+                      aria-current={isCurrent ? 'page' : undefined}
+                      onPlainClick={(e) => {
+                        e.preventDefault();
+                        handleSelectLibrary(lib);
+                      }}
                       className={navItemClass(isCurrent)}
                     >
                       {lib.is_private ? (
@@ -437,22 +664,29 @@ export const App: FC = () => {
                               : 'bg-panel text-highlight border-border-subtle'
                           }`}
                         >
-                          {isUnlocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
+                          {isUnlocked ? (
+                            <Unlock className="w-2.5 h-2.5" />
+                          ) : (
+                            <Lock className="w-2.5 h-2.5" />
+                          )}
                           {isUnlocked ? 'Unlocked' : 'Private'}
                         </span>
                       )}
-                    </button>
+                    </SpaLink>
                   );
                 })}
 
               {currentUser?.role === 'admin' && !isSetupRequired && (
-                <button
-                  onClick={() => handleNavigate('admin')}
-                  className={navItemClass(currentView === 'admin')}
+                <SpaLink
+                  href={formatAppRoute({ kind: 'admin' })}
+                  aria-current={
+                    activeNavRoute.kind === 'admin' ? 'page' : undefined
+                  }
+                  className={navItemClass(activeNavRoute.kind === 'admin')}
                 >
                   <Settings className="h-4 w-4" />
                   Admin
-                </button>
+                </SpaLink>
               )}
             </nav>
           </div>
@@ -559,64 +793,193 @@ export const App: FC = () => {
           </div>
         ) : (
           <>
-            {currentView === 'home' && (
+            {shouldRenderBackgroundBrowse && activeNavRoute.kind === 'home' && (
               <BrowseScreen
+                key={`home-${currentUser.id}-${unlockedKey}`}
                 screenId="home"
                 onPlayItem={handlePlayItem}
+                onInspectItem={handleInspectItem}
                 onNavigateToFolder={handleNavigateToFolder}
+                onLibraryLocked={handleLibraryLocked}
               />
             )}
 
-            {activeLibrary && currentView === `library-${activeLibrary.id}` && (
-              <BrowseScreen
-                key={`screen-${activeLibrary.id}-${activeFolderNav?.libraryId === activeLibrary.id ? activeFolderNav.folderPath : 'default'}`}
-                screenId={activeLibrary.id}
-                onPlayItem={handlePlayItem}
-                initialViewMode={activeFolderNav?.libraryId === activeLibrary.id ? 'folders' : undefined}
-                initialFolder={activeFolderNav?.libraryId === activeLibrary.id ? activeFolderNav.folderPath : undefined}
-                onNavigateToFolder={handleNavigateToFolder}
-              />
-            )}
+            {shouldRenderBackgroundBrowse &&
+              activeNavRoute.kind === 'library' && (
+                <BrowseScreen
+                  key={`screen-${activeNavRoute.libraryId}-${unlockedKey}`}
+                  screenId={activeNavRoute.libraryId}
+                  page={activeNavRoute.page}
+                  initialViewMode={activeNavRoute.viewMode}
+                  initialFolder={activeNavRoute.folderPath}
+                  onPlayItem={handlePlayItem}
+                  onInspectItem={handleInspectItem}
+                  onPageChange={(nextPage) =>
+                    navigateToRoute({
+                      kind: 'library',
+                      libraryId: activeNavRoute.libraryId,
+                      page: nextPage,
+                      viewMode: 'catalog',
+                      folderPath: '',
+                    })
+                  }
+                  getPageHref={(targetPage) =>
+                    buildLibraryHref(activeNavRoute.libraryId, {
+                      page: targetPage,
+                      viewMode: 'catalog',
+                    })
+                  }
+                  onViewModeChange={(nextMode) =>
+                    navigateToRoute({
+                      kind: 'library',
+                      libraryId: activeNavRoute.libraryId,
+                      page: 1,
+                      viewMode: nextMode,
+                      folderPath:
+                        nextMode === 'folders'
+                          ? activeNavRoute.folderPath
+                          : '',
+                    })
+                  }
+                  onFolderStateChange={(nextFolder, nextPage) =>
+                    navigateToRoute({
+                      kind: 'library',
+                      libraryId: activeNavRoute.libraryId,
+                      page: nextPage,
+                      viewMode: 'folders',
+                      folderPath: nextFolder,
+                    })
+                  }
+                  getFolderPageHref={(targetFolder, targetPage) =>
+                    buildLibraryHref(activeNavRoute.libraryId, {
+                      page: targetPage,
+                      viewMode: 'folders',
+                      folderPath: targetFolder,
+                    })
+                  }
+                  onNavigateToFolder={handleNavigateToFolder}
+                  onLibraryLocked={handleLibraryLocked}
+                />
+              )}
 
-            {currentView === 'playlists' && (
-              <PlaylistsScreen
+            {shouldRenderBackgroundBrowse &&
+              activeNavRoute.kind === 'playlists' && (
+                <PlaylistsScreen
+                  key={`playlists-${currentUser.id}-${unlockedKey}`}
+                  currentUser={currentUser}
+                  activePlaylistId={activeNavRoute.playlistId}
+                  onSelectPlaylist={(playlistId) =>
+                    navigateToRoute({
+                      kind: 'playlists',
+                      playlistId,
+                    })
+                  }
+                  onInspectItem={handleInspectItem}
+                  onPlayItem={handlePlayItem}
+                  onPlayQueue={handlePlayQueue}
+                  onNavigateToFolder={handleNavigateToFolder}
+                />
+              )}
+
+            {shouldRenderBackgroundBrowse &&
+              activeNavRoute.kind === 'favorites' && (
+                <FavoritesScreen
+                  key={`favorites-${currentUser.id}-${unlockedKey}`}
+                  currentUser={currentUser}
+                  page={activeNavRoute.page}
+                  initialItemType={activeNavRoute.itemType}
+                  initialSort={activeNavRoute.sort}
+                  onQueryChange={(next) =>
+                    navigateToRoute({
+                      kind: 'favorites',
+                      page: next.page,
+                      itemType: next.itemType,
+                      sort: next.sort,
+                    })
+                  }
+                  onInspectItem={handleInspectItem}
+                  onPlayItem={handlePlayItem}
+                  onPlayQueue={handlePlayQueue}
+                  onNavigateToFolder={handleNavigateToFolder}
+                />
+              )}
+
+            {shouldRenderBackgroundBrowse &&
+              activeNavRoute.kind === 'studio' && (
+                <LayoutStudio
+                  key={`studio-${currentUser.id}`}
+                  currentUser={currentUser}
+                  defaultScope="personal"
+                  onPlayItem={handlePlayItem}
+                />
+              )}
+
+            {shouldRenderBackgroundBrowse &&
+              activeNavRoute.kind === 'admin' &&
+              currentUser.role === 'admin' && (
+                <AdminDashboard
+                  currentUser={currentUser}
+                  onCurrentUserUpdated={handleCurrentUserUpdated}
+                  onPlayItem={handlePlayItem}
+                  onLibrariesChange={refreshLibraries}
+                  onRequiresRelogin={handleLogout}
+                />
+              )}
+
+            {route.kind === 'item' && (
+              <ItemDetailsModal
+                key={`item-modal-${route.itemId}-${unlockedKey}`}
+                itemId={route.itemId}
+                isOpen={true}
+                closeOnPlay={false}
                 currentUser={currentUser}
-                activePlaylistId={activePlaylistId}
-                onSelectPlaylist={setActivePlaylistId}
-                onPlayItem={handlePlayItem}
-                onPlayQueue={handlePlayQueue}
-                onNavigateToFolder={handleNavigateToFolder}
+                onLibraryLocked={handleLibraryLocked}
+                onResolvedLibraryId={setResolvedModalLibraryId}
+                onClose={() => {
+                  if (canNavigateBackInTab()) {
+                    goBackOrFallback(backgroundRoute);
+                  } else if (resolvedModalLibraryId) {
+                    navigateToRoute(
+                      {
+                        kind: 'library',
+                        libraryId: resolvedModalLibraryId,
+                        page: 1,
+                        viewMode: 'catalog',
+                        folderPath: '',
+                      },
+                      { replace: true }
+                    );
+                  } else {
+                    navigateToRoute(backgroundRoute, { replace: true });
+                  }
+                }}
+                onPlayItem={(targetId) => {
+                  setPlayerQueue(null);
+                  setPlayerQueueIndex(0);
+                  setActiveQueuePlaylistId(null);
+                  navigateToRoute(
+                    { kind: 'watch', itemId: targetId, playlistId: null },
+                    { replace: true }
+                  );
+                }}
+                onNavigateToFolder={(libId, folderPath) => {
+                  handleNavigateToFolder(libId, folderPath);
+                }}
               />
             )}
 
-            {currentView === 'favorites' && (
-              <FavoritesScreen
-                key={`favorites-${currentUser.id}-${unlockedLibraryIds.join(',')}`}
-                currentUser={currentUser}
-                onPlayItem={handlePlayItem}
-                onPlayQueue={handlePlayQueue}
-                onNavigateToFolder={handleNavigateToFolder}
-              />
-            )}
-
-            {currentView === 'studio' && (
-              <LayoutStudio
-                key={`studio-${currentUser.id}`}
-                currentUser={currentUser}
-                defaultScope="personal"
-                onPlayItem={handlePlayItem}
-              />
-            )}
-
-            {currentView === 'player' && activePlayingItemId !== null && (
+            {route.kind === 'watch' && (
               <CinemaPlayer
-                itemId={activePlayingItemId}
+                key={`player-${unlockedKey}`}
+                itemId={route.itemId}
+                onLibraryLocked={handleLibraryLocked}
                 returnLabel={
-                  previousView === 'playlists'
+                  backgroundRoute.kind === 'playlists' ||
+                  route.playlistId !== null
                     ? 'Back to Playlist'
-                    : previousView === 'favorites'
+                    : backgroundRoute.kind === 'favorites'
                     ? 'Back to Favorites'
-                    : previousView === 'studio'
+                    : backgroundRoute.kind === 'studio'
                     ? 'Back to Studio'
                     : 'Back to Browse'
                 }
@@ -624,26 +987,29 @@ export const App: FC = () => {
                 currentIndex={playerQueue ? playerQueueIndex : undefined}
                 onSelectQueueIndex={(idx) => {
                   if (playerQueue && playerQueue[idx]) {
+                    const nextCardId = playerQueue[idx].card.id;
                     setPlayerQueueIndex(idx);
-                    setActivePlayingItemId(playerQueue[idx].card.id);
+                    navigateToRoute(
+                      {
+                        kind: 'watch',
+                        itemId: nextCardId,
+                        playlistId:
+                          activeQueuePlaylistId ?? route.playlistId ?? null,
+                      },
+                      { replace: true }
+                    );
                   }
                 }}
                 onClose={() => {
-                  setActivePlayingItemId(null);
+                  const fallbackRoute: AppRoute =
+                    !hasVisitedBrowseInTab && route.playlistId
+                      ? { kind: 'playlists', playlistId: route.playlistId }
+                      : backgroundRoute;
                   setPlayerQueue(null);
                   setPlayerQueueIndex(0);
-                  setCurrentView(previousView);
+                  setActiveQueuePlaylistId(null);
+                  goBackOrFallback(fallbackRoute);
                 }}
-              />
-            )}
-
-            {currentView === 'admin' && currentUser?.role === 'admin' && (
-              <AdminDashboard
-                currentUser={currentUser}
-                onCurrentUserUpdated={handleCurrentUserUpdated}
-                onPlayItem={handlePlayItem}
-                onLibrariesChange={refreshLibraries}
-                onRequiresRelogin={handleLogout}
               />
             )}
           </>
@@ -656,25 +1022,7 @@ export const App: FC = () => {
             onClose={() => setIsSearchOpen(false)}
             onSelectItem={(item) => {
               setIsSearchOpen(false);
-              setSearchSelectedItemId(item.id);
-            }}
-          />
-        )}
-
-        {/* Item Details Modal launched from Global Search */}
-        {currentUser && searchSelectedItemId !== null && (
-          <ItemDetailsModal
-            itemId={searchSelectedItemId}
-            isOpen={true}
-            currentUser={currentUser}
-            onClose={() => setSearchSelectedItemId(null)}
-            onPlayItem={(id) => {
-              setSearchSelectedItemId(null);
-              handlePlayItem(id);
-            }}
-            onNavigateToFolder={(libId, folderPath) => {
-              setSearchSelectedItemId(null);
-              handleNavigateToFolder(libId, folderPath);
+              navigateToRoute({ kind: 'item', itemId: item.id });
             }}
           />
         )}
@@ -714,12 +1062,18 @@ export const App: FC = () => {
                   const res = await api.unlockLibrary(libraryToUnlock.id, pin);
                   api.storeUnlockToken(res.library_id, res.token);
                   setUnlockedLibraryIds(api.getUnlockedLibraryIds());
-                  handleUnlockSuccess(libraryToUnlock);
+                  handleUnlockSuccess();
                 }}
                 onSuccess={() => {}}
                 onCancel={() => {
                   setLibraryToUnlock(null);
-                  setPendingFolderNav(null);
+                  setPendingUnlockRoute(null);
+                  if (
+                    (route.kind === 'watch' || route.kind === 'item') &&
+                    !canNavigateBackInTab()
+                  ) {
+                    navigateToRoute({ kind: 'home' }, { replace: true });
+                  }
                 }}
               />
             </div>

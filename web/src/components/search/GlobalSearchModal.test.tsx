@@ -203,4 +203,43 @@ describe('GlobalSearchModal', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders search result rows as <a href="/items/:id"> links supporting native Ctrl/Cmd+Click new-tab opening and plain left-click SPA selection', async () => {
+    vi.spyOn(api, 'search').mockResolvedValue({
+      query: 'Inception',
+      total: 2,
+      items: SAMPLE_ITEMS,
+    });
+    const onSelectItem = vi.fn();
+
+    render(
+      <GlobalSearchModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSelectItem={onSelectItem}
+      />
+    );
+
+    const input = screen.getByLabelText('Global media search');
+    fireEvent.change(input, { target: { value: 'Inception' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+
+    const options = screen.getAllByRole('option');
+    expect(options[0].tagName).toBe('A');
+    expect(options[0]).toHaveAttribute('href', '/items/101');
+    expect(options[1].tagName).toBe('A');
+    expect(options[1]).toHaveAttribute('href', '/items/202');
+
+    // Ctrl+Click passes through natively without invoking onSelectItem
+    const ctrlClickAllowed = fireEvent.click(options[0], { ctrlKey: true, button: 0 });
+    expect(ctrlClickAllowed).toBe(true);
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    // Plain left-click intercepts and calls onSelectItem
+    const plainClickAllowed = fireEvent.click(options[0], { button: 0 });
+    expect(plainClickAllowed).toBe(false);
+    expect(onSelectItem).toHaveBeenCalledWith(SAMPLE_ITEMS[0]);
+  });
 });
