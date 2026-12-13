@@ -17,6 +17,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   # =========================================================================
@@ -191,6 +192,13 @@ jobs:
           path: dist/*
           retention-days: 1
 
+      - name: Upload static musl binary for Docker packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/kadr
+          retention-days: 1
+
   # =========================================================================
   # 3. Publish GitHub Release with Checksums
   # =========================================================================
@@ -211,6 +219,7 @@ jobs:
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: packages-*
           path: release-assets
           merge-multiple: true
 
@@ -229,3 +238,95 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(steps.vars.outputs.tag, '-rc') || contains(steps.vars.outputs.tag, '-beta') || contains(steps.vars.outputs.tag, '-alpha') }}
+
+  # =========================================================================
+  # 4. Build & Publish Multi-Arch Docker Image to GHCR (linux/amd64, linux/arm64)
+  # =========================================================================
+  publish-docker:
+    name: Publish Multi-Arch Docker Image (GHCR)
+    runs-on: ubuntu-latest
+    needs: [build-web, build-linux-packages]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute image name and SemVer tags
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          IMAGE="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          CREATED="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+
+          TAGS="${IMAGE}:${TAG},${IMAGE}:${VERSION}"
+          case "${TAG}" in
+            *-rc*|*-beta*|*-alpha*)
+              IS_PRERELEASE="true"
+              ;;
+            *)
+              IS_PRERELEASE="false"
+              MAJOR_MINOR="$(echo "${VERSION}" | cut -d. -f1-2)"
+              TAGS="${TAGS},${IMAGE}:${MAJOR_MINOR},${IMAGE}:latest"
+              ;;
+          esac
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "created=${CREATED}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Download web distribution bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: docker-dist/web
+
+      - name: Download amd64 static musl binary
+        uses: actions/download-artifact@v4
+        with:
+          name: binary-amd64
+          path: docker-dist/linux/amd64
+
+      - name: Download arm64 static musl binary
+        uses: actions/download-artifact@v4
+        with:
+          name: binary-arm64
+          path: docker-dist/linux/arm64
+
+      - name: Set executable permissions on staged binaries
+        run: chmod 0755 docker-dist/linux/amd64/kadr docker-dist/linux/arm64/kadr
+
+      - name: Pre-push native amd64 container smoke test
+        run: |
+          docker build --target release-runtime -t kadr:release-smoke .
+          ./packaging/docker/smoke-test.sh kadr:release-smoke
+
+      - name: Set up QEMU for multi-arch image assembly
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: release-runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

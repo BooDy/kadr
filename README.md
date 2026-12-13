@@ -14,6 +14,7 @@
   [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
   [![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20musl-lightgrey.svg?logo=linux)](#quick-install-for-users-linux)
   [![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-blueviolet.svg)](#quick-install-for-users-linux)
+  [![Docker: GHCR](https://img.shields.io/badge/Docker-ghcr.io%2Fboody%2Fkadr-2496ED.svg?logo=docker&logoColor=white)](#option-1-docker--docker-compose-recommended-for-containers--nas)
   [![Memory Budget](https://img.shields.io/badge/RSS%20Memory-%E2%89%A4%2030%20MB-emerald.svg)](#key-features)
   [![Zero C Dependencies](https://img.shields.io/badge/Dependencies-Zero%20Native%20C%20(musl)-purple.svg)](#key-features)
 
@@ -127,9 +128,70 @@ The project is organized as a Cargo workspace with four focused crates, a fronte
 
 ## Quick Install for Users (Linux)
 
-Pre-compiled, zero-dependency static binaries and packages are automatically built and published for **`x86_64` (amd64)** and **`aarch64` (arm64 / Raspberry Pi 4 & 5)** on every release tag (e.g. `v0.6.0`).
+Pre-compiled, zero-dependency static binaries, packages, and multi-arch container images are automatically built and published for **`x86_64` (amd64)** and **`aarch64` (arm64 / Raspberry Pi 4 & 5)** on every release tag (e.g. `v0.6.0`).
 
-### Option 1: Automated One-Line Installer (Recommended — All Linux Distributions)
+### Option 1: Docker & Docker Compose (Recommended for Containers & NAS)
+
+Official multi-architecture (`linux/amd64` & `linux/arm64`) images are published to GitHub Container Registry at **`ghcr.io/boody/kadr`**, bundling `ffmpeg`, `ffprobe`, VA-API hardware transcoding drivers (`amd64`), `gosu` `PUID`/`PGID` privilege drop, and a built-in zero-curl `kadr --healthcheck` probe.
+
+#### Using Docker Compose ([`docker-compose.yml`](docker-compose.yml))
+
+Use the repository's [`docker-compose.yml`](docker-compose.yml) directly (`KADR_MEDIA_PATH=/path/to/media docker compose up -d`), or save a standalone `docker-compose.yml`:
+
+```yaml
+services:
+  kadr:
+    image: ghcr.io/boody/kadr:latest
+    container_name: kadr
+    restart: unless-stopped
+    ports:
+      - "8492:8492"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "UTC"
+      KADR_DATA_DIR: "/data"
+      # Optional first-run headless administrator bootstrap (4-digit PIN; ignored once any user exists):
+      # KADR_ADMIN_USER: "admin"
+      # KADR_ADMIN_PIN: "4829"
+      # Optional hardware transcoding ("none" | "vaapi" | "nvenc"):
+      # KADR_HWACCEL: "vaapi"
+    volumes:
+      - ./data:/data
+      - /path/to/media:/media:ro
+    # Uncomment to pass Intel / AMD GPU through for VA-API hardware transcoding:
+    # devices:
+    #   - /dev/dri:/dev/dri
+```
+
+Start the container in the background:
+
+```bash
+docker compose up -d
+```
+
+#### One-Liner `docker run`
+
+```bash
+docker run -d \
+  --name kadr \
+  -p 8492:8492 \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  -v ./data:/data \
+  -v /path/to/media:/media:ro \
+  --restart unless-stopped \
+  ghcr.io/boody/kadr:latest
+```
+
+- **Non-Root `PUID` / `PGID` & Rootless Mode**: On startup as `root`, the entrypoint maps the internal `kadr` account to `PUID:PGID` (default `1000:1000`), reconciles ownership of `/data` (`KADR_DATA_DIR`, which auto-derives `/data/kadr.db` and `0600` `/data/jwt.secret`) without ever touching read-only `/media` mounts, and drops privileges via `gosu`. Rootless containers (`docker run --user 1000:1000 ...`) are also supported out of the box when `/data` is writable by that UID/GID.
+- **Built-in Healthcheck**: `HEALTHCHECK` runs `/usr/local/bin/kadr --healthcheck` against `GET /api/v1/discovery` with zero `curl`/`wget` image bloat.
+- **Headless Admin Bootstrap *(Optional)***: Pass `-e KADR_ADMIN_PIN=4829` (and optional `-e KADR_ADMIN_USER=admin`) to provision the initial administrator on first boot, or omit them to complete the 2-step Web **Setup Wizard** at `http://<host>:8492`.
+- **Intel / AMD VA-API Hardware Transcoding *(Optional)***: Pass `--device /dev/dri:/dev/dri -e KADR_HWACCEL=vaapi` (or uncomment `devices` + `KADR_HWACCEL: "vaapi"` in `docker-compose.yml`). When running with standard `PUID`/`PGID` startup, the entrypoint automatically adds the `kadr` user to `/dev/dri/renderD*` and `/dev/dri/card*` device groups.
+
+---
+
+### Option 2: Automated One-Line Installer (Recommended — Bare-Metal Linux)
 
 On any modern Linux distribution (Fedora, Arch, Alpine, openSUSE, Debian, Ubuntu, RHEL, etc.), run the universal online installer:
 
@@ -141,7 +203,7 @@ This automatically detects your CPU architecture, downloads the verified static 
 
 ---
 
-### Option 2: Debian / Ubuntu / Raspberry Pi OS (`.deb`)
+### Option 3: Debian / Ubuntu / Raspberry Pi OS (`.deb`)
 
 Download the appropriate `.deb` package from the [Kadr Releases Page](https://github.com/BooDy/kadr/releases):
 
@@ -160,7 +222,7 @@ sudo systemctl status kadr
 
 ---
 
-### Option 3: Standalone Linux Tarball (`.tar.gz`)
+### Option 4: Standalone Linux Tarball (`.tar.gz`)
 
 For offline installation on generic Linux distributions:
 
@@ -180,9 +242,19 @@ sudo systemctl enable --now kadr
 
 ## Upgrading Kadr
 
-Kadr features zero-downtime, non-destructive upgrades. Upgrading replaces only the server binary (`/usr/local/bin/kadr`) and web client assets (`/usr/share/kadr/web`); your media library records, user accounts, playback history, and custom layouts in `/var/lib/kadr/kadr.db` and configurations in `/etc/kadr/` are **strictly preserved**. Schema migrations execute automatically on startup.
+Kadr features zero-downtime, non-destructive upgrades. Upgrading replaces only the container image (or `/usr/local/bin/kadr` binary and `/usr/share/kadr/web` client assets on bare-metal); your media library records, user accounts, playback history, backups, caches, and custom layouts in `/data` (or `/var/lib/kadr/kadr.db` and `/etc/kadr/`) are **strictly preserved**. Schema migrations execute automatically on startup.
 
-### Method 1: Automated One-Line Upgrade (Recommended)
+### Method 1: Docker Compose / Container Upgrade
+
+Pull the latest image from GHCR and recreate the container — your mounted `/data` volume (`/data/kadr.db`, `/data/jwt.secret`, `/data/backups/`, and artwork/storyboard/subtitle caches) is preserved untouched:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+*(If running standalone `docker run`, pull `ghcr.io/boody/kadr:latest`, stop/remove the old container, and re-run with the same `-v ./data:/data` volume mount.)*
+
+### Method 2: Automated One-Line Upgrade (Bare-Metal Linux)
 
 Simply re-run the universal installer. It detects your existing installation, pauses the active service, deploys the newest version, and restarts Kadr cleanly:
 
@@ -190,7 +262,7 @@ Simply re-run the universal installer. It detects your existing installation, pa
 curl -fsSL https://raw.githubusercontent.com/BooDy/kadr/main/scripts/install.sh | sudo bash
 ```
 
-### Method 2: Debian / Ubuntu (`.deb`)
+### Method 3: Debian / Ubuntu (`.deb`)
 
 Download the updated package and reinstall with `dpkg`:
 
@@ -199,7 +271,7 @@ sudo dpkg -i kadr_0.6.0_amd64.deb    # or kadr_0.6.0_arm64.deb
 sudo systemctl restart kadr
 ```
 
-### Method 3: Standalone Tarball Upgrade
+### Method 4: Standalone Tarball Upgrade
 
 Extract the new archive and execute the bundled installer (it automatically detects the active service and upgrades in-place):
 
@@ -262,6 +334,7 @@ The GitHub Actions release pipeline ([`.github/workflows/release.yml`](.github/w
 4. Package `.deb` installers for `amd64` and `arm64`.
 5. Compute SHA256 checksums (`SHA256SUMS.txt`).
 6. Publish the GitHub Release with attached assets and release notes.
+7. Run a pre-push native container smoke check and publish multi-arch (`linux/amd64` + `linux/arm64`) OCI container manifests to GitHub Container Registry (`ghcr.io/boody/kadr` tagged `:vX.Y.Z`, `:X.Y.Z`, and `:X.Y` + `:latest` on stable releases).
 
 ---
 
