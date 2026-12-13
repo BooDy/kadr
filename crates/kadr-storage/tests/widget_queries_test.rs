@@ -948,3 +948,156 @@ async fn test_catalog_queries_exclude_loose_episodes() {
         .iter()
         .all(|item| item.item_type != MediaType::Episode));
 }
+
+#[tokio::test]
+async fn test_count_paired_widget_queries_respect_access_and_filters() {
+    use kadr_core::models::LibraryAccessEnvelope;
+
+    let (media_repo, lib_repo) = setup_test_data().await;
+
+    lib_repo
+        .insert(&Library {
+            id: "vault".to_string(),
+            name: "Private Vault".to_string(),
+            path: PathBuf::from("/media/vault"),
+            media_type: MediaType::Movie,
+            is_private: true,
+            created_at: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    media_repo
+        .upsert_batch(&[MediaItem {
+            id: None,
+            library_id: "vault".to_string(),
+            item_type: MediaType::Movie,
+            title: "Vault Sci-Fi".to_string(),
+            original_title: None,
+            release_year: Some(2025),
+            added_at: 9999,
+            file_path: PathBuf::from("/media/vault/scifi.mkv"),
+            file_name: "scifi.mkv".to_string(),
+            file_size: 1_000_000,
+            technical: TechnicalInfo::default(),
+            metadata: MediaMetadata {
+                rating: Some(9.9),
+                genres: vec!["Sci-Fi".to_string()],
+                ..Default::default()
+            },
+            locked_fields: Vec::new(),
+        }])
+        .await
+        .unwrap();
+
+    let locked_access = LibraryAccessEnvelope::unrestricted(Vec::new());
+    let unlocked_access = LibraryAccessEnvelope::unrestricted(vec!["vault".to_string()]);
+    let movies_only_access = LibraryAccessEnvelope {
+        allowed_library_ids: Some(vec!["movies".to_string()]),
+        unlocked_private_ids: vec!["vault".to_string()],
+    };
+
+    // Recently added: 5 movies + 1 show (episodes excluded, locked vault excluded) = 6
+    let (recent_locked, total_recent_locked) = media_repo
+        .find_recently_added_paginated_with_count_for_user_with_access(
+            None,
+            None,
+            2,
+            0,
+            &locked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(recent_locked.len(), 2);
+    assert_eq!(total_recent_locked, 6);
+
+    // Unlocked vault adds 1 -> total 7
+    let (recent_unlocked, total_recent_unlocked) = media_repo
+        .find_recently_added_paginated_with_count_for_user_with_access(
+            None,
+            None,
+            2,
+            0,
+            &unlocked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(recent_unlocked.len(), 2);
+    assert_eq!(recent_unlocked[0].title, "Vault Sci-Fi");
+    assert_eq!(total_recent_unlocked, 7);
+
+    // RBAC allowlist restricted to "movies" -> total 5 even with vault unlock token
+    let (_, total_recent_movies_only) = media_repo
+        .find_recently_added_paginated_with_count_for_user_with_access(
+            None,
+            None,
+            2,
+            0,
+            &movies_only_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(total_recent_movies_only, 5);
+
+    // Top rated: Primer has rating None -> 4 rated movies + 1 rated show = 5 (locked), 6 (unlocked)
+    let (top_locked, total_top_locked) = media_repo
+        .find_top_rated_paginated_with_count_for_user_with_access(
+            None,
+            None,
+            2,
+            0,
+            &locked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(top_locked.len(), 2);
+    assert_eq!(total_top_locked, 5);
+
+    let (_, total_top_unlocked) = media_repo
+        .find_top_rated_paginated_with_count_for_user_with_access(
+            None,
+            None,
+            2,
+            0,
+            &unlocked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(total_top_unlocked, 6);
+
+    // Genre "Sci-Fi": Inception, Interstellar, Primer, Severance = 4 (locked), + Vault Sci-Fi = 5 (unlocked)
+    let (genre_locked, total_genre_locked) = media_repo
+        .find_by_genre_paginated_with_count_for_user_with_access(
+            "Sci-Fi",
+            None,
+            None,
+            2,
+            0,
+            &locked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(genre_locked.len(), 2);
+    assert_eq!(total_genre_locked, 4);
+
+    let (_, total_genre_unlocked) = media_repo
+        .find_by_genre_paginated_with_count_for_user_with_access(
+            "Sci-Fi",
+            None,
+            None,
+            2,
+            0,
+            &unlocked_access,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(total_genre_unlocked, 5);
+}

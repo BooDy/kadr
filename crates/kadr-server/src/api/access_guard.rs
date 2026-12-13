@@ -34,6 +34,23 @@ impl LibraryDenial {
             ),
         }
     }
+
+    pub fn into_api_error_with_library_id(
+        self,
+        library_id: &str,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        match self {
+            Self::Forbidden => self.into_api_error(),
+            Self::Locked => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "LIBRARY_LOCKED",
+                    "code": "LIBRARY_LOCKED",
+                    "library_id": library_id,
+                })),
+            ),
+        }
+    }
 }
 
 impl IntoResponse for LibraryDenial {
@@ -88,7 +105,7 @@ pub async fn verify_library_id_access(
     match lib_repo.get_by_id(library_id).await {
         Ok(Some(lib)) => {
             check_user_library_access(user, &lib, unlocked)
-                .map_err(LibraryDenial::into_api_error)?;
+                .map_err(|d| d.into_api_error_with_library_id(&lib.id))?;
             Ok(lib)
         }
         Ok(None) => Err((
@@ -127,7 +144,7 @@ pub async fn verify_optional_user_asset_library_access(
     match lib_repo.get_by_id(library_id).await {
         Ok(Some(lib)) => {
             check_optional_user_asset_access(user, &lib, unlocked)
-                .map_err(LibraryDenial::into_api_error)?;
+                .map_err(|d| d.into_api_error_with_library_id(&lib.id))?;
             Ok(lib)
         }
         Ok(None) => Err((

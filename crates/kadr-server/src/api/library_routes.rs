@@ -965,7 +965,7 @@ pub async fn browse_library_folders(
     };
 
     check_user_library_access(&auth_user, &library, &unlocked)
-        .map_err(LibraryDenial::into_api_error)?;
+        .map_err(|d| d.into_api_error_with_library_id(&library.id))?;
 
     let raw_roots = if library.paths.is_empty() {
         vec![library.path.clone()]

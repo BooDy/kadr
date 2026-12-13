@@ -919,9 +919,8 @@ async fn test_continue_watching_cursor_advances_by_page_states_len() {
         .unwrap();
 
     // Query with limit=1, excluding "movies" library.
-    // Page 0 takes `cont_movie_id` (from movies), which is filtered out.
-    // cards.len() is 0, but has_more is true (page_states.len() == 1 == limit).
-    // next_cursor MUST advance to "1", not "0".
+    // `cont_movie_id` (from movies) is filtered out before counting and slicing,
+    // leaving 1 matching ContinueWatching item (`second_item_id` from shows) with exact total_count == Some(1).
     let binding = WidgetQueryBinding::new(QueryMacro::ContinueWatching)
         .with_limit(1)
         .with_filters(WidgetFilterConfig {
@@ -929,29 +928,23 @@ async fn test_continue_watching_cursor_advances_by_page_states_len() {
             ..Default::default()
         });
 
-    let (cards_page0, next_cursor0, _) = resolver
+    let (cards_page0, next_cursor0, total0) = resolver
         .resolve_widget_data(&binding, "user-1", 0)
         .await
         .expect("resolve failed");
-    assert_eq!(cards_page0.len(), 0);
-    assert_eq!(next_cursor0, Some("1".to_string()));
+    assert_eq!(cards_page0.len(), 1);
+    assert_eq!(cards_page0[0].id, second_item_id);
+    assert_eq!(next_cursor0, None);
+    assert_eq!(total0, Some(1));
 
-    // Page 1 with offset=1 should yield second_item_id (from shows library)
-    let (cards_page1, next_cursor1, _) = resolver
+    // Page 1 with offset=1 reaches end
+    let (cards_page1, next_cursor1, total1) = resolver
         .resolve_widget_data(&binding, "user-1", 1)
         .await
         .expect("resolve failed");
-    assert_eq!(cards_page1.len(), 1);
-    assert_eq!(cards_page1[0].id, second_item_id);
-    assert_eq!(next_cursor1, Some("2".to_string()));
-
-    // Page 2 with offset=2 reaches end
-    let (cards_page2, next_cursor2, _) = resolver
-        .resolve_widget_data(&binding, "user-1", 2)
-        .await
-        .expect("resolve failed");
-    assert_eq!(cards_page2.len(), 0);
-    assert_eq!(next_cursor2, None);
+    assert_eq!(cards_page1.len(), 0);
+    assert_eq!(next_cursor1, None);
+    assert_eq!(total1, Some(1));
 }
 
 #[tokio::test]
@@ -1153,5 +1146,278 @@ async fn test_dense_list_widget_hydration_and_scope_preservation() {
             assert!(total_count.is_some());
         }
         other => panic!("Expected DenseList, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn paginated_macros_populate_exact_total_count_across_recently_added_top_rated_genre_and_continue_watching(
+) {
+    use kadr_core::models::LibraryAccessEnvelope;
+
+    let pool = create_in_memory_pool().expect("failed to create in-memory pool");
+    initialize_database(&pool)
+        .await
+        .expect("failed to run migrations");
+
+    let lib_repo = LibraryRepository::new(pool.clone());
+    let media_repo = MediaItemRepository::new(pool.clone());
+    let playback_repo = PlaybackRepository::new(pool.clone());
+    let user_repo = UserRepository::new(pool.clone());
+
+    user_repo
+        .create(&User {
+            id: "user-1".to_string(),
+            username: "tester".to_string(),
+            pin_hash: "hash".to_string(),
+            role: UserRole::Standard,
+            created_at: 1000,
+            avatar_color: None,
+            token_version: 0,
+            library_access_mode: Default::default(),
+            allowed_library_ids: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    lib_repo
+        .insert(&Library {
+            id: "movies".to_string(),
+            name: "Movies".to_string(),
+            path: PathBuf::from("/media/movies"),
+            media_type: MediaType::Movie,
+            created_at: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let now = now_secs();
+    let specs = [
+        ("Movie 1", 9.1, vec!["Sci-Fi".to_string()], true),
+        (
+            "Movie 2",
+            8.8,
+            vec!["Sci-Fi".to_string(), "Action".to_string()],
+            true,
+        ),
+        ("Movie 3", 8.5, vec!["Sci-Fi".to_string()], true),
+        ("Movie 4", 8.0, vec!["Sci-Fi".to_string()], false),
+        ("Movie 5", 7.6, vec!["Drama".to_string()], false),
+    ];
+
+    let items: Vec<MediaItem> = specs
+        .iter()
+        .enumerate()
+        .map(|(idx, (title, rating, genres, _in_prog))| MediaItem {
+            id: None,
+            library_id: "movies".to_string(),
+            item_type: MediaType::Movie,
+            title: (*title).to_string(),
+            original_title: None,
+            release_year: Some(2020 + idx as i32),
+            added_at: now - (idx as i64) * 1000,
+            file_path: PathBuf::from(format!("/media/movies/m{idx}.mkv")),
+            file_name: format!("m{idx}.mkv"),
+            file_size: 1_000_000,
+            technical: TechnicalInfo {
+                duration_seconds: 7200,
+                ..Default::default()
+            },
+            metadata: MediaMetadata {
+                rating: Some(*rating),
+                genres: genres.clone(),
+                ..Default::default()
+            },
+            locked_fields: Vec::new(),
+        })
+        .collect();
+
+    media_repo.upsert_batch(&items).await.unwrap();
+    let listed = media_repo.list_by_library("movies", 10, 0).await.unwrap();
+    assert_eq!(listed.len(), 5);
+
+    for (idx, (_, _, _, in_prog)) in specs.iter().enumerate() {
+        if *in_prog {
+            let item = listed
+                .iter()
+                .find(|m| m.title == format!("Movie {}", idx + 1))
+                .expect("seeded movie");
+            playback_repo
+                .upsert_progress(
+                    "user-1",
+                    item.id.unwrap(),
+                    1800,
+                    WatchState::InProgress,
+                    now - (idx as i64) * 60,
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    let resolver = WidgetResolver::new(media_repo, playback_repo);
+
+    // 1. RecentlyAdded: 5 items total
+    let recent_binding = WidgetQueryBinding::new(QueryMacro::RecentlyAdded).with_limit(2);
+    let (recent_p0, recent_c0, recent_t0) = resolver
+        .resolve_widget_data(&recent_binding, "user-1", 0)
+        .await
+        .unwrap();
+    assert_eq!(recent_p0.len(), 2);
+    assert_eq!(recent_t0, Some(5));
+    assert_eq!(recent_c0, Some("2".to_string()));
+
+    let (recent_p1, recent_c1, recent_t1) = resolver
+        .resolve_widget_data(&recent_binding, "user-1", 2)
+        .await
+        .unwrap();
+    assert_eq!(recent_p1.len(), 2);
+    assert_eq!(recent_t1, Some(5));
+    assert_eq!(recent_c1, Some("4".to_string()));
+
+    let (recent_p2, recent_c2, recent_t2) = resolver
+        .resolve_widget_data(&recent_binding, "user-1", 4)
+        .await
+        .unwrap();
+    assert_eq!(recent_p2.len(), 1);
+    assert_eq!(recent_t2, Some(5));
+    assert_eq!(recent_c2, None);
+
+    // 2. TopRated: 5 items total
+    let top_binding = WidgetQueryBinding::new(QueryMacro::TopRated).with_limit(2);
+    let (top_p0, top_c0, top_t0) = resolver
+        .resolve_widget_data(&top_binding, "user-1", 0)
+        .await
+        .unwrap();
+    assert_eq!(top_p0.len(), 2);
+    assert_eq!(top_t0, Some(5));
+    assert_eq!(top_c0, Some("2".to_string()));
+
+    let (top_p1, top_c1, top_t1) = resolver
+        .resolve_widget_data(&top_binding, "user-1", 2)
+        .await
+        .unwrap();
+    assert_eq!(top_p1.len(), 2);
+    assert_eq!(top_t1, Some(5));
+    assert_eq!(top_c1, Some("4".to_string()));
+
+    // 3. GenreShelf { genre: "Sci-Fi" }: 4 items total (page 2 reaches exact end -> next_cursor == None!)
+    let genre_binding = WidgetQueryBinding::new(QueryMacro::GenreShelf {
+        genre: "Sci-Fi".to_string(),
+    })
+    .with_limit(2);
+    let (genre_p0, genre_c0, genre_t0) = resolver
+        .resolve_widget_data(&genre_binding, "user-1", 0)
+        .await
+        .unwrap();
+    assert_eq!(genre_p0.len(), 2);
+    assert_eq!(genre_t0, Some(4));
+    assert_eq!(genre_c0, Some("2".to_string()));
+
+    let (genre_p1, genre_c1, genre_t1) = resolver
+        .resolve_widget_data(&genre_binding, "user-1", 2)
+        .await
+        .unwrap();
+    assert_eq!(genre_p1.len(), 2);
+    assert_eq!(genre_t1, Some(4));
+    assert_eq!(genre_c1, None);
+
+    // 4. ContinueWatching: 3 items total
+    let cw_binding = WidgetQueryBinding::new(QueryMacro::ContinueWatching).with_limit(2);
+    let (cw_p0, cw_c0, cw_t0) = resolver
+        .resolve_widget_data(&cw_binding, "user-1", 0)
+        .await
+        .unwrap();
+    assert_eq!(cw_p0.len(), 2);
+    assert_eq!(cw_t0, Some(3));
+    assert_eq!(cw_c0, Some("2".to_string()));
+
+    let (cw_p1, cw_c1, cw_t1) = resolver
+        .resolve_widget_data(&cw_binding, "user-1", 2)
+        .await
+        .unwrap();
+    assert_eq!(cw_p1.len(), 1);
+    assert_eq!(cw_t1, Some(3));
+    assert_eq!(cw_c1, None);
+
+    // 5. Initial screen hydration populates exact total_count on Grid & DenseList widgets across all 4 macros
+    let screen = ScreenLayout::new(
+        ScreenId::Home,
+        "Home",
+        vec![
+            WidgetNode::Grid {
+                id: "grid_recent".to_string(),
+                title: "Recent Grid".to_string(),
+                binding: recent_binding.clone(),
+                columns: 4,
+                time_window: None,
+                items: None,
+                next_cursor: None,
+                total_count: None,
+            },
+            WidgetNode::DenseList {
+                id: "dense_top".to_string(),
+                title: "Top Dense".to_string(),
+                binding: top_binding.clone(),
+                time_window: None,
+                items: None,
+                next_cursor: None,
+                total_count: None,
+            },
+            WidgetNode::Grid {
+                id: "grid_genre".to_string(),
+                title: "Sci-Fi Grid".to_string(),
+                binding: genre_binding.clone(),
+                columns: 4,
+                time_window: None,
+                items: None,
+                next_cursor: None,
+                total_count: None,
+            },
+            WidgetNode::DenseList {
+                id: "dense_cw".to_string(),
+                title: "CW Dense".to_string(),
+                binding: cw_binding.clone(),
+                time_window: None,
+                items: None,
+                next_cursor: None,
+                total_count: None,
+            },
+        ],
+    );
+    let hydrated = resolver.resolve_screen(screen, "user-1").await;
+    let hydrated_totals: Vec<Option<u64>> = hydrated
+        .widgets
+        .iter()
+        .map(|w| match w {
+            WidgetNode::Grid { total_count, .. } | WidgetNode::DenseList { total_count, .. } => {
+                *total_count
+            }
+            other => panic!("Unexpected widget {other:?}"),
+        })
+        .collect();
+    assert_eq!(hydrated_totals, vec![Some(5), Some(5), Some(4), Some(3)]);
+
+    // 6. Disallowed target library short-circuit returns Some(0) for all 4 paginated macros
+    let restricted_access = LibraryAccessEnvelope {
+        allowed_library_ids: Some(vec!["other-lib".to_string()]),
+        unlocked_private_ids: Vec::new(),
+    };
+    let empty_unlocked = kadr_server::api::UnlockedLibraries::default();
+    for b in [&recent_binding, &top_binding, &genre_binding, &cw_binding] {
+        let (cards, cursor, total) = resolver
+            .resolve_widget_data_with_access(
+                b,
+                "user-1",
+                0,
+                &restricted_access,
+                &empty_unlocked,
+                Some("movies"),
+            )
+            .await
+            .unwrap();
+        assert!(cards.is_empty());
+        assert_eq!(cursor, None);
+        assert_eq!(total, Some(0));
     }
 }

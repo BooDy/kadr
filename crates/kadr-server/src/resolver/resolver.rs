@@ -849,13 +849,10 @@ impl WidgetResolver {
         let effective_library_id = self.determine_effective_library_id(binding, default_library_id);
         if let Some(target_lib) = effective_library_id {
             if !access.can_access_library(target_lib) {
-                let total = matches!(
+                let total = (!matches!(
                     binding.macro_type,
-                    QueryMacro::LibraryItems { .. }
-                        | QueryMacro::CustomQuery
-                        | QueryMacro::Favorites
-                        | QueryMacro::PlaylistItems { .. }
-                )
+                    QueryMacro::SpotlightItem { .. } | QueryMacro::ItemDetails { .. }
+                ))
                 .then_some(0);
                 return Ok((Vec::new(), None, total));
             }
@@ -864,40 +861,12 @@ impl WidgetResolver {
         match &binding.macro_type {
             QueryMacro::ContinueWatching => {
                 let states = self.playback_repo.get_continue_watching(user_id).await?;
-                let accessible_states = if access.allowed_library_ids.is_some() {
-                    let all_ids: Vec<i64> = states.iter().map(|s| s.media_item_id).collect();
-                    let all_items = self.media_repo.get_by_ids(&all_ids).await?;
-                    states
-                        .into_iter()
-                        .filter(|s| {
-                            all_items
-                                .get(&s.media_item_id)
-                                .is_some_and(|it| access.can_access_library(&it.library_id))
-                        })
-                        .collect()
-                } else {
-                    states
-                };
+                let all_ids: Vec<i64> = states.iter().map(|s| s.media_item_id).collect();
+                let all_items = self.media_repo.get_by_ids(&all_ids).await?;
 
-                let page_states: Vec<_> = accessible_states
-                    .into_iter()
-                    .skip(offset as usize)
-                    .take(binding.limit as usize)
-                    .collect();
-
-                let has_more = page_states.len() == binding.limit as usize;
-
-                let page_ids: Vec<i64> = page_states.iter().map(|s| s.media_item_id).collect();
-                let items_map = self.media_repo.get_by_ids(&page_ids).await?;
-                let favorited_ids = self
-                    .favorites_repo
-                    .get_favorited_ids(user_id, &page_ids)
-                    .await
-                    .unwrap_or_default();
-
-                let mut cards = Vec::with_capacity(page_states.len());
-                for state in &page_states {
-                    if let Some(item) = items_map.get(&state.media_item_id) {
+                let mut matching_pairs = Vec::with_capacity(states.len());
+                for state in states {
+                    if let Some(item) = all_items.get(&state.media_item_id) {
                         if self
                             .is_item_matching_filters_with_access(
                                 item,
@@ -905,33 +874,53 @@ impl WidgetResolver {
                                 access,
                                 effective_library_id,
                                 user_id,
-                                Some(state),
+                                Some(&state),
                             )
                             .await
                         {
-                            let is_fav = favorited_ids.contains(&state.media_item_id);
-                            cards.push(to_card_view_model_with_access(
-                                item,
-                                Some(state),
-                                is_fav,
-                                unlocked,
-                            ));
+                            matching_pairs.push((state, item));
                         }
                     }
                 }
 
+                let total = matching_pairs.len() as u64;
+                let page_pairs: Vec<_> = matching_pairs
+                    .into_iter()
+                    .skip(offset as usize)
+                    .take(binding.limit as usize)
+                    .collect();
+
+                let page_ids: Vec<i64> = page_pairs.iter().map(|(s, _)| s.media_item_id).collect();
+                let favorited_ids = self
+                    .favorites_repo
+                    .get_favorited_ids(user_id, &page_ids)
+                    .await
+                    .unwrap_or_default();
+
+                let mut cards = Vec::with_capacity(page_pairs.len());
+                for (state, item) in &page_pairs {
+                    let is_fav = favorited_ids.contains(&state.media_item_id);
+                    cards.push(to_card_view_model_with_access(
+                        item,
+                        Some(state),
+                        is_fav,
+                        unlocked,
+                    ));
+                }
+
+                let has_more = (offset as u64 + cards.len() as u64) < total;
                 let next_cursor = if has_more {
-                    Some((offset + page_states.len() as u32).to_string())
+                    Some((offset + cards.len() as u32).to_string())
                 } else {
                     None
                 };
 
-                Ok((cards, next_cursor, None))
+                Ok((cards, next_cursor, Some(total)))
             }
             QueryMacro::RecentlyAdded => {
-                let items = self
+                let (items, total) = self
                     .media_repo
-                    .find_recently_added_paginated_for_user_with_access(
+                    .find_recently_added_paginated_with_count_for_user_with_access(
                         effective_library_id,
                         Some(user_id),
                         binding.limit,
@@ -941,10 +930,10 @@ impl WidgetResolver {
                     )
                     .await?;
 
-                let has_more = items.len() == binding.limit as usize;
                 let cards = self
                     .hydrate_items_to_cards_with_access(items, user_id, unlocked)
                     .await;
+                let has_more = (offset as u64 + cards.len() as u64) < total;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -952,12 +941,12 @@ impl WidgetResolver {
                     None
                 };
 
-                Ok((cards, next_cursor, None))
+                Ok((cards, next_cursor, Some(total)))
             }
             QueryMacro::TopRated => {
-                let items = self
+                let (items, total) = self
                     .media_repo
-                    .find_top_rated_paginated_for_user_with_access(
+                    .find_top_rated_paginated_with_count_for_user_with_access(
                         effective_library_id,
                         Some(user_id),
                         binding.limit,
@@ -966,10 +955,10 @@ impl WidgetResolver {
                         binding.filters.as_ref(),
                     )
                     .await?;
-                let has_more = items.len() == binding.limit as usize;
                 let cards = self
                     .hydrate_items_to_cards_with_access(items, user_id, unlocked)
                     .await;
+                let has_more = (offset as u64 + cards.len() as u64) < total;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -977,12 +966,12 @@ impl WidgetResolver {
                     None
                 };
 
-                Ok((cards, next_cursor, None))
+                Ok((cards, next_cursor, Some(total)))
             }
             QueryMacro::GenreShelf { genre } => {
-                let items = self
+                let (items, total) = self
                     .media_repo
-                    .find_by_genre_paginated_for_user_with_access(
+                    .find_by_genre_paginated_with_count_for_user_with_access(
                         genre,
                         effective_library_id,
                         Some(user_id),
@@ -993,10 +982,10 @@ impl WidgetResolver {
                     )
                     .await?;
 
-                let has_more = items.len() == binding.limit as usize;
                 let cards = self
                     .hydrate_items_to_cards_with_access(items, user_id, unlocked)
                     .await;
+                let has_more = (offset as u64 + cards.len() as u64) < total;
 
                 let next_cursor = if has_more {
                     Some((offset + cards.len() as u32).to_string())
@@ -1004,7 +993,7 @@ impl WidgetResolver {
                     None
                 };
 
-                Ok((cards, next_cursor, None))
+                Ok((cards, next_cursor, Some(total)))
             }
             QueryMacro::LibraryItems { library_id } => {
                 let target_lib = effective_library_id.unwrap_or(library_id.as_str());

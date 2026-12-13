@@ -322,6 +322,8 @@ pub fn create_router_with_ingest(
             "/api/v1/libraries/{id}/unlock",
             post(library_routes::unlock_library),
         )
+        .route("/api", axum::routing::any(api_not_found))
+        .route("/api/{*path}", axum::routing::any(api_not_found))
         .layer(Extension(user_repo))
         .layer(Extension(playback_repo))
         .layer(Extension(media_repo))
@@ -479,6 +481,13 @@ pub fn create_router_with_events(
 }
 
 use tower_http::services::{ServeDir, ServeFile};
+
+async fn api_not_found() -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({ "error": "Not found" })),
+    )
+}
 
 pub fn mount_web_serving(router: Router, web_dir: &std::path::Path) -> Router {
     if web_dir.exists() {

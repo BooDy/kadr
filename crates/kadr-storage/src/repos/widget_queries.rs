@@ -421,6 +421,23 @@ impl WidgetQueries {
         access: &LibraryAccessEnvelope,
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
+        let (items, _) = self
+            .find_recently_added_paginated_with_count_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
+            )
+            .await?;
+        Ok(items)
+    }
+
+    pub async fn find_recently_added_paginated_with_count_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
         let uid = user_id.unwrap_or("").to_string();
@@ -434,10 +451,10 @@ impl WidgetQueries {
                 &access_owned,
                 now,
             );
-            let mut sql_params = Vec::new();
+            let mut base_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
-                sql_params.push(Value::Text(uid));
+                base_params.push(Value::Text(uid));
                 "LEFT JOIN user_playback_states ups ON ups.media_item_id = m.id AND ups.user_id = ?"
             } else {
                 ""
@@ -445,19 +462,32 @@ impl WidgetQueries {
 
             let mut where_parts = Vec::new();
             if let Some(lid) = lib_id {
-                sql_params.push(Value::Text(lid));
+                base_params.push(Value::Text(lid));
                 where_parts.push("m.library_id = ?".to_string());
             }
             if !envelope.references_item_type {
                 where_parts.push("m.item_type != 'episode'".to_string());
             }
             where_parts.push(envelope.sql);
-
-            sql_params.extend(envelope.params);
-            sql_params.push(Value::Integer(limit as i64));
-            sql_params.push(Value::Integer(offset as i64));
+            base_params.extend(envelope.params);
 
             let where_body = where_parts.join(" AND ");
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM media_items m \
+                 JOIN libraries l ON m.library_id = l.id \
+                 {playback_join} \
+                 WHERE {where_body}"
+            );
+            let mut count_stmt = c.prepare(&count_sql)?;
+            let count: i64 = count_stmt.query_row(
+                rusqlite::params_from_iter(base_params.iter().cloned()),
+                |row| row.get(0),
+            )?;
+
+            let mut select_params = base_params;
+            select_params.push(Value::Integer(limit as i64));
+            select_params.push(Value::Integer(offset as i64));
+
             let sql = format!(
                 "SELECT {SELECT_JOINED_COLUMNS} FROM media_items m \
                  JOIN libraries l ON m.library_id = l.id \
@@ -467,13 +497,15 @@ impl WidgetQueries {
                  LIMIT ? OFFSET ?"
             );
             let mut stmt = c.prepare(&sql)?;
-            let rows =
-                stmt.query_map(rusqlite::params_from_iter(sql_params), map_media_item_row)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(select_params),
+                map_media_item_row,
+            )?;
             let mut result = Vec::new();
             for row in rows {
                 result.push(row?);
             }
-            Ok(result)
+            Ok((result, count as u64))
         })
         .await?
     }
@@ -535,6 +567,23 @@ impl WidgetQueries {
         access: &LibraryAccessEnvelope,
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
+        let (items, _) = self
+            .find_top_rated_paginated_with_count_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
+            )
+            .await?;
+        Ok(items)
+    }
+
+    pub async fn find_top_rated_paginated_with_count_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
         let access_owned = access.clone();
         let filters_owned = filters.cloned();
         let lib_id = resolve_effective_library_id(library_id, filters_owned.as_ref());
@@ -548,10 +597,10 @@ impl WidgetQueries {
                 &access_owned,
                 now,
             );
-            let mut sql_params = Vec::new();
+            let mut base_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
-                sql_params.push(Value::Text(uid));
+                base_params.push(Value::Text(uid));
                 "LEFT JOIN user_playback_states ups ON ups.media_item_id = m.id AND ups.user_id = ?"
             } else {
                 ""
@@ -559,7 +608,7 @@ impl WidgetQueries {
 
             let mut where_parts = Vec::new();
             if let Some(lid) = lib_id {
-                sql_params.push(Value::Text(lid));
+                base_params.push(Value::Text(lid));
                 where_parts.push("m.library_id = ?".to_string());
             }
             where_parts.push("json_extract(m.metadata, '$.rating') IS NOT NULL".to_string());
@@ -567,12 +616,25 @@ impl WidgetQueries {
                 where_parts.push("m.item_type != 'episode'".to_string());
             }
             where_parts.push(envelope.sql);
-
-            sql_params.extend(envelope.params);
-            sql_params.push(Value::Integer(limit as i64));
-            sql_params.push(Value::Integer(offset as i64));
+            base_params.extend(envelope.params);
 
             let where_body = where_parts.join(" AND ");
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM media_items m \
+                 JOIN libraries l ON m.library_id = l.id \
+                 {playback_join} \
+                 WHERE {where_body}"
+            );
+            let mut count_stmt = c.prepare(&count_sql)?;
+            let count: i64 = count_stmt.query_row(
+                rusqlite::params_from_iter(base_params.iter().cloned()),
+                |row| row.get(0),
+            )?;
+
+            let mut select_params = base_params;
+            select_params.push(Value::Integer(limit as i64));
+            select_params.push(Value::Integer(offset as i64));
+
             let sql = format!(
                 "SELECT {SELECT_JOINED_COLUMNS} FROM media_items m \
                  JOIN libraries l ON m.library_id = l.id \
@@ -582,13 +644,15 @@ impl WidgetQueries {
                  LIMIT ? OFFSET ?"
             );
             let mut stmt = c.prepare(&sql)?;
-            let rows =
-                stmt.query_map(rusqlite::params_from_iter(sql_params), map_media_item_row)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(select_params),
+                map_media_item_row,
+            )?;
             let mut result = Vec::new();
             for row in rows {
                 result.push(row?);
             }
-            Ok(result)
+            Ok((result, count as u64))
         })
         .await?
     }
@@ -658,6 +722,25 @@ impl WidgetQueries {
         access: &LibraryAccessEnvelope,
         filters: Option<&WidgetFilterConfig>,
     ) -> Result<Vec<MediaItem>> {
+        let (items, _) = self
+            .find_by_genre_paginated_with_count_for_user_with_access(
+                genre, library_id, user_id, limit, offset, access, filters,
+            )
+            .await?;
+        Ok(items)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_genre_paginated_with_count_for_user_with_access(
+        &self,
+        genre: &str,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
         let genre_str = genre.to_string();
         let access_owned = access.clone();
         let filters_owned = filters.cloned();
@@ -672,17 +755,17 @@ impl WidgetQueries {
                 &access_owned,
                 now,
             );
-            let mut sql_params = Vec::new();
+            let mut base_params = Vec::new();
 
             let playback_join = if envelope.needs_playback_join {
-                sql_params.push(Value::Text(uid));
+                base_params.push(Value::Text(uid));
                 "LEFT JOIN user_playback_states ups ON ups.media_item_id = m.id AND ups.user_id = ?"
             } else {
                 ""
             };
 
-            sql_params.push(Value::Text(genre_str.clone()));
-            sql_params.push(Value::Text(genre_str));
+            base_params.push(Value::Text(genre_str.clone()));
+            base_params.push(Value::Text(genre_str));
 
             let item_type_condition = if envelope.references_item_type {
                 ""
@@ -690,39 +773,59 @@ impl WidgetQueries {
                 "AND m.item_type != 'episode'"
             };
             let lib_condition = if let Some(lid) = lib_id {
-                sql_params.push(Value::Text(lid));
+                base_params.push(Value::Text(lid));
                 "AND m.library_id = ?"
             } else {
                 ""
             };
-            sql_params.extend(envelope.params);
-            sql_params.push(Value::Integer(limit as i64));
-            sql_params.push(Value::Integer(offset as i64));
+            base_params.extend(envelope.params);
 
-            let sql = format!(
-                "SELECT {SELECT_JOINED_COLUMNS} FROM media_items m \
-                 JOIN libraries l ON m.library_id = l.id \
-                 {playback_join} \
-                 WHERE ( \
+            let where_body = format!(
+                "( \
                     (json_extract(m.metadata, '$.genres') IS NOT NULL AND EXISTS ( \
                         SELECT 1 FROM json_each(json_extract(m.metadata, '$.genres')) WHERE LOWER(value) = LOWER(?) \
                     )) \
                     OR (json_extract(m.metadata, '$.tags') IS NOT NULL AND EXISTS ( \
                         SELECT 1 FROM json_each(json_extract(m.metadata, '$.tags')) WHERE LOWER(value) = LOWER(?) \
                     )) \
-                 ) {item_type_condition} {lib_condition} AND {} \
-                 ORDER BY m.title ASC, m.id ASC \
-                 LIMIT ? OFFSET ?",
+                 ) {item_type_condition} {lib_condition} AND {}",
                 envelope.sql
             );
+
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM media_items m \
+                 JOIN libraries l ON m.library_id = l.id \
+                 {playback_join} \
+                 WHERE {where_body}"
+            );
+            let mut count_stmt = c.prepare(&count_sql)?;
+            let count: i64 = count_stmt.query_row(
+                rusqlite::params_from_iter(base_params.iter().cloned()),
+                |row| row.get(0),
+            )?;
+
+            let mut select_params = base_params;
+            select_params.push(Value::Integer(limit as i64));
+            select_params.push(Value::Integer(offset as i64));
+
+            let sql = format!(
+                "SELECT {SELECT_JOINED_COLUMNS} FROM media_items m \
+                 JOIN libraries l ON m.library_id = l.id \
+                 {playback_join} \
+                 WHERE {where_body} \
+                 ORDER BY m.title ASC, m.id ASC \
+                 LIMIT ? OFFSET ?"
+            );
             let mut stmt = c.prepare(&sql)?;
-            let rows =
-                stmt.query_map(rusqlite::params_from_iter(sql_params), map_media_item_row)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(select_params),
+                map_media_item_row,
+            )?;
             let mut result = Vec::new();
             for row in rows {
                 result.push(row?);
             }
-            Ok(result)
+            Ok((result, count as u64))
         })
         .await?
     }

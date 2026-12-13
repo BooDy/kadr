@@ -1145,6 +1145,22 @@ impl MediaItemRepository {
             .await
     }
 
+    pub async fn find_recently_added_paginated_with_count_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
+        self.widget_queries()
+            .find_recently_added_paginated_with_count_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
+            )
+            .await
+    }
+
     pub async fn find_top_rated(
         &self,
         limit: u32,
@@ -1200,6 +1216,22 @@ impl MediaItemRepository {
     ) -> Result<Vec<MediaItem>> {
         self.widget_queries()
             .find_top_rated_paginated_for_user_with_access(
+                library_id, user_id, limit, offset, access, filters,
+            )
+            .await
+    }
+
+    pub async fn find_top_rated_paginated_with_count_for_user_with_access(
+        &self,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
+        self.widget_queries()
+            .find_top_rated_paginated_with_count_for_user_with_access(
                 library_id, user_id, limit, offset, access, filters,
             )
             .await
@@ -1267,6 +1299,24 @@ impl MediaItemRepository {
     ) -> Result<Vec<MediaItem>> {
         self.widget_queries()
             .find_by_genre_paginated_for_user_with_access(
+                genre, library_id, user_id, limit, offset, access, filters,
+            )
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by_genre_paginated_with_count_for_user_with_access(
+        &self,
+        genre: &str,
+        library_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: u32,
+        offset: u32,
+        access: &LibraryAccessEnvelope,
+        filters: Option<&WidgetFilterConfig>,
+    ) -> Result<(Vec<MediaItem>, u64)> {
+        self.widget_queries()
+            .find_by_genre_paginated_with_count_for_user_with_access(
                 genre, library_id, user_id, limit, offset, access, filters,
             )
             .await

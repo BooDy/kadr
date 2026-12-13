@@ -1153,6 +1153,17 @@ async fn test_auth_user_envelope_and_access_guard_precedence() {
     let locked_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(locked_res.into_body(), 1024).await.unwrap()).unwrap();
     assert_eq!(locked_json["code"], "LIBRARY_LOCKED");
+
+    let (forbidden_st, forbidden_with_id) =
+        LibraryDenial::Forbidden.into_api_error_with_library_id("lib-secret");
+    assert_eq!(forbidden_st, StatusCode::FORBIDDEN);
+    assert_eq!(forbidden_with_id.0["code"], "LIBRARY_FORBIDDEN");
+    assert!(forbidden_with_id.0.get("library_id").is_none());
+
+    let (locked_st, locked_with_id) = LibraryDenial::Locked.into_api_error_with_library_id("lib-a");
+    assert_eq!(locked_st, StatusCode::FORBIDDEN);
+    assert_eq!(locked_with_id.0["code"], "LIBRARY_LOCKED");
+    assert_eq!(locked_with_id.0["library_id"], "lib-a");
 }
 
 #[tokio::test]
