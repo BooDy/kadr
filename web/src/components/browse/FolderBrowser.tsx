@@ -30,7 +30,11 @@ export interface FolderBrowserProps {
   onPlayItem: (itemId: number) => void;
   initialPath?: string;
   page?: number; // 1-based
-  onFolderStateChange?: (folderPath: string, page: number) => void;
+  onFolderStateChange?: (
+    folderPath: string,
+    page: number,
+    options?: { replace?: boolean }
+  ) => void;
   getPageHref?: (folderPath: string, page: number) => string;
   onInspectItem?: (itemId: number) => void;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
@@ -298,7 +302,9 @@ export const FolderBrowser: FC<FolderBrowserProps> = ({
     const maxPages = Math.max(1, Math.ceil(totalItems / FOLDER_PAGE_SIZE));
     if (currentPage > maxPages) {
       setCurrentPage(maxPages);
-      onFolderStateChangeRef.current?.(currentPathRef.current, maxPages);
+      onFolderStateChangeRef.current?.(currentPathRef.current, maxPages, {
+        replace: true,
+      });
     }
   }, [data, currentPage]);
 

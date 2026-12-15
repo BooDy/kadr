@@ -3,7 +3,10 @@ import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from './App';
 import { api, ApiError } from './api/client';
-import { resetHistoryTrackingForTests } from './router';
+import {
+  canNavigateBackInTab,
+  resetHistoryTrackingForTests,
+} from './router';
 
 describe('App Shell', () => {
   beforeEach(() => {
@@ -1584,6 +1587,353 @@ describe('App Shell', () => {
       expect(screen.getByText('2 / 2')).toBeInTheDocument();
       expect(screen.getByText('Feature Two')).toBeInTheDocument();
     });
+  });
+
+  it('boots directly at /libraries/<privateId> in a fresh tab by opening PinKeypad without rendering locked catalog, returns cleanly to / on Cancel, and renders private library after PIN unlock', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/libraries/priv-vault');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    const mockLibraries = [
+      {
+        id: 'priv-vault',
+        name: 'Private Vault',
+        path: '/media/vault',
+        media_type: 'movie',
+        is_private: true,
+        created_at: 1700000000,
+      },
+    ];
+    vi.spyOn(api, 'getLibraries').mockResolvedValue(mockLibraries as any);
+
+    const getScreenSpy = vi
+      .spyOn(api, 'getScreen')
+      .mockImplementation(async (screenId: string) => {
+        if (screenId === 'priv-vault') {
+          if (!api.isLibraryUnlocked('priv-vault')) {
+            return { id: 'priv-vault', title: 'Private Vault', widgets: [] };
+          }
+          return {
+            id: 'priv-vault',
+            title: 'Private Vault',
+            widgets: [
+              {
+                type: 'carousel',
+                id: 'vault_shelf',
+                title: 'Unlocked Vault Cinema',
+                binding: { macro_type: 'recently_added', limit: 10 },
+                items: [{ id: 801, title: 'Vault Masterpiece', media_type: 'movie' }],
+              },
+            ],
+          };
+        }
+        return {
+          id: 'home',
+          title: 'Home',
+          widgets: [
+            {
+              type: 'carousel',
+              id: 'home_shelf',
+              title: 'Home Public Shelf',
+              binding: { macro_type: 'recently_added', limit: 10 },
+              items: [{ id: 1, title: 'Public Film', media_type: 'movie' }],
+            },
+          ],
+        };
+      });
+
+    vi.spyOn(api, 'unlockLibrary').mockResolvedValue({
+      library_id: 'priv-vault',
+      token: 'priv-vault-token-777',
+      expires_at: 1800000000,
+    });
+
+    const { unmount } = render(<App />);
+
+    // Automatically prompts PinKeypad for Private Vault without rendering locked BrowseScreen
+    await waitFor(() => {
+      expect(screen.getByText(/Unlock Private Vault/i)).toBeInTheDocument();
+    });
+    expect(getScreenSpy).not.toHaveBeenCalledWith('priv-vault', expect.anything(), expect.anything());
+    expect(screen.queryByRole('group', { name: 'View mode' })).toBeNull();
+
+    // Cancelling PinKeypad navigates cleanly to / via replaceState without re-triggering PinKeypad
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/');
+      expect(screen.queryByText(/Unlock Private Vault/i)).toBeNull();
+      expect(screen.getByText('Home Public Shelf')).toBeInTheDocument();
+    });
+    expect(canNavigateBackInTab()).toBe(false);
+
+    unmount();
+
+    // Re-open /libraries/priv-vault in a fresh tab and enter the 4-digit PIN
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/libraries/priv-vault');
+    resetHistoryTrackingForTests();
+    getScreenSpy.mockClear();
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Unlock Private Vault/i)).toBeInTheDocument();
+    });
+    expect(getScreenSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '4' }));
+    fireEvent.click(screen.getByRole('button', { name: '3' }));
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    fireEvent.click(screen.getByRole('button', { name: '1' }));
+
+    await waitFor(() => {
+      expect(api.unlockLibrary).toHaveBeenCalledWith('priv-vault', '4321');
+      expect(window.location.pathname).toBe('/libraries/priv-vault');
+      expect(screen.queryByText(/Unlock Private Vault/i)).toBeNull();
+      expect(screen.getByText('Unlocked Vault Cinema')).toBeInTheDocument();
+    });
+  });
+
+  it('clamps out-of-range /favorites?page=99 via replaceState without pushing a duplicate history entry', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/favorites?page=99');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([]);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({ id: 'home', title: 'Home', widgets: [] });
+    vi.spyOn(api, 'getFavorites').mockImplementation(async (params) => ({
+      items:
+        (params?.offset ?? 0) === 24
+          ? [
+              {
+                favorited_at: 1700000100,
+                duration_seconds: 5400,
+                card: {
+                  id: 901,
+                  title: 'Page Two Clamped Favorite',
+                  media_type: 'movie',
+                  is_favorite: true,
+                },
+              },
+            ]
+          : [],
+      total_count: 30,
+      locked_item_count: 0,
+    }));
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/favorites');
+      expect(window.location.search).toBe('?page=2');
+      expect(screen.getByText('Page Two Clamped Favorite')).toBeInTheDocument();
+    });
+
+    // Replaced in-place rather than pushed on top of ?page=99
+    expect(canNavigateBackInTab()).toBe(false);
+  });
+
+  it('re-hydrates mixed public/private playlist queue after PIN unlock on fresh-tab /watch/77?playlist=pl-mixed', async () => {
+    window.history.replaceState(
+      { __kadrIdx: 0 },
+      '',
+      '/watch/77?playlist=pl-mixed'
+    );
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([
+      {
+        id: 'priv-1',
+        name: 'Secret Archive',
+        path: '/media/secret',
+        media_type: 'movie',
+        is_private: true,
+        created_at: 1700000000,
+      },
+    ] as any);
+    vi.spyOn(api, 'unlockLibrary').mockResolvedValue({
+      library_id: 'priv-1',
+      token: 'priv-unlock-mixed',
+      expires_at: 1800000000,
+    });
+    vi.spyOn(api, 'closePlaybackSession').mockResolvedValue();
+    vi.spyOn(api, 'getPlaybackState').mockResolvedValue({
+      user_id: 'u-1',
+      media_item_id: 77,
+      playback_position_seconds: 0,
+      watch_state: 'unwatched',
+      last_watched_at: 0,
+      play_count: 0,
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValue([]);
+
+    const lockedErr = new ApiError(
+      403,
+      'LIBRARY_LOCKED',
+      { code: 'LIBRARY_LOCKED', library_id: 'priv-1' },
+      'LIBRARY_LOCKED'
+    );
+
+    const getPlaylistSpy = vi
+      .spyOn(api, 'getPlaylist')
+      .mockImplementation(async () => {
+        const unlocked = api.isLibraryUnlocked('priv-1');
+        return {
+          summary: {
+            id: 'pl-mixed',
+            name: 'Mixed Double Feature',
+            owner_user_id: 'u-1',
+            owner_username: 'viewer',
+            is_public: false,
+            is_editable: true,
+            visible_item_count: unlocked ? 2 : 1,
+            locked_item_count: unlocked ? 0 : 1,
+            total_duration_seconds: unlocked ? 7200 : 3600,
+            cover_poster_urls: [],
+            created_at: 100,
+            updated_at: 200,
+          },
+          items: unlocked
+            ? [
+                {
+                  position: 0,
+                  added_at: 101,
+                  duration_seconds: 3600,
+                  card: { id: 501, title: 'Public Opener', media_type: 'movie' },
+                },
+                {
+                  position: 1,
+                  added_at: 102,
+                  duration_seconds: 3600,
+                  card: { id: 77, title: 'Private Finale', media_type: 'movie' },
+                },
+              ]
+            : [
+                {
+                  position: 0,
+                  added_at: 101,
+                  duration_seconds: 3600,
+                  card: { id: 501, title: 'Public Opener', media_type: 'movie' },
+                },
+              ],
+        };
+      });
+
+    vi.spyOn(api, 'createPlaybackSession').mockImplementation(async (id) => {
+      if (!api.isLibraryUnlocked('priv-1')) {
+        throw lockedErr;
+      }
+      return {
+        session_id: `sess-${id}`,
+        media_item_id: id,
+        duration_seconds: 3600,
+        resume_position_seconds: 0,
+      };
+    });
+
+    vi.spyOn(api, 'getItemDetails').mockImplementation(async (id) => {
+      if (!api.isLibraryUnlocked('priv-1')) {
+        throw lockedErr;
+      }
+      return {
+        card: { id, title: 'Private Finale', media_type: 'movie' },
+        genres: [],
+        library_id: 'priv-1',
+        stream_url: `/api/v1/stream/${id}`,
+      };
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(getPlaylistSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/Unlock Secret Archive/i)).toBeInTheDocument();
+    });
+
+    // Unlock priv-1
+    fireEvent.click(screen.getByRole('button', { name: '1' }));
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    fireEvent.click(screen.getByRole('button', { name: '3' }));
+    fireEvent.click(screen.getByRole('button', { name: '4' }));
+
+    await waitFor(() => {
+      expect(api.unlockLibrary).toHaveBeenCalledWith('priv-1', '1234');
+      expect(getPlaylistSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('2 / 2')).toBeInTheDocument();
+      expect(screen.getByText('Private Finale')).toBeInTheDocument();
+    });
+  });
+
+  it('pushes only one history entry per Catalog <-> Folders view mode toggle on a library screen', async () => {
+    window.history.replaceState({ __kadrIdx: 0 }, '', '/libraries/lib-movies');
+    resetHistoryTrackingForTests();
+
+    api.setUser({ id: 'u-1', username: 'viewer', role: 'standard' });
+    api.setToken('jwt-1');
+
+    vi.spyOn(api, 'getLibraries').mockResolvedValue([
+      {
+        id: 'lib-movies',
+        name: 'Movies',
+        path: '/media/movies',
+        media_type: 'movie',
+        is_private: false,
+        created_at: 1700000000,
+      },
+    ] as any);
+    vi.spyOn(api, 'getScreen').mockResolvedValue({
+      id: 'lib-movies',
+      title: 'Movies',
+      widgets: [
+        {
+          type: 'grid',
+          id: 'movies_grid',
+          title: 'All Movies',
+          columns: 4,
+          binding: { macro_type: 'library_items', limit: 24 },
+          items: [{ id: 101, title: 'Inception', media_type: 'movie' }],
+        },
+      ],
+    });
+    vi.spyOn(api, 'getLibraryFolders').mockResolvedValue({
+      library_id: 'lib-movies',
+      library_name: 'Movies',
+      current_path: '',
+      parent_path: null,
+      breadcrumbs: [{ name: 'Root', path: '' }],
+      directories: [{ name: 'Sci-Fi', path: 'Sci-Fi', item_count: 3 }],
+      items: [],
+    });
+
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Inception')).toBeInTheDocument();
+    });
+    pushStateSpy.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Folders$/i }));
+    await waitFor(() => {
+      expect(window.location.search).toBe('?view=folders');
+      expect(screen.getByText('Sci-Fi')).toBeInTheDocument();
+    });
+    expect(pushStateSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Catalog$/i }));
+    await waitFor(() => {
+      expect(window.location.search).toBe('');
+      expect(screen.getByText('Inception')).toBeInTheDocument();
+    });
+    expect(pushStateSpy).toHaveBeenCalledTimes(2);
   });
 });
 

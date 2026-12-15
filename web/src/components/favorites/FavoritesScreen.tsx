@@ -50,11 +50,14 @@ export interface FavoritesScreenProps {
   page?: number;
   initialItemType?: FavoritesFilterType;
   initialSort?: FavoritesSort;
-  onQueryChange?: (next: {
-    page: number;
-    itemType: FavoritesFilterType;
-    sort: FavoritesSort;
-  }) => void;
+  onQueryChange?: (
+    next: {
+      page: number;
+      itemType: FavoritesFilterType;
+      sort: FavoritesSort;
+    },
+    options?: { replace?: boolean }
+  ) => void;
   onInspectItem?: (itemId: number) => void;
   onPlayItem: (itemId: number) => void;
   onPlayQueue: (items: PlaylistItemView[], startIndex?: number) => void;
@@ -299,6 +302,8 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
   const mountedRef = useRef(true);
   const itemsRef = useRef<FavoriteItemView[]>([]);
   itemsRef.current = data.items;
+  const totalCountRef = useRef<number>(0);
+  totalCountRef.current = data.totalCount;
   const onQueryChangeRef = useRef(onQueryChange);
   onQueryChangeRef.current = onQueryChange;
 
@@ -328,51 +333,61 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
     }
   }, [initialSort]);
 
-  const loadFavorites = useCallback(async () => {
-    if (typeof api.getFavorites !== 'function') {
-      setLoading(false);
-      return;
-    }
-    const reqId = ++requestIdRef.current;
-    setLoading(true);
-    setError(null);
-    const targetPage = Math.max(1, Math.floor(currentPage || 1));
-    const offset = (targetPage - 1) * PAGE_SIZE;
-
-    try {
-      const res = await api.getFavorites({
-        ...(itemType !== 'all' ? { item_type: itemType } : {}),
-        sort,
-        limit: PAGE_SIZE,
-        offset,
-      });
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-
-      const totalCount = res.total_count ?? 0;
-      const maxPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
-      if (targetPage > maxPages) {
-        setCurrentPage(maxPages);
-        onQueryChangeRef.current?.({
-          page: maxPages,
-          itemType,
-          sort,
-        });
+  const loadFavorites = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (typeof api.getFavorites !== 'function') {
+        setLoading(false);
         return;
       }
+      const reqId = ++requestIdRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+      }
+      setError(null);
+      const targetPage = Math.max(1, Math.floor(currentPage || 1));
+      const offset = (targetPage - 1) * PAGE_SIZE;
 
-      const incoming = res.items || [];
-      setData({
-        items: dedupeFavoriteItems(incoming),
-        totalCount,
-        lockedCount: res.locked_item_count ?? 0,
-      });
-      setLoading(false);
-    } catch (err) {
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      setError(describeApiError(err));
-      setLoading(false);
-    }
-  }, [itemType, sort, currentPage]);
+      try {
+        const res = await api.getFavorites({
+          ...(itemType !== 'all' ? { item_type: itemType } : {}),
+          sort,
+          limit: PAGE_SIZE,
+          offset,
+        });
+        if (!mountedRef.current || reqId !== requestIdRef.current) return;
+
+        const totalCount = res.total_count ?? 0;
+        const maxPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+        if (targetPage > maxPages) {
+          setCurrentPage(maxPages);
+          onQueryChangeRef.current?.(
+            {
+              page: maxPages,
+              itemType,
+              sort,
+            },
+            { replace: true }
+          );
+          return;
+        }
+
+        const incoming = res.items || [];
+        setData({
+          items: dedupeFavoriteItems(incoming),
+          totalCount,
+          lockedCount: res.locked_item_count ?? 0,
+        });
+        setLoading(false);
+      } catch (err) {
+        if (!mountedRef.current || reqId !== requestIdRef.current) return;
+        if (!opts?.silent) {
+          setError(describeApiError(err));
+        }
+        setLoading(false);
+      }
+    },
+    [itemType, sort, currentPage]
+  );
 
   useEffect(() => {
     void loadFavorites();
@@ -385,6 +400,7 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
         const exists = currentItems.some((i) => i.card.id === itemId);
         if (!exists) return;
 
+        const prevTotalCount = totalCountRef.current;
         const remainingLength = currentItems.length - 1;
         setData((prev) => {
           const nextTotal = Math.max(0, prev.totalCount - 1);
@@ -399,11 +415,16 @@ export const FavoritesScreen: FC<FavoritesScreenProps> = ({
         if (remainingLength === 0 && currentPage > 1) {
           const prevPage = currentPage - 1;
           setCurrentPage(prevPage);
-          onQueryChangeRef.current?.({
-            page: prevPage,
-            itemType,
-            sort,
-          });
+          onQueryChangeRef.current?.(
+            {
+              page: prevPage,
+              itemType,
+              sort,
+            },
+            { replace: true }
+          );
+        } else if (prevTotalCount > currentPage * PAGE_SIZE) {
+          void loadFavorites({ silent: true });
         }
         return;
       }

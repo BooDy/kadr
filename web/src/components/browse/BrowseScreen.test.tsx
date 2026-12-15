@@ -550,6 +550,66 @@ describe('BrowseScreen & Declarative Widgets', () => {
     });
   });
 
+  it('invokes only the primary navigation callback when toggling Catalog <-> Folders or navigating to a folder on the same library', async () => {
+    vi.spyOn(api, 'getScreen').mockResolvedValue(mockLibraryLayout);
+    vi.spyOn(api, 'getLibraryFolders').mockResolvedValue(mockFolderResponse);
+    vi.spyOn(api, 'getItemDetails').mockResolvedValueOnce({
+      card: { id: 201, title: 'Inception', media_type: 'movie' },
+      genres: ['Sci-Fi'],
+      stream_url: '/api/v1/stream/201',
+      library_id: 'movies',
+      folder_path: 'Sci-Fi',
+    });
+    vi.spyOn(api, 'getSubtitles').mockResolvedValueOnce([]);
+
+    const onViewModeChange = vi.fn();
+    const onFolderStateChange = vi.fn();
+    const onPageChange = vi.fn();
+
+    render(
+      <BrowseScreen
+        screenId="movies"
+        onPlayItem={onPlayItem}
+        onViewModeChange={onViewModeChange}
+        onFolderStateChange={onFolderStateChange}
+        onPageChange={onPageChange}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Inception')).toBeInTheDocument();
+    });
+
+    // Browse Folder on same library calls ONLY onFolderStateChange('Sci-Fi', 1), not onViewModeChange
+    fireEvent.click(screen.getByText('Inception'));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /browse folder/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /browse folder/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Sci-Fi')).toBeInTheDocument();
+    });
+    expect(onFolderStateChange).toHaveBeenCalledTimes(1);
+    expect(onFolderStateChange).toHaveBeenCalledWith('Sci-Fi', 1);
+    expect(onViewModeChange).not.toHaveBeenCalled();
+
+    // Toggling back to Catalog calls ONLY onViewModeChange('catalog'), not onPageChange
+    fireEvent.click(screen.getByRole('button', { name: /^Catalog$/i }));
+    expect(onViewModeChange).toHaveBeenCalledTimes(1);
+    expect(onViewModeChange).toHaveBeenCalledWith('catalog');
+    expect(onPageChange).not.toHaveBeenCalled();
+
+    // Toggling to Folders calls ONLY onViewModeChange('folders'), not onFolderStateChange
+    fireEvent.click(screen.getByRole('button', { name: /^Folders$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Sci-Fi')).toBeInTheDocument();
+    });
+    expect(onViewModeChange).toHaveBeenCalledTimes(2);
+    expect(onViewModeChange).toHaveBeenLastCalledWith('folders');
+    expect(onFolderStateChange).toHaveBeenCalledTimes(1);
+  });
+
   it('calls props.onNavigateToFolder when ItemDetailsModal triggers folder nav for a different library', async () => {
     const onNavProp = vi.fn();
     vi.spyOn(api, 'getScreen').mockResolvedValueOnce(mockLibraryLayout);

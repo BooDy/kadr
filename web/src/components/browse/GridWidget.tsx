@@ -27,7 +27,7 @@ export interface GridWidgetProps {
   nextCursor?: string;
   page?: number; // 1-based
   pageSize?: number;
-  onPageChange?: (page: number) => void;
+  onPageChange?: (page: number, options?: { replace?: boolean }) => void;
   getPageHref?: (page: number) => string;
   onSelectItem: (item: CardViewModel) => void;
   onPlayItem?: (itemId: number) => void;
@@ -329,7 +329,7 @@ export const GridWidget: FC<GridWidgetProps> = ({
           const maxPages = Math.max(1, Math.ceil(nextTotal / effectivePageSize));
           if (activePage > maxPages) {
             setCurrentPage(maxPages);
-            onPageChange?.(maxPages);
+            onPageChange?.(maxPages, { replace: true });
             return;
           }
         }

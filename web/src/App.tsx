@@ -117,6 +117,7 @@ export const App: FC = () => {
 
   // Library and unlock state
   const [libraries, setLibraries] = useState<Library[]>([]);
+  const [hasLoadedLibraries, setHasLoadedLibraries] = useState<boolean>(false);
   const librariesRef = useRef<Library[]>([]);
   librariesRef.current = libraries;
   const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<string[]>(() =>
@@ -150,17 +151,21 @@ export const App: FC = () => {
   }, [currentUser, route.kind]);
 
   const refreshLibraries = useCallback(() => {
-    api
-      .getLibraries()
+    Promise.resolve(api.getLibraries())
       .then((libs) => {
-        setLibraries(libs);
-        setLibraryToUnlock((prev) => {
-          if (!prev) return null;
-          const match = libs.find((l) => l.id === prev.id);
-          return match ? match : prev;
-        });
+        if (Array.isArray(libs)) {
+          setLibraries(libs);
+          setLibraryToUnlock((prev) => {
+            if (!prev) return null;
+            const match = libs.find((l) => l.id === prev.id);
+            return match ? match : prev;
+          });
+        }
       })
-      .catch(() => []);
+      .catch(() => [])
+      .finally(() => {
+        setHasLoadedLibraries(true);
+      });
     setUnlockedLibraryIds(api.getUnlockedLibraryIds());
   }, []);
 
@@ -215,9 +220,11 @@ export const App: FC = () => {
   const watchItemId = route.kind === 'watch' ? route.itemId : null;
   const watchPlaylistId = route.kind === 'watch' ? route.playlistId : null;
   const hasMatchingInMemoryQueue =
+    watchItemId !== null &&
     watchPlaylistId !== null &&
     playerQueue !== null &&
-    activeQueuePlaylistId === watchPlaylistId;
+    activeQueuePlaylistId === watchPlaylistId &&
+    playerQueue.some((it) => it.card.id === watchItemId);
 
   useEffect(() => {
     if (
@@ -253,12 +260,15 @@ export const App: FC = () => {
     return () => {
       isCancelled = true;
     };
+    // Note: playerQueue is intentionally not a dependency (only checked via
+    // hasMatchingInMemoryQueue when true) so a partial mixed playlist response
+    // before PIN unlock does not cause a duplicate fetch until unlockRevision bumps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    currentUser,
+    currentUser?.id,
     isSetupRequired,
     watchItemId,
     watchPlaylistId,
-    hasMatchingInMemoryQueue,
     unlockRevision,
     handleLibraryLocked,
   ]);
@@ -269,6 +279,7 @@ export const App: FC = () => {
     setUnlockedLibraryIds([]);
     setUnlockRevision(0);
     setLibraries([]);
+    setHasLoadedLibraries(false);
     setLibraryToUnlock(null);
     setPendingUnlockRoute(null);
     setPlayerQueue(null);
@@ -426,6 +437,7 @@ export const App: FC = () => {
     setCurrentUser(null);
     setUnlockedLibraryIds([]);
     setUnlockRevision(0);
+    setHasLoadedLibraries(false);
     setLibraryToUnlock(null);
     setPendingUnlockRoute(null);
     setPlayerQueue(null);
@@ -444,6 +456,28 @@ export const App: FC = () => {
       unlockedLibraryIds.includes(libraryId) || api.isLibraryUnlocked(libraryId),
     [unlockedLibraryIds]
   );
+
+  // Prompt PIN automatically when opening /libraries/<privateId> directly in a fresh tab or via history
+  useEffect(() => {
+    if (!currentUser || isSetupRequired || route.kind !== 'library') return;
+    const lib = libraries.find((l) => l.id === route.libraryId);
+    if (
+      lib?.is_private &&
+      !isLibraryUnlockedNow(lib.id) &&
+      libraryToUnlock?.id !== lib.id
+    ) {
+      setPendingUnlockRoute(null);
+      setLibraryToUnlock(lib);
+    }
+  }, [
+    currentUser,
+    isSetupRequired,
+    route,
+    libraries,
+    unlockedLibraryIds,
+    libraryToUnlock,
+    isLibraryUnlockedNow,
+  ]);
 
   const handleSelectLibrary = (lib: Library) => {
     const targetRoute: AppRoute = {
@@ -536,6 +570,19 @@ export const App: FC = () => {
   const activeNavRoute: BrowseRoute = isBrowseRoute(route)
     ? route
     : backgroundRoute;
+
+  const activeLibraryRecord =
+    activeNavRoute.kind === 'library'
+      ? libraries.find((l) => l.id === activeNavRoute.libraryId)
+      : undefined;
+  const isActiveLibraryPendingResolution =
+    activeNavRoute.kind === 'library' &&
+    !activeLibraryRecord &&
+    !hasLoadedLibraries;
+  const isActiveLibraryLocked =
+    activeNavRoute.kind === 'library' &&
+    Boolean(activeLibraryRecord?.is_private) &&
+    !isLibraryUnlockedNow(activeNavRoute.libraryId);
 
   const shouldRenderBackgroundBrowse =
     route.kind !== 'watch' &&
@@ -805,7 +852,9 @@ export const App: FC = () => {
             )}
 
             {shouldRenderBackgroundBrowse &&
-              activeNavRoute.kind === 'library' && (
+              activeNavRoute.kind === 'library' &&
+              !isActiveLibraryPendingResolution &&
+              !isActiveLibraryLocked && (
                 <BrowseScreen
                   key={`screen-${activeNavRoute.libraryId}-${unlockedKey}`}
                   screenId={activeNavRoute.libraryId}
@@ -814,14 +863,17 @@ export const App: FC = () => {
                   initialFolder={activeNavRoute.folderPath}
                   onPlayItem={handlePlayItem}
                   onInspectItem={handleInspectItem}
-                  onPageChange={(nextPage) =>
-                    navigateToRoute({
-                      kind: 'library',
-                      libraryId: activeNavRoute.libraryId,
-                      page: nextPage,
-                      viewMode: 'catalog',
-                      folderPath: '',
-                    })
+                  onPageChange={(nextPage, options) =>
+                    navigateToRoute(
+                      {
+                        kind: 'library',
+                        libraryId: activeNavRoute.libraryId,
+                        page: nextPage,
+                        viewMode: 'catalog',
+                        folderPath: '',
+                      },
+                      options?.replace ? { replace: true } : undefined
+                    )
                   }
                   getPageHref={(targetPage) =>
                     buildLibraryHref(activeNavRoute.libraryId, {
@@ -835,20 +887,20 @@ export const App: FC = () => {
                       libraryId: activeNavRoute.libraryId,
                       page: 1,
                       viewMode: nextMode,
-                      folderPath:
-                        nextMode === 'folders'
-                          ? activeNavRoute.folderPath
-                          : '',
+                      folderPath: '',
                     })
                   }
-                  onFolderStateChange={(nextFolder, nextPage) =>
-                    navigateToRoute({
-                      kind: 'library',
-                      libraryId: activeNavRoute.libraryId,
-                      page: nextPage,
-                      viewMode: 'folders',
-                      folderPath: nextFolder,
-                    })
+                  onFolderStateChange={(nextFolder, nextPage, options) =>
+                    navigateToRoute(
+                      {
+                        kind: 'library',
+                        libraryId: activeNavRoute.libraryId,
+                        page: nextPage,
+                        viewMode: 'folders',
+                        folderPath: nextFolder,
+                      },
+                      options?.replace ? { replace: true } : undefined
+                    )
                   }
                   getFolderPageHref={(targetFolder, targetPage) =>
                     buildLibraryHref(activeNavRoute.libraryId, {
@@ -889,13 +941,16 @@ export const App: FC = () => {
                   page={activeNavRoute.page}
                   initialItemType={activeNavRoute.itemType}
                   initialSort={activeNavRoute.sort}
-                  onQueryChange={(next) =>
-                    navigateToRoute({
-                      kind: 'favorites',
-                      page: next.page,
-                      itemType: next.itemType,
-                      sort: next.sort,
-                    })
+                  onQueryChange={(next, options) =>
+                    navigateToRoute(
+                      {
+                        kind: 'favorites',
+                        page: next.page,
+                        itemType: next.itemType,
+                        sort: next.sort,
+                      },
+                      options?.replace ? { replace: true } : undefined
+                    )
                   }
                   onInspectItem={handleInspectItem}
                   onPlayItem={handlePlayItem}
@@ -1069,6 +1124,16 @@ export const App: FC = () => {
                   setLibraryToUnlock(null);
                   setPendingUnlockRoute(null);
                   if (
+                    route.kind === 'library' &&
+                    !isLibraryUnlockedNow(route.libraryId)
+                  ) {
+                    setBackgroundRoute({ kind: 'home' });
+                    if (canNavigateBackInTab()) {
+                      goBackOrFallback({ kind: 'home' });
+                    } else {
+                      navigateToRoute({ kind: 'home' }, { replace: true });
+                    }
+                  } else if (
                     (route.kind === 'watch' || route.kind === 'item') &&
                     !canNavigateBackInTab()
                   ) {

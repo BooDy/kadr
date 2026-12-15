@@ -717,6 +717,46 @@ describe('FolderBrowser Component', () => {
     expect(screen.getByText('Folder Clip 55')).toBeInTheDocument();
     expect(onFolderStateChange).toHaveBeenCalledWith('Archive', 2);
   });
+
+  it('clamps out-of-range page={9} down to maxPages with { replace: true } when folder media loads', async () => {
+    const fiftyFiveItems = Array.from({ length: 55 }, (_, idx) => ({
+      id: 201 + idx,
+      title: `Folder Clip ${idx + 1}`,
+      media_type: 'movie',
+    }));
+
+    vi.spyOn(api, 'getLibraryFolders').mockResolvedValueOnce({
+      library_id: mockLibraryId,
+      library_name: 'Movies Library',
+      current_path: 'Archive',
+      parent_path: '',
+      breadcrumbs: [
+        { name: 'Root', path: '' },
+        { name: 'Archive', path: 'Archive' },
+      ],
+      directories: [],
+      items: fiftyFiveItems,
+    });
+
+    const onFolderStateChange = vi.fn();
+
+    render(
+      <FolderBrowser
+        libraryId={mockLibraryId}
+        initialPath="Archive"
+        page={9}
+        onPlayItem={mockOnPlayItem}
+        onFolderStateChange={onFolderStateChange}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onFolderStateChange).toHaveBeenCalledWith('Archive', 2, {
+        replace: true,
+      });
+      expect(screen.getByText('Showing 49–55 of 55 items')).toBeInTheDocument();
+    });
+  });
 });
 
 

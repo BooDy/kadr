@@ -295,4 +295,37 @@ describe('DenseListWidget', () => {
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: new RegExp(legacyLoadLabel, 'i') })).toBeNull();
   });
+
+  it('clamps out-of-range page={9} down to maxPages with { replace: true }', async () => {
+    const onPageChange = vi.fn();
+    vi.spyOn(api, 'getWidgetDataPage')
+      .mockResolvedValueOnce({
+        widget_id: 'curated_dense',
+        items: [],
+        total_count: 3,
+      })
+      .mockResolvedValueOnce({
+        widget_id: 'curated_dense',
+        items: [sampleItems[2]],
+        total_count: 3,
+      });
+
+    render(
+      <DenseListWidget
+        title="Curated Picks"
+        widgetId="curated_dense"
+        screenId="movies"
+        targetDevice="web"
+        totalCount={3}
+        page={9}
+        pageSize={2}
+        onPageChange={onPageChange}
+        onSelectItem={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onPageChange).toHaveBeenCalledWith(2, { replace: true });
+    });
+  });
 });

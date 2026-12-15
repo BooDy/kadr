@@ -461,10 +461,81 @@ describe('FavoritesScreen', () => {
       expect(screen.getByText('Good News About Hell')).toBeInTheDocument();
     });
 
-    expect(onQueryChange).toHaveBeenCalledWith({
-      page: 2,
-      itemType: 'all',
-      sort: 'favorited_at:desc',
+    expect(onQueryChange).toHaveBeenCalledWith(
+      {
+        page: 2,
+        itemType: 'all',
+        sort: 'favorited_at:desc',
+      },
+      { replace: true }
+    );
+  });
+
+  it('refills a full 24-card non-final page in the background when an item is unfavorited while more pages follow', async () => {
+    const initial24: FavoriteItemView[] = Array.from({ length: 24 }, (_, i) => ({
+      favorited_at: 1700010000 + i,
+      duration_seconds: 5400,
+      card: {
+        id: 2001 + i,
+        title: `Fav Card ${i + 1}`,
+        media_type: 'movie',
+        is_favorite: true,
+      },
+    }));
+    const refilled24: FavoriteItemView[] = [
+      ...initial24.slice(1),
+      {
+        favorited_at: 1700010099,
+        duration_seconds: 5400,
+        card: {
+          id: 2025,
+          title: 'Fav Card 25 Refilled',
+          media_type: 'movie',
+          is_favorite: true,
+        },
+      },
+    ];
+
+    const getFavoritesSpy = vi
+      .spyOn(api, 'getFavorites')
+      .mockResolvedValueOnce({
+        items: initial24,
+        total_count: 25,
+        locked_item_count: 0,
+      })
+      .mockResolvedValueOnce({
+        items: refilled24,
+        total_count: 24,
+        locked_item_count: 0,
+      });
+
+    vi.spyOn(api, 'removeFavorite').mockResolvedValue({
+      item_id: 2001,
+      is_favorite: false,
+    });
+
+    render(
+      <FavoritesScreen
+        currentUser={currentUser}
+        onPlayItem={vi.fn()}
+        onPlayQueue={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Fav Card 1')).toBeInTheDocument();
+      expect(screen.getByText('Showing 1–24 of 25 items')).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove Fav Card 1 from favorites' })
+    );
+
+    await waitFor(() => {
+      expect(getFavoritesSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Fav Card 1')).toBeNull();
+      expect(screen.getByText('Fav Card 25 Refilled')).toBeInTheDocument();
+      expect(screen.getByTestId('favorites-total-count')).toHaveTextContent('24');
     });
   });
 });

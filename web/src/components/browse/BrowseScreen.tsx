@@ -25,10 +25,14 @@ export interface BrowseScreenProps {
   initialViewMode?: 'catalog' | 'folders';
   initialFolder?: string;
   page?: number; // 1-based
-  onPageChange?: (page: number) => void;
+  onPageChange?: (page: number, options?: { replace?: boolean }) => void;
   getPageHref?: (page: number) => string;
   onViewModeChange?: (viewMode: 'catalog' | 'folders') => void;
-  onFolderStateChange?: (folderPath: string, page: number) => void;
+  onFolderStateChange?: (
+    folderPath: string,
+    page: number,
+    options?: { replace?: boolean }
+  ) => void;
   getFolderPageHref?: (folderPath: string, page: number) => string;
   onNavigateToFolder?: (libraryId: string, folderPath: string) => void;
   onLibraryLocked?: (libraryId: string) => void;
@@ -133,20 +137,25 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
   const handleSwitchViewMode = (nextMode: 'catalog' | 'folders') => {
     if (nextMode === viewMode) return;
     setViewMode(nextMode);
-    if (nextMode === 'folders') {
-      onFolderStateChange?.(folderPath, 1);
+    setFolderPath('');
+    if (onViewModeChange) {
+      onViewModeChange(nextMode);
+    } else if (nextMode === 'folders') {
+      onFolderStateChange?.('', 1);
     } else {
       onPageChange?.(1);
     }
-    onViewModeChange?.(nextMode);
   };
 
   const handleFolderNavigate = (targetLibId: string, targetFolder: string) => {
     if (targetLibId === screenId) {
       setViewMode('folders');
       setFolderPath(targetFolder);
-      onFolderStateChange?.(targetFolder, 1);
-      onViewModeChange?.('folders');
+      if (onFolderStateChange) {
+        onFolderStateChange(targetFolder, 1);
+      } else {
+        onViewModeChange?.('folders');
+      }
     } else {
       onNavigateToFolder?.(targetLibId, targetFolder);
     }
@@ -363,9 +372,13 @@ export const BrowseScreen: FC<BrowseScreenProps> = ({
           libraryId={screenId}
           initialPath={folderPath}
           page={page}
-          onFolderStateChange={(nextFolder, nextPage) => {
+          onFolderStateChange={(nextFolder, nextPage, options) => {
             setFolderPath(nextFolder);
-            onFolderStateChange?.(nextFolder, nextPage);
+            if (options?.replace) {
+              onFolderStateChange?.(nextFolder, nextPage, { replace: true });
+            } else {
+              onFolderStateChange?.(nextFolder, nextPage);
+            }
           }}
           getPageHref={effectiveFolderGetPageHref}
           onInspectItem={onInspectItem}

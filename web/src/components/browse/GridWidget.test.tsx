@@ -178,4 +178,39 @@ describe('GridWidget', () => {
     expect(screen.queryByText('Hydrated 1')).toBeNull();
     expect(screen.getByText('Showing 49–60 of 60 items')).toBeInTheDocument();
   });
+
+  it('clamps out-of-range page={5} down to maxPages with { replace: true }', async () => {
+    const page2Items = makeItems(25, 6, 'PageTwo');
+    const onPageChange = vi.fn();
+
+    vi.spyOn(api, 'getWidgetDataPage')
+      .mockResolvedValueOnce({
+        widget_id: 'movies_grid',
+        items: [],
+        total_count: 30,
+      })
+      .mockResolvedValueOnce({
+        widget_id: 'movies_grid',
+        items: page2Items,
+        total_count: 30,
+      });
+
+    render(
+      <GridWidget
+        title="All Movies"
+        widgetId="movies_grid"
+        screenId="movies"
+        targetDevice="web"
+        totalCount={30}
+        page={5}
+        pageSize={24}
+        onPageChange={onPageChange}
+        onSelectItem={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onPageChange).toHaveBeenCalledWith(2, { replace: true });
+    });
+  });
 });
