@@ -257,6 +257,14 @@ pub fn create_router_with_ingest(
             get(subtitle_routes::list_subtitles),
         )
         .route(
+            "/api/v1/items/{item_id}/subtitles/browse",
+            get(subtitle_routes::browse_subtitle_files),
+        )
+        .route(
+            "/api/v1/items/{item_id}/subtitles/attach",
+            post(subtitle_routes::attach_subtitle_file),
+        )
+        .route(
             "/api/v1/subtitles/{subtitle_id}/stream.vtt",
             get(subtitle_routes::stream_webvtt),
         )
