@@ -5,6 +5,16 @@ All notable changes to the Kadr media server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.8.0] - 2026-12-26
+
+### Added
+- **Numbered Pagination & Deep-Link Item/Watch URLs**: Added exact `total_count` across paginated widget macros (`RecentlyAdded`, `TopRated`, `GenreCollection`, `ContinueWatching`), hardened SPA deep-link routing (`/items/:id`, `/watch/:id`, `?page=N`), and updated the Web UI with an HTML5 History router, `SpaLink` stretched-link anchors, numbered `PaginationBar`, and private-library deep-link unlock recovery.
+- **Manual Subtitle File Browse & Attach API**: Added `GET /api/v1/items/{item_id}/subtitles/browse` and `POST /api/v1/items/{item_id}/subtitles/attach` with path-traversal and symlink containment guards so clients (including the Samsung Tizen TV app) can browse library folders for `.srt`/`.vtt`/`.ass`/`.ssa`/`.sub` files and attach them directly to a media item.
+- **`CardViewModel.added_at`**: Exposed optional `added_at` Unix timestamps on `CardViewModel` payloads so clients can sort folder listings by Last Added / Oldest Added without extra requests.
+
+### Fixed
+- **Episode Details Sibling Episodes**: Updated `resolve_item_details_with_access` so `MediaType::Episode` items with a `series_title` populate `episodes` with their sibling series episodes (matching `MediaType::Show`), enabling Next/Previous episode controls in player OSDs when playing individual episodes.
+
 ## [v0.7.0] - 2026-12-13
 
 ### Added
