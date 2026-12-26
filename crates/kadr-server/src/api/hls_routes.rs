@@ -394,7 +394,7 @@ pub async fn master_playlist(
         forwarded_auth_query.push(format!("token={}", urlencoding::encode(bearer_token)));
     } else if let Some(raw_q) = raw_query.as_deref() {
         for pair in raw_q.split('&') {
-            if pair.strip_prefix("token=").is_some_and(&has_non_empty_rhs) {
+            if pair.strip_prefix("token=").is_some_and(has_non_empty_rhs) {
                 forwarded_auth_query.push(pair.to_string());
             }
         }
@@ -406,7 +406,7 @@ pub async fn master_playlist(
             if pair
                 .strip_prefix("unlocked=")
                 .or_else(|| pair.strip_prefix("unlock_token="))
-                .is_some_and(&has_non_empty_rhs)
+                .is_some_and(has_non_empty_rhs)
             {
                 has_non_empty_unlock_query = true;
                 forwarded_auth_query.push(pair.to_string());
