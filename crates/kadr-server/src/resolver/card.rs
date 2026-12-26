@@ -172,6 +172,7 @@ pub fn to_card_view_model_with_favorite(
         is_favorite,
         duration_seconds: (item.technical.duration_seconds > 0)
             .then_some(item.technical.duration_seconds as u64),
+        added_at: (item.added_at > 0).then_some(item.added_at),
     }
 }
 

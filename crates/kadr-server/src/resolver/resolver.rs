@@ -1326,6 +1326,29 @@ impl WidgetResolver {
                 .hydrate_items_to_cards_with_access(episode_items, user_id, unlocked)
                 .await;
             Some(ep_cards)
+        } else if item.item_type == MediaType::Episode {
+            if let Some(series_title) = item
+                .metadata
+                .series_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let episode_items = self
+                    .media_repo
+                    .find_episodes_by_series_with_access(series_title, access)
+                    .await?;
+                if !episode_items.is_empty() {
+                    let ep_cards = self
+                        .hydrate_items_to_cards_with_access(episode_items, user_id, unlocked)
+                        .await;
+                    Some(ep_cards)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         };

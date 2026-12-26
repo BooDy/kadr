@@ -1421,3 +1421,63 @@ async fn paginated_macros_populate_exact_total_count_across_recently_added_top_r
         assert_eq!(total, Some(0));
     }
 }
+
+#[tokio::test]
+async fn test_episode_details_populates_series_episodes_and_added_at() {
+    let (resolver, media_repo, _, _, _, _) = setup_test_environment().await;
+    let now = now_secs();
+
+    let ep1 = MediaItem {
+        id: None,
+        library_id: "shows".to_string(),
+        item_type: MediaType::Episode,
+        title: "Pilot".to_string(),
+        original_title: None,
+        release_year: Some(2024),
+        added_at: now - 200,
+        file_path: PathBuf::from("/media/shows/TestSeries/S01E01.mkv"),
+        file_name: "S01E01.mkv".to_string(),
+        file_size: 1_000_000_000,
+        technical: TechnicalInfo::default(),
+        metadata: MediaMetadata {
+            series_title: Some("Test Series".to_string()),
+            season: Some(1),
+            episode: Some(1),
+            ..Default::default()
+        },
+        locked_fields: Vec::new(),
+    };
+    let mut ep2 = ep1.clone();
+    ep2.title = "Episode Two".to_string();
+    ep2.added_at = now - 100;
+    ep2.file_path = PathBuf::from("/media/shows/TestSeries/S01E02.mkv");
+    ep2.file_name = "S01E02.mkv".to_string();
+    ep2.metadata.episode = Some(2);
+
+    media_repo
+        .upsert_batch(&[ep1.clone(), ep2.clone()])
+        .await
+        .unwrap();
+    let stored_ep1 = media_repo
+        .find_by_path(&ep1.file_path)
+        .await
+        .unwrap()
+        .expect("ep1 stored");
+    let ep1_id = stored_ep1.id.expect("ep1 id");
+
+    let details = resolver
+        .resolve_item_details(ep1_id, "user-1")
+        .await
+        .expect("resolve_item_details failed")
+        .expect("episode details should exist");
+
+    assert_eq!(details.card.media_type, "episode");
+    assert_eq!(details.card.added_at, Some(now - 200));
+
+    let episodes = details
+        .episodes
+        .expect("episode details should include sibling series episodes");
+    assert_eq!(episodes.len(), 2);
+    assert_eq!(episodes[0].episode, Some(1));
+    assert_eq!(episodes[1].episode, Some(2));
+}

@@ -23,6 +23,7 @@ fn test_card_view_model_serialization_roundtrip() {
         episode: None,
         is_favorite: false,
         duration_seconds: None,
+        added_at: None,
     };
 
     let serialized = serde_json::to_string(&card).expect("serialization failed");
@@ -50,6 +51,7 @@ fn test_card_view_model_with_nones() {
         episode: None,
         is_favorite: false,
         duration_seconds: None,
+        added_at: None,
     };
 
     let serialized = serde_json::to_string(&card).expect("serialization failed");
@@ -197,6 +199,7 @@ fn test_widget_node_hero_banner() {
         episode: None,
         is_favorite: false,
         duration_seconds: None,
+        added_at: None,
     };
 
     let hydrated = WidgetNode::HeroBanner {
@@ -253,6 +256,7 @@ fn test_widget_node_carousel() {
         episode: None,
         is_favorite: false,
         duration_seconds: None,
+        added_at: None,
     };
     let hydrated = WidgetNode::Carousel {
         id: "continue_watching".to_string(),
@@ -318,6 +322,7 @@ fn test_widget_node_item_details() {
             episode: None,
             is_favorite: false,
             duration_seconds: None,
+            added_at: None,
         },
         overview: Some("Classic Egyptian film directed by Youssef Chahine.".to_string()),
         genres: vec!["Drama".to_string(), "Thriller".to_string()],
@@ -376,6 +381,7 @@ fn test_item_details_payload_with_library_and_folder_path() {
             episode: None,
             is_favorite: false,
             duration_seconds: None,
+            added_at: None,
         },
         overview: Some("Mind-bending thriller".to_string()),
         genres: vec!["Sci-Fi".to_string()],
@@ -645,6 +651,7 @@ fn test_card_view_model_season_episode_serde() {
         episode: Some(1),
         is_favorite: false,
         duration_seconds: None,
+        added_at: None,
     };
     let json_str = serde_json::to_string(&card).unwrap();
     assert!(json_str.contains("\"season\":4"));

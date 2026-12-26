@@ -237,6 +237,8 @@ pub struct CardViewModel {
     pub is_favorite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<i64>,
 }
 
 /// Predefined query macro types for dynamic data resolution.
